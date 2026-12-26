@@ -644,8 +644,7 @@ impl CompletionProcess {
                 operation @ ("marketing-funnel-stage"
                 | "marketing-bot-score"
                 | "marketing-copy-claims"
-                | "marketing-profile-ledger"
-                | "marketing-keyword-templates"),
+                | "marketing-profile-ledger"),
             ) => marketing_decisions::probe(operation, &payload),
             Some(
                 operation @ ("exhaustive-worktree-porcelain"

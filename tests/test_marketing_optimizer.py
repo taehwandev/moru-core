@@ -391,13 +391,12 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
             source = Path(tmp) / "src/seo/sitePages.ts"
             source.parent.mkdir(parents=True)
             source.write_text("PrivateName Android CLI", encoding="utf-8")
-            for reply in (None, {"kind": 4}, {"kind": True}, {"kind": 2}, {"kind": -1}, {"kind": 8}):
-                with patch.object(self.mod.NativeProbe, "request", return_value=reply) as probe:
-                    profile = self.mod.resolve_profile(project=tmp)
-                    self.assertEqual(profile["archetype"], "devtool")
-                    probe.assert_called_once_with("--completion-probe", "marketing-profile-ledger", {
-                        "version": 2, "signals": [False, False, True, False, True, True],
-                    })
+            with patch.object(self.mod.NativeProbe, "request", side_effect=AssertionError):
+                self.assertEqual(self.mod.resolve_profile(project=tmp)["archetype"], "devtool")
+                source.write_text("Android SDK", encoding="utf-8")
+                self.assertEqual(self.mod.resolve_profile(project=tmp)["archetype"], "mobile_app")
+                source.write_text("Tycoon Android CLI", encoding="utf-8")
+                self.assertEqual(self.mod.resolve_profile(project=tmp)["archetype"], "game")
 
     def test_numeric_run_positions_drive_both_profile_routes_and_fall_back_together(self):
         from support import marketing_catalog as catalog
@@ -1185,16 +1184,13 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
                 self.assertEqual(self.mod._validate_copy_batch(variants, allowed), expected)
                 probe.assert_called_once()
 
-    def test_number_free_fields_and_malformed_masks(self):
+    def test_number_free_fields_preserve_issue_order_locally(self):
         rows = [{"headline": "\u3000", "subhead": "GATE-BATCH", "cta": ""},
                 {"headline": "private", "cta": "시작"}]
-        expected = [self.mod._local_copy_variant(row, []) for row in rows]
-        with patch.object(self.mod.NativeProbe, "request") as probe:
-            for masks in ([7, 0], [True, 0], [256, 0], [-1, 0], [0], None):
-                probe.return_value = {"issues": masks}
-                self.assertEqual(self.mod._validate_copy_batch(rows, []), expected)
-                self.assertEqual(probe.call_args.args[-1], {"version": 2, "fields": [
-                    [0, 0, 2, -1, -1, -1, -1, -1], [7, 2, -1, -1, -1, -1, -1, -1]]})
+        with patch.object(self.mod.NativeProbe, "request", side_effect=AssertionError):
+            result = self.mod._validate_copy_batch(rows, [])
+        self.assertEqual([r["issues"] for r in result],
+                         [["missing_headline", "missing_cta", "forbidden_internal_jargon:gate-batch"], []])
 
     def test_large_ledger_shares_copy_frame(self):
         variant = {"headline": "١,٢٣٤ 1234", "cta": "Go"}
@@ -1217,17 +1213,17 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
                 self.assertEqual(self.mod._validate_copy_batch(variants, allowed), expected)
                 probe.assert_called_once()
 
-    def test_optimize_claims_fallback_for_legacy_unicode_and_long_rows(self):
+    def test_optimize_claims_local_for_unicode_and_long_rows(self):
         prof = self.mod.resolve_profile(archetype="saas", benefit="Grow ٤٢")
         with patch.object(self.mod.NativeProbe, "request", return_value=None) as probe:
             result = self.mod.generate_candidate_variants(prof, "headline", "example-model")
             self.assertIn("unverified_number:٤٢", result["results"][0]["issues"])
-            probe.assert_called_once()
+            probe.assert_not_called()
             probe.reset_mock()
             prof["benefit"] = " ".join(["42"] * 65)
             result = self.mod.generate_candidate_variants(prof, "headline", "example-model")
             self.assertEqual(result["results"][0]["issues"], ["unverified_number:42"] * 65)
-        probe.assert_called_once()
+        probe.assert_not_called()
 
     def test_copy_fields_share_space_and_preserve_json_scalar_spelling(self):
         variants = [{"headline": "한" * 12288, "cta": ""},
@@ -1300,38 +1296,20 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
             probe.return_value = {"issues": [0], "rejected": [[True]]}
             self.assertEqual(check(variant, ["١٢٣٤"]), expected)
 
-    def test_large_short_copy_batches_share_numeric_space_and_preserve_text_cap(self):
-        variants = [{"headline": "7", "cta": "Try"}] * 512
-        ledger = ["7"] * 256
-        expected = [self.mod._local_copy_variant(v, ledger) for v in variants]
+    def test_integer_only_batches_keep_limits_and_exact_spelling_locally(self):
         check = self.mod._validate_copy_batch
-        with patch.object(self.mod.NativeProbe, "request", return_value={
-                "issues": [0] * 512, "rejected": [[]] * 512}) as send:
-            with patch.object(self.mod, "_local_copy_variant", side_effect=AssertionError):
-                self.assertEqual(check(variants, ledger), expected)
-            send.assert_called_once()
-            send.reset_mock()
-            self.assertEqual(check(variants, ledger + ["8"]), expected)
-            self.assertEqual(check(variants + variants[:1], ledger), expected + expected[:1])
+        with patch.object(self.mod.NativeProbe, "request", side_effect=AssertionError):
+            for count, limit in ((128, 3712), (512, 256), (513, 256)):
+                variants = [{"headline": str(i), "cta": "Try"} for i in range(count)]
+                for ledger in (["7"] * limit, ["7"] * (limit + 1)):
+                    result = check(variants, ledger)
+                    self.assertEqual([i for i, row in enumerate(result) if row["valid"]], [7])
+                    self.assertEqual(result[0]["issues"], ["unverified_number:0"])
             long = {"headline": "a" * 3072, "cta": "x"}
             self.assertEqual(check([long] * 512, []), [self.mod._local_copy_variant(long, [])] * 512)
-            send.assert_not_called()
-
-    def test_extended_copy_rows_charge_signals_and_recover_from_short_reply(self):
-        variants = [{"headline": str(i), "cta": "Try"} for i in range(128)]
-        ledger = ["7"] * 3712
-        expected = [self.mod._local_copy_variant(v, ledger) for v in variants]
-        reply = {"issues": [0] * 128, "rejected": [[] if i == 7 else [0] for i in range(128)]}
-        with patch.object(self.mod.NativeProbe, "request", return_value=reply) as probe:
-            with patch.object(self.mod, "_local_copy_variant", side_effect=AssertionError):
-                self.assertEqual(self.mod._validate_copy_batch(variants, ledger), expected)
-            reply["issues"].pop()
-            self.assertEqual(self.mod._validate_copy_batch(variants, ledger), expected)
-            probe.reset_mock()
-            self.assertEqual(self.mod._validate_copy_batch(variants, ledger + ["7"]), expected)
-            self.assertEqual(self.mod._validate_copy_batch(variants + variants[:1], ledger),
-                             expected + expected[:1])
-            probe.assert_not_called()
+            variant = {"headline": "42 ٤٢ 42 7", "cta": ""}
+            self.assertEqual(check([variant], [42, None, "٤٢", "7"])[0]["issues"],
+                             ["missing_cta", "unverified_number:42", "unverified_number:42"])
 
     def test_shared_claim_templates_preserve_independent_issues_and_rejection_order(self):
         variants = [{"headline": "private " + ("١,٢٣٤ 7 7 " * 12 if i % 3 else "5.0 5 " * 18),
@@ -1590,18 +1568,15 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
         variants = [row, tail]
         allowed = ["42", "7"]
         expected = [self.mod.validate_copy_variant(v, allowed) for v in variants]
-        with patch.object(self.mod.NativeProbe, "request", return_value={"rejected": [[], [2047]]}) as probe:
+        with patch.object(self.mod.NativeProbe, "request") as probe:
             self.assertEqual(self.mod._validate_copy_batch(variants, allowed), expected)
-            probe.assert_called_once()
-            probe.return_value = {"rejected": [[], [2048]]}
-            self.assertEqual(self.mod._validate_copy_batch(variants, allowed), expected)
-            probe.reset_mock()
+            self.assertEqual(expected[1]["issues"], ["unverified_number:٤٢"])
             extra = {"headline": "9", "cta": "Try"}
             self.assertEqual(self.mod._validate_copy_batch(variants + [extra], allowed),
                              expected + [self.mod.validate_copy_variant(extra, iter(allowed))])
             probe.assert_not_called()
 
-    def test_keyword_campaigns_bind_private_terms_and_merge_duplicate_query_keys_once(self):
+    def test_keyword_campaigns_keep_filters_and_last_duplicate_query_value(self):
         import urllib.parse
 
         profile = self.mod.resolve_profile(archetype="devtool")
@@ -1609,62 +1584,25 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
                        url="https://example.invalid/a?x=%2F&utm_term=old&lang=한&blank=&%78=new+item"
                            "&utm_source=custom&Lang=Other&utm_term=old2#place")
         generate = self.mod.generate_keywords_for_profile
-        for tier, lang, indices in (("all", "all", list(range(8))), ("all", "ko", [1, 3, 5, 7]),
-                                    ("comparison", "all", [4, 5]), ("activation", "all", [6, 7])):
-            with patch.object(self.mod.NativeProbe, "available", return_value=False), \
-                 patch.object(self.mod.NativeProbe, "request", return_value=None):
-                expected = generate(profile, tier, lang)
-            plan = {"selected": indices, "order": [7, 3, 6, 0, 9, 1, 2]}
-            with patch.object(self.mod.NativeProbe, "available", return_value=True), \
-                 patch.object(self.mod.NativeProbe, "request", return_value=plan) as send, \
-                 patch.object(self.mod, "build_utm_url", side_effect=AssertionError("per-link merge")), \
-                 patch.object(urllib.parse, "parse_qsl", wraps=urllib.parse.parse_qsl) as parse:
-                self.assertEqual(generate(profile, tier, lang), expected)
-                parse.assert_called_once()
-                send.assert_called_once_with("--completion-probe", "marketing-keyword-templates",
-                                             {"campaign": [4, 3, 5, 4, 0, 6, 3], "filters": [tier, lang]})
+        all_rows = generate(profile)
+        self.assertEqual(len(all_rows), 8)
+        for tier, lang, indices in (("all", "ko", [1, 3, 5, 7]), ("comparison", "all", [4, 5]),
+                                    ("activation", "all", [6, 7]), ("unknown", "all", [])):
+            self.assertEqual(generate(profile, tier, lang), [all_rows[i] for i in indices])
+        for row in all_rows:
+            url = urllib.parse.urlsplit(row["utm_url"])
+            pairs = urllib.parse.parse_qsl(url.query)
+            self.assertEqual(url.fragment, "place")
+            self.assertEqual([key for key, _ in pairs], [
+                "x", "utm_term", "lang", "utm_source", "Lang", "utm_medium", "utm_campaign"])
+            self.assertEqual(dict(pairs)["x"], "new item")
+            self.assertEqual(dict(pairs)["utm_term"], row["keyword"].lower().replace(" ", "_"))
+        for size in (512, 513):
+            profile["url"] = "https://example.invalid/?" + "&".join(f"x={i}" for i in range(size))
+            for row in generate(profile, lang="en"):
+                self.assertIn(f"?x={size - 1}&", row["utm_url"])
 
-    def test_campaign_query_rejects_stale_overwrites_and_invalid_routes(self):
-        profile = self.mod.resolve_profile(archetype="saas")
-        profile["url"] = "https://example.invalid/?utm_medium=old&x=1&x=2&y=3"
-        generate = self.mod.generate_keywords_for_profile
-        with patch.object(self.mod.NativeProbe, "available", return_value=False), \
-             patch.object(self.mod.NativeProbe, "request", return_value=None):
-            expected = generate(profile, "workflow")
-        plan = {"selected": [2, 3], "order": [1, 6, 7, 0, 2, 3]}
-        for bad in (None, {}, dict(plan, selected=[2]), dict(plan, selected=[3, 2]),
-                    dict(plan, order=[1, 5, 7, 0, 2, 3]), dict(plan, order=[1, 6, 7, 2, 0, 3]),
-                    dict(plan, order=[1, 7, 6, 0, 2, 3]), dict(plan, order=[1, 6, 7, False, 2, 3]),
-                    dict(plan, order=[1, 6, 7, 0, 2, -1]), dict(plan, order=[1, 6, 7, 0, 2, 8]),
-                    dict(plan, order=[1, 6, 7, 0, 2, 2]), dict(plan, order=[1, 6, 7, 0, 2])):
-            with patch.object(self.mod.NativeProbe, "available", return_value=True), \
-                 patch.object(self.mod.NativeProbe, "request", return_value=bad) as send, \
-                 patch.object(self.mod, "build_utm_url", wraps=self.mod.build_utm_url) as render:
-                self.assertEqual(generate(profile, "workflow"), expected)
-                self.assertEqual(render.call_count, 2)
-                self.assertEqual(send.call_args_list[0].args[-1]["campaign"], [1, 4, 4, 5])
-
-    def test_campaign_query_boundary_and_unknown_filters_keep_python_semantics(self):
-        profile = self.mod.resolve_profile(archetype="game")
-        generate = self.mod.generate_keywords_for_profile
-        for size in (0, 512, 513):
-            profile["url"] = "/start?" + "&".join(f"k={i}" for i in range(size))
-            with patch.object(self.mod.NativeProbe, "available", return_value=False), \
-                 patch.object(self.mod.NativeProbe, "request", return_value=None):
-                expected = generate(profile, lang="en")
-            plan = {"selected": [0, 2, 4, 6], "order": ([size + 3] if size else []) + [0, 1, 2, 3]}
-            with patch.object(self.mod.NativeProbe, "available", return_value=True), \
-                 patch.object(self.mod.NativeProbe, "request", return_value=plan) as send, \
-                 patch.object(self.mod, "build_utm_url", wraps=self.mod.build_utm_url) as render:
-                self.assertEqual(generate(profile, lang="en"), expected)
-                self.assertEqual(render.call_count, 4 if size > 512 else 0)
-                self.assertEqual("campaign" in send.call_args_list[0].args[-1], size <= 512)
-        profile["url"] = "https://[invalid"
-        with patch.object(self.mod.NativeProbe, "available", return_value=True), \
-             patch.object(self.mod.NativeProbe, "request", return_value=None):
-            self.assertEqual(generate(profile, "unknown"), [])
-
-    def test_keywords_cli_batches_template_filters_and_keeps_utm_rendering(self):
+    def test_keywords_cli_filters_and_keeps_utm_rendering(self):
         args = ["keywords", "--archetype", "ecommerce", "--name", "Desk Craft",
                 "--tier", "comparison", "--lang", "ko", "--url", "https://example.com/?source=A#trial"]
         def keywords():
@@ -1673,103 +1611,43 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
                 self.assertEqual(self.mod.main(args), 0)
             return json.loads(out.getvalue())
 
-        with patch.object(self.mod.NativeProbe, "request", return_value=None):
-            expected = keywords()
-        self.assertEqual(len(expected), 1)
-        self.assertIn("source=A&", expected[0]["utm_url"])
-        self.assertTrue(expected[0]["utm_url"].endswith("#trial"))
-        for reply in ({"selected": [5]}, {"selected": [True]}, {"selected": [8]}, {"selected": [5, 5]}):
-            with self.subTest(reply=reply), patch.object(self.mod.NativeProbe, "request", return_value=reply) as probe:
-                self.assertEqual(keywords(), expected)
-                probe.assert_called_once_with("--completion-probe", "marketing-keyword-templates", {
-                    "catalog": 1,
-                    "filters": ["comparison", "ko"],
-                })
+        row, = keywords()
+        self.assertEqual((row["tier"], row["lang"]), ("comparison", "ko"))
+        self.assertIn("source=A&", row["utm_url"])
+        self.assertTrue(row["utm_url"].endswith("#trial"))
 
-    def test_localized_keyword_templates_share_ids_and_preserve_repeated_rows(self):
+    def test_keyword_order_keeps_localized_duplicates_and_literal_tags(self):
         tags = [("비교", "한국어"), ("비교", "영어"), ("비교", "한국어"), ("all", "한국어")]
-        for selected in ([0, 1, 2], [0, 2], [], [3], [True], [0, 0], None):
-            with patch.object(self.mod.NativeProbe, "request", return_value={"selected": selected}) as send:
-                self.assertEqual(self.mod.keyword_template_indices(tags, "비교", "all"), [0, 1, 2])
-                send.assert_called_once_with("--completion-probe", "marketing-keyword-templates", {
-                    "pairs": [[1, 2], [1, 3], [1, 2], [0, 2]], "match": [1, 0]})
-        with patch.object(self.mod.NativeProbe, "request", return_value={"selected": []}) as send:
-            self.assertEqual(self.mod.keyword_template_indices(tags * 128, "없음", "기타"), [])
-            self.assertEqual(send.call_args.args[-1]["match"], [4, 5])
-            send.reset_mock()
-            self.assertEqual(self.mod.keyword_template_indices(tags * 129, "없음", "기타"), [])
-            send.assert_not_called()
+        select = self.mod.keyword_template_indices
+        self.assertEqual(select(tags, "비교", "all"), [0, 1, 2])
+        self.assertEqual(select(tags, "all", "한국어"), [0, 2, 3])
+        self.assertEqual(select([("activation", "ko"), ("workflow", "en")], "workflow", "all"), [1])
+        for size in (128, 129):
+            self.assertEqual(select(tags * size, "없음", "기타"), [])
 
-    def test_custom_keyword_order_keeps_explicit_tags(self):
-        tags = [("activation", "ko"), ("workflow", "en")]
-        with patch.object(self.mod.NativeProbe, "request", return_value=None) as probe:
-            self.assertEqual(self.mod.keyword_template_indices(tags, "workflow", "all"), [1])
-            probe.assert_called_once_with("--completion-probe", "marketing-keyword-templates", {
-                "tags": tags, "filters": ["workflow", "all"],
-            })
-
-    def test_funnel_probe_uses_numeric_counts_and_preserves_diagnosis(self):
-        row = {"landing_view": 100, "value_engaged": 25, "activation_click": 7,
-               "account_connected": 2, "private_notes": "fixture text"}
-        with patch.object(self.mod.NativeProbe, "request", return_value=None):
-            fallback = self.mod.diagnose_bottleneck(row)
-        self.assertEqual(fallback[0], "onboarding_signup_drop")
-        with patch.object(self.mod.NativeProbe, "request", return_value={"stage": 2}) as probe:
-            self.assertEqual(self.mod.diagnose_bottleneck(row), fallback)
-        probe.assert_called_once_with("--completion-probe", "marketing-funnel-stage", {
-            "counts": [100, 25, 7, 2], "thresholds": [0.25, 0.28, 0.40],
-        })
-        for stale in ({"stage": True}, {"stage": 3}, {"stage": 0}, ["stage"]):
-            with patch.object(self.mod.NativeProbe, "request", return_value=stale):
-                self.assertEqual(self.mod.diagnose_bottleneck(row), fallback)
-        with patch.object(self.mod.NativeProbe, "request") as probe:
-            self.assertEqual(self.mod.diagnose_bottleneck(
-                {**row, "landing_view": 2**53 + 1}
-            )[0], "headline_intent_mismatch")
-            probe.assert_not_called()
+    def test_funnel_checks_thresholds_in_order(self):
+        diagnose = self.mod.diagnose_bottleneck
+        row = {"landing_view": 100, "value_engaged": 25, "activation_click": 7, "account_connected": 2}
+        self.assertEqual(diagnose(row)[0], "onboarding_signup_drop")
+        self.assertEqual(diagnose(dict(row, landing_view=2**53 + 1))[0], "headline_intent_mismatch")
+        self.assertEqual(diagnose(dict(row, activation_click=6))[0], "cta_activation_friction")
+        self.assertEqual(diagnose(dict(row, account_connected=3))[0], "healthy_funnel")
 
     def test_full_seo_readiness_matches_all_signal_combinations(self):
         profile = self.mod.resolve_profile(archetype="devtool")
-        audit = self.mod.evaluate_bot_appreciation
         weights = [14, 18, 14, 14, 10, 10, 10, 10]
-        with patch.object(self.mod.NativeProbe, "request") as send:
-            for mask in range(256):
-                flags = [bool(mask & (1 << i)) for i in range(8)]
-                profile["signals"] = dict(zip(profile["signals"], flags))
-                send.return_value = None
-                expected = audit(profile)
-                on = sum(w for w, v in zip(weights[:5], flags) if v)
-                off = sum(w for w, v in zip(weights[5:], flags[5:]) if v)
-                reply = dict(scores=[on, off], missing=[i for i, v in enumerate(flags) if not v],
-                             total=on + off, tenths=(on * 100 + 3) // 7)
-                send.return_value = reply
-                with patch("support.marketing_bot_lane.round", create=True, side_effect=AssertionError):
-                    self.assertEqual(audit(profile), expected)
-                send.assert_called_with("--completion-probe", "marketing-bot-score", {"version": 3, "signals": flags})
-            for invalid in (dict(reply, total=99), dict(reply, tenths=True), dict(reply, tenths=999),
-                            dict(reply, scores=[0, 0], total=0, tenths=0)):
-                send.return_value = invalid
-                self.assertEqual(audit(profile), expected)
-
-    def test_bot_score_probe_uses_weights_and_preserves_full_report(self):
-        profile = self.mod.resolve_profile(archetype="devtool")
-        profile["signals"] = {"entity_definition": "fixture text", "decision_boundaries": [],
+        for mask in range(256):
+            flags = [bool(mask & (1 << i)) for i in range(8)]
+            profile["signals"] = dict(zip(profile["signals"], flags))
+            report = self.mod.evaluate_bot_appreciation(profile)
+            on = sum(w for w, v in zip(weights[:5], flags) if v)
+            off = sum(w for w, v in zip(weights[5:], flags[5:]) if v)
+            self.assertEqual(report["bot_recommendation_score"], on + off)
+            self.assertEqual(report["score_breakdown"]["on_page_readiness_pct"], round(on / 70 * 100, 1))
+            self.assertEqual(len(report["improvements_to_reach_100"]), flags.count(False))
+        profile["signals"] = {"entity_definition": "text", "decision_boundaries": [],
                               "external_third_party_citations": 1}
-        with patch.object(self.mod.NativeProbe, "request", return_value=None):
-            fallback = self.mod.evaluate_bot_appreciation(profile)
-        self.assertEqual(fallback["bot_recommendation_score"], 24)
-        valid = {"scores": [14, 10], "missing": [1, 2, 3, 4, 5, 6]}
-        with patch.object(self.mod.NativeProbe, "request", return_value=valid) as probe:
-            self.assertEqual(self.mod.evaluate_bot_appreciation(profile), fallback)
-        probe.assert_called_once_with("--completion-probe", "marketing-bot-score", {
-            "version": 2, "signals": [True, False, False, False, False, False, False, True],
-        })
-        for invalid in ({"scores": [0, 0]}, {"scores": [0, 0], "missing": [1] * 6},
-                        {"scores": [0, 0], "missing": [1, 2, 3, 4, 5, -1]}):
-            with patch.object(self.mod.NativeProbe, "request", return_value=invalid):
-                self.assertEqual(self.mod.evaluate_bot_appreciation(profile), fallback)
-        with patch.object(self.mod.NativeProbe, "request", return_value={"scores": [True, 10]}):
-            self.assertEqual(self.mod.evaluate_bot_appreciation(profile), fallback)
+        self.assertEqual(self.mod.evaluate_bot_appreciation(profile)["bot_recommendation_score"], 24)
 
     def test_cli_entrypoints_work_for_any_archetype_and_repo(self):
         for argv in (
