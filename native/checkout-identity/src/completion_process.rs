@@ -38,6 +38,8 @@ mod preflight_gate_outcome;
 mod preflight_policy;
 #[path = "workflow_doc_attribution.rs"]
 mod workflow_doc_attribution;
+#[path = "workflow_doc_edge_order.rs"]
+mod workflow_doc_edge_order;
 #[path = "workflow_routing_policy.rs"]
 mod workflow_routing_policy;
 #[path = "workflow_validation_report.rs"]
@@ -2100,6 +2102,7 @@ impl CompletionProcess {
                 | "workflow-dual-run-compare"),
             ) => workflow_routing_policy::WorkflowRoutingPolicy::probe(operation, &payload),
             Some("workflow-doc-attribution") => workflow_doc_attribution::select(&payload),
+            Some("workflow-doc-edge-order") => workflow_doc_edge_order::order(&payload),
             Some("workflow-validation-report") => workflow_validation_report::report(&payload),
             Some("stage-timing-json") => stage_timing_json::encode(&payload),
             Some("handoff-timing-count") => handoff_timing_read::count(&payload),
