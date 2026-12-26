@@ -224,9 +224,26 @@ def quote(value: str) -> str:
 
 
 def print_results(results: list[dict], dry_run: bool) -> None:
+    for line in _setup_report_lines(results, dry_run):
+        print(line)
+
+
+def _setup_report_lines(results: list[dict], dry_run: bool) -> list[str]:
     prefix = "[dry-run] " if dry_run else ""
-    for result in results:
-        print(f"{prefix}{_status_marker(result['status'])} {result['tool']} / {result['hook']}: {result['status']} ({result['path']})")
+    expected = [
+        f"{prefix}{_status_marker(row['status'])} {row['tool']} / {row['hook']}: {row['status']} ({row['path']})"
+        for row in results
+    ]
+    if not 1 <= len(results) <= 2048:
+        return expected
+    # Only the four displayed columns may cross the probe boundary.
+    rows = [{key: str(row[key]) for key in ("tool", "hook", "status", "path")} for row in results]
+    reply = NativeProbe.request("--completion-probe", "setup-result-report", {
+        "dry_run": dry_run, "rows": rows,
+    })
+    if isinstance(reply, dict) and reply == {"lines": expected}:
+        return reply["lines"]
+    return expected
 
 
 def _status_marker(status: str) -> str:

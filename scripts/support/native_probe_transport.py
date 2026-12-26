@@ -243,6 +243,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "review-doc-frontmatter-batch", "review-doc-link-scan", "review-doc-orphan-scan",
     "review-doc-path-roles", "review-findings-normalize", "review-findings-summary",
     "setup-bridge-cleanup-plan", "setup-cli-plan", "setup-codex-rules-plan",
+    "setup-result-report",
     "setup-permissions-allow-plan", "shell-run-admission-plan", "shell-run-cli-validate",
     "shell-run-exit-classify", "shell-run-label-validate",
     "review-generated-attrs-eval", "review-hook-input-policy", "review-hook-scope-policy",

@@ -525,6 +525,8 @@ mod mailbox_policy_probe;
 mod mailbox_hook_policy;
 #[path = "setup_hooks_policy.rs"]
 mod setup_hooks_policy;
+#[path = "setup_result_report.rs"]
+mod setup_result_report;
 #[path = "stable_launcher_policy.rs"]
 mod stable_launcher_policy;
 #[path = "stable_launcher_alias_policy.rs"]
@@ -1283,6 +1285,7 @@ impl CompletionProcess {
                 | "setup-codex-rules-plan"
                 | "setup-bridge-cleanup-plan"),
             ) => setup_hooks_policy::SetupHooksPolicy::probe(operation, &payload),
+            Some("setup-result-report") => setup_result_report::render(&payload),
             Some("status-trend-groups") => status_trends::StatusTrends::summarize(&payload),
             Some("status-trend-windows") => status_trend_windows::TrendWindows::bind(&payload),
             Some("status-trend-db" | "status-trend-db-utc") => status_trend_sqlite::TrendSqlite::read(&payload),
