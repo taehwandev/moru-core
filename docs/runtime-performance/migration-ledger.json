@@ -93,7 +93,8 @@
       80,
       81,
       82,
-      83
+      83,
+      84
     ],
     "external_boundary": [
       53
@@ -162,7 +163,7 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "agent-finish-check",
-      "remaining": "Rust checks ordinary gate bindings and normalized request intake in one request. Python verifies both locally and retains fallback. Port finish admission, freshness, gate reconciliation and all completion decisions. Verify native and installed parity.",
+      "remaining": "Python alone decides finish admission; the discarded comparison requests were removed. Port admission, freshness, gate reconciliation and completion decisions as one request without a duplicate Python verdict.",
       "verification": {}
     },
     {
@@ -171,7 +172,7 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "agent-hook, cancel, checkpoint, fingerprint, finish, gate, gate-batch, handoff, repair-verify, resume, review, skill-curate, skill-draft, skill-feedback, skill-maintenance, skill-review, start, verify",
-      "remaining": "Rust prepares ordinary gate batches, including hook-owned filtering, in one request. Python retains local validation, state changes, fallback and lifecycle command authority. Port remaining lifecycle commands and supporting authority/state logic. Verify native and installed parity.",
+      "remaining": "Python owns every lifecycle command. Gate, gate-batch and checkpoint no longer probe Rust for a result Python recomputes. Port whole commands with their authority and state logic; verify native and installed parity.",
       "verification": {
         "doc_transcript": "Shared doc-delivery compaction/alignment file scans now run through a source-bound Rust owner; see native-doc-transcript.md for exact source/native, caller marker and transported proof. Lifecycle authority, evidence binding, marker writes and remaining owned code stay Python; unit5 is partial."
       },
@@ -374,7 +375,7 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "claude-continuation-hook",
-      "remaining": "Rust scans compaction and alignment transcripts and skips only the marked compact SessionStart callback. Python retains session and project resolution, checkpoints, claims, binding, brief delivery and other adapter behavior. Verify launcher registration and callback parity on installed hosts.",
+      "remaining": "Rust completes ordinary successful PostToolUse callbacks and the marked compact SessionStart. Other session starts, checkpoints, claims, brief delivery, edits and uncertain state replay the original request once to Python. Verify installed callback parity.",
       "verification": {"doc_transcript": "Actual shared delivery-marker/budget and source/native file parity in native-doc-transcript.md; all mutation and continuation authority remains with the original owner."}
     },
     {
@@ -383,7 +384,7 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "claude-pretool-gate",
-      "remaining": "Port full command/effect parsing, scope, workflow, publication and mutation decisions beyond read queries.",
+      "remaining": "Rust completes read queries, simple Bash compounds, freshness-bound queries and Edit/Write in checkouts that do not require workflow entry. Denials, notices, required-entry checkpoints, publication and uncertain state replay to Python.",
       "verification": {
         "diff_queries": "PASS:34 Python pretool/query cases,4 Rust grammar tests and199 transported macOS ARM64 checks. Plain/cached/literal-path diff classification matches Python without Python/Git on PATH; unsafe syntax, shadows and exceptional contexts retain replay. One bounded follow-up only; see native-pretool-diff.md. Full pretool migration remains open.",
         "staged_diff_queries": "Python pretool/query cases and Rust grammar tests cover --staged and cache/display selector reordering; the original Python policy is matched without Python/Git on PATH. Duplicate/conflicting selectors, unsafe options, shadows and invalid Codex transcript binding retain replay. Unit20 stays partial and no installed/Linux/performance claim is made. See native-pretool-diff.md.",
@@ -408,7 +409,7 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "claude-stop-gate",
-      "remaining": "Port active continuation, interruption, close markers, mailbox acknowledgement and Stop decisions.",
+      "remaining": "Rust completes quiet and settled Stop callbacks, including linked-checkout scans. Port active-run continuation, interruption, close markers and mailbox acknowledgement.",
       "verification": {}
     },
     {
@@ -427,7 +428,7 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "codex-pretool-gate",
-      "remaining": "Rust resolves the latest eligible Codex transcript call for bounded read queries, including Python line boundaries. Python retains unsupported input, broader command normalization, approval and pretool policy. Verify installed callback parity.",
+      "remaining": "Rust shares the unit 20 query, Bash and edit owners and records admitted edits in checkouts that require workflow entry. Denials, exhausted budgets, claims, ticket policy, other mutations and uncertain state replay to Python. Verify installed callback parity.",
       "verification": {
         "diff_queries": "Same shared classifier and34/4/199 checks as unit20; new ordinary diff forms preserve Codex transcript binding and exact Python replay. See native-pretool-diff.md. Full pretool and cross-host acceptance remain open.",
         "staged_diff_queries": "Same shared staged/reordered diff classifier as unit20, including Codex transcript and both-runtime shadow refusal checks. Unit24 stays partial; see native-pretool-diff.md.",
@@ -440,7 +441,7 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "codex-stop-gate",
-      "remaining": "Port active continuation, task acknowledgement and Codex Stop decisions.",
+      "remaining": "Rust completes quiet and settled Stop callbacks through the shared unit 22 owner. Port active continuation, task acknowledgement and Codex Stop decisions.",
       "verification": {}
     },
     {
@@ -499,7 +500,7 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "agy-hook",
-      "remaining": "Port remaining AGY event translation and dispatch, PreInvocation evidence/marker and injection flow, gate and stop/verifier state. Preserve exact IO and effects, and verify supported hosts and installed acceptance.",
+      "remaining": "Rust completes guarded ordinary pre-tool and quiet pre-invocation callbacks. Gated calls, evidence injection, Stop, verifier state, other events and unsupported input replay to Python. Verify supported hosts and installed acceptance.",
       "verification": {
         "doc_transcript": "Actual AGY CHECKPOINT delivery/whole-read marker flow compares source/native; native file scans and encoding/stream fallbacks are verified. See native-doc-transcript.md.",
         "callback_ingress": "PASS: source-bound macOS debug Rust handles bounded no-op pre-tool callbacks and malformed JSON with exact per-event fail-open bytes. The generated AGY PreToolUse command traverses the default shell launcher with empty PATH for ordinary file reads. Gated calls and unsupported or oversized input use one Python invocation with the full original stream. Prompt and stop retain the default Python path; no gate, stop or verifier authority moved.",
@@ -967,7 +968,7 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "grok-hook; direct Python hook",
-      "remaining": "Rust handles guarded observe-only Grok Stop events. Python retains normal turn checks, quota tracking, other events, fallback, and advisory and strict verdicts. Verify native replay and installed behavior.",
+      "remaining": "Rust completes guarded read-only pre-tool and observe-only Stop callbacks. Quota tracking, other tools and events, advisory and strict verdicts replay to Python. Verify installed behavior.",
       "verification": {}
     },
     {
@@ -1114,6 +1115,15 @@
       "status": "partial_native",
       "entry_aliases": "Direct Python CLI",
       "remaining": "Rust indexes tracked build markers in bounded Git stage listings. Python checks the original records on each inspection and owns delivery verification, evidence archival, retirement and fallback. Verify native and installed parity.",
+      "verification": {}
+    },
+    {
+      "id": "scripts/agent_skill_delivery.py",
+      "inventory_id": 84,
+      "kind": "ancillary",
+      "status": "planned",
+      "entry_aliases": "Direct Python CLI",
+      "remaining": "Port the read-only skill delivery report with its bounded Git evidence and refusal behavior.",
       "verification": {}
     }
   ],
@@ -1345,6 +1355,7 @@
     "scripts/agent_skill_backlog.py",
     "scripts/agent_skill_catalog.py",
     "scripts/agent_skill_curator.py",
+    "scripts/agent_skill_delivery.py",
     "scripts/agent_skill_draft.py",
     "scripts/agent_skill_feedback.py",
     "scripts/agent_skill_followup.py",
@@ -1424,6 +1435,7 @@
     "scripts/claude_pretool_worktree_integration.py",
     "scripts/claude_project_bootstrap.py",
     "scripts/claude_scratch_checkout.py",
+    "scripts/claude_stage_advice.py",
     "scripts/claude_statusline.py",
     "scripts/claude_stop_gate.py",
     "scripts/claude_transcript_overhead.py",
