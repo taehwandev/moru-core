@@ -495,6 +495,8 @@ mod smoke_checks_policy;
 mod experience_eval_totals;
 #[path = "experience_eval_policy.rs"]
 mod experience_eval_policy;
+#[path = "overhead_sample_order.rs"]
+mod overhead_sample_order;
 #[path = "overhead_tool_ranking.rs"]
 mod overhead_tool_ranking;
 #[path = "overhead_report_policy.rs"]
@@ -1758,6 +1760,7 @@ impl CompletionProcess {
                 | "experience-eval-validate-report-packet"
                 | "experience-eval-classify-report"),
             ) => experience_eval_policy::ExperienceEvalPolicy::probe(operation, &payload),
+            Some("overhead-report-sample-order") => overhead_sample_order::plan(&payload),
             Some("overhead-report-tool-ranking") => {
                 overhead_tool_ranking::ToolRanking::plan(&payload)
             }

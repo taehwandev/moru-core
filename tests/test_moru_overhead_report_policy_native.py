@@ -23,6 +23,7 @@ from support.native_probe_transport import NativeProbe, _ISOLATED_COMPLETION_OPE
 class MoruOverheadReportPolicyNativeTests(unittest.TestCase):
     def test_isolated_completion_operations_register_overhead_report_policy_ops(self) -> None:
         expected = {
+            "overhead-report-sample-order",
             "overhead-report-tool-ranking",
             "overhead-report-cli-plan",
             "overhead-report-filter-candidates",
@@ -30,6 +31,43 @@ class MoruOverheadReportPolicyNativeTests(unittest.TestCase):
             "overhead-report-project-summary",
         }
         self.assertTrue(expected.issubset(_ISOLATED_COMPLETION_OPERATIONS))
+
+    def test_sample_order_isolated_and_shared_across_quantiles(self):
+        op = "overhead-report-sample-order"
+        with mock.patch.dict(os.environ, {"HOME": str(ROOT), "UNRELATED": "private"}, clear=True):
+            self.assertEqual({"HOME", "MORU_HOME"}, set(native_probe_transport._process_environment(
+                "--completion-probe", op)))
+        values = [0.0, -0.0, *range(126, 0, -1)]
+        indices = sorted(range(len(values)), key=values.__getitem__)
+        with (mock.patch.object(NativeProbe, "request", return_value={"indices": indices}) as probe,
+              mock.patch.object(overhead, "sorted", create=True, side_effect=AssertionError("sorted twice"))):
+            report = overhead.summarize([None, *values])
+        probe.assert_called_once_with("--completion-probe", op, {"samples": values})
+        self.assertEqual(128, report["n"])
+        self.assertEqual(62.5, report["median"])
+        self.assertEqual(113.3, report["p90"])
+
+    def test_bad_sample_orders_and_declines_sort_once(self):
+        values = [-0.0, 0.0, *range(1, 127)]
+        order = list(range(128))
+        for reply in (None, FileNotFoundError(), {"indices": order, "extra": True},
+                      {"indices": [False, *order[1:]]}, {"indices": [1, 0, *order[2:]]},
+                      {"indices": order[:-1]}, {"indices": [*order[:-1], 128]},
+                      {"indices": [0, *order[:-1]]}, {"indices": order[::-1]}):
+            with (mock.patch.object(NativeProbe, "request", side_effect=[reply]),
+                  mock.patch.object(overhead, "sorted", create=True, wraps=sorted) as fallback):
+                report = overhead.summarize(values)
+            fallback.assert_called_once_with(values)
+            self.assertEqual((62.5, 113.3), (report["median"], report["p90"]))
+
+    def test_exceptional_and_out_of_bounds_samples_stay_local(self):
+        with mock.patch.object(NativeProbe, "request") as probe:
+            for value in (True, 2**53 + 1, float("inf"), float("nan")):
+                samples = [value, *range(127)]
+                self.assertEqual(sorted(samples), overhead._ordered_samples(samples))
+            for count in (127, 4097):
+                overhead.summarize([1] * count)
+            probe.assert_not_called()
 
     def test_tool_ranking_preserves_boundary_ties_and_sends_only_counts(self):
         op = "overhead-report-tool-ranking"

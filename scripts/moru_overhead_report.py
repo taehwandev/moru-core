@@ -235,10 +235,30 @@ MARKDOWN_ROWS = (
 )
 
 
+def _ordered_samples(values):
+    n = len(values)
+    if 128 <= n <= 4096 and all(type(v) in (int, float) and abs(v) <= 2**53 for v in values):
+        try:
+            reply = NativeProbe.request("--completion-probe", "overhead-report-sample-order", {"samples": values})
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            reply = None
+        if type(reply) is dict and set(reply) == {"indices"}:
+            indices = reply["indices"]
+            # Strict (value, position) order proves uniqueness and stable ties.
+            if (type(indices) is list and len(indices) == n
+                    and all(type(i) is int and 0 <= i < n for i in indices)
+                    and all((values[a], a) < (values[b], b) for a, b in zip(indices, indices[1:]))):
+                return [values[i] for i in indices]
+    return sorted(values)
+
+
 def percentile(values: list[float], quantile: float) -> float | None:
     if not values:
         return None
-    ordered = sorted(values)
+    return _interpolate(sorted(values), quantile)
+
+
+def _interpolate(ordered, quantile):
     position = (len(ordered) - 1) * quantile
     low, high = int(position), min(int(position) + 1, len(ordered) - 1)
     return round(ordered[low] + (ordered[high] - ordered[low]) * (position - low), 2)
@@ -248,7 +268,8 @@ def summarize(values: list[float]) -> dict[str, Any]:
     values = [value for value in values if value is not None]
     if not values:
         return {"n": 0}
-    return {"n": len(values), "median": percentile(values, 0.5), "p90": percentile(values, 0.9),
+    ordered = _ordered_samples(values)
+    return {"n": len(values), "median": _interpolate(ordered, 0.5), "p90": _interpolate(ordered, 0.9),
             "mean": round(statistics.mean(values), 2), "sum": round(sum(values), 2)}
 
 
