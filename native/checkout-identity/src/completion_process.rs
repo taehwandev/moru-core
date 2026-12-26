@@ -46,6 +46,8 @@ mod finish_required_signals;
 mod grok_refresh_line;
 #[path = "live_device_ready_selection.rs"]
 mod live_device_ready_selection;
+#[path = "loop_attempt_totals.rs"]
+mod loop_attempt_totals;
 #[path = "mailbox_hook_json.rs"]
 mod mailbox_hook_json;
 #[path = "mailbox_pending_results.rs"]
@@ -1465,6 +1467,7 @@ impl CompletionProcess {
                 | "hq-report-overwrite-guard"
                 | "hq-report-validate-envelope"),
             ) => hq_report_policy::HqReportPolicy::probe(operation, &payload),
+            Some("loop-attempt-totals") => loop_attempt_totals::project(&payload),
             Some("loop-budget") => loop_budget::LoopBudget::decide(&payload),
             Some("loop-enrollment-config") => loop_enrollment_config::validate(&payload),
             Some("loop-unittest-observation") => loop_unittest_observation::verify(&payload),
