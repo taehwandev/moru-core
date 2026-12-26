@@ -1827,7 +1827,8 @@ class WorkflowQueryTextTests(unittest.TestCase):
             actual = subprocess.run(args, env=env, capture_output=True, timeout=15, check=True)
             self.assertEqual((actual.stdout, actual.stderr), (expected.stdout, expected.stderr))
             self.assertEqual(trace.read_text().splitlines(),
-                             ["index-descriptions 0", "rank-wikimap 0", "render-text 0"])
+                             ["wikimap-index-signature 0", "index-descriptions 0",
+                              "rank-wikimap 0", "render-text 0"])
 
     def test_rank_preserves_first_match_positions_and_policy_ties(self):
         if not NATIVE.is_file():

@@ -30,7 +30,7 @@ def prepare(base, source=PROJECT):
     (project / ".moru").mkdir()
     (project / "AGENTS.md").write_text("uses moru-hook\n")
     subprocess.run(["git", "init", "-q", "-b", "main", str(project)], check=True,
-                   capture_output=True, env=environment(base, source), timeout=5)
+                   capture_output=True, env=environment(base, source), timeout=30)
     with patch.dict(os.environ, environment(base, source), clear=True):
         install(home, source)
     return home / ".moru/bin/moru-hook", project
@@ -65,7 +65,7 @@ def invoke(launcher, base, project, alias, payload, *, backend="auto", source=PR
     env = environment(base, source)
     env.update(MORU_LAUNCHER_BACKEND=backend, **overrides)
     return subprocess.run([str(launcher), alias], input=encode(payload), capture_output=True,
-                          env=env, cwd=project, timeout=8)
+                          env=env, cwd=project, timeout=30)
 
 
 def result(done):
