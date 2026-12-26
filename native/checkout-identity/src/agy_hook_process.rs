@@ -15,7 +15,9 @@ use crate::{
 mod session;
 use std::{
     ffi::OsString,
+    fs,
     io::{self, Read, Write},
+    os::unix::fs::OpenOptionsExt,
     path::Path,
 };
 
@@ -89,14 +91,15 @@ fn no_tool_policy(payload: &Value) -> Option<bool> {
     let call = payload.get("toolCall")?;
     match call.get("name")?.as_str()? {
         "list_dir" | "grep_search" | "find_by_name" => Some(true),
-        "read_file" | "view_file" => {
+        name @ ("read_file" | "view_file") => {
             let args = call.get("args")?;
             let path = ["Path", "AbsolutePath"]
                 .into_iter()
                 .filter_map(|name| args.get(name))
                 .find(|value| PythonJson::truthy(value));
             let path = path?.as_str()?;
-            if path.trim_matches(PythonText::whitespace).is_empty() || needs_asset_check(path) {
+            let asset = Path::new(path.trim_matches(PythonText::whitespace));
+            if asset.as_os_str().is_empty() || needs_asset_check(asset, name) {
                 return Some(false);
             }
             if Path::new(path)
@@ -118,24 +121,64 @@ fn no_tool_policy(payload: &Value) -> Option<bool> {
     }
 }
 
-fn needs_asset_check(raw: &str) -> bool {
-    // Only the asset check strips whitespace. Keep the original path for skill notices.
-    let path = Path::new(raw.trim_matches(PythonText::whitespace));
+fn needs_asset_check(path: &Path, tool: &str) -> bool {
     if path == Path::new(".") {
         // Resolving "." against the workspace can change the suffix.
         return true;
     }
-    // Replay candidates for agy_hook_adapter.binary_read_denial, including its header checks.
-    const EXTENSIONS: &[&str] = &[
+    // Candidates for agy_hook_adapter.binary_read_denial, including its header checks.
+    const BINARY: &[&str] = &[
         "glb", "blend", "fbx", "usdz", "usd", "stl", "3ds", "pyc", "pyo", "so", "dylib", "dll",
         "exe", "o", "a", "wasm", "bin", "zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "jar",
-        "class", "ttf", "otf", "woff", "woff2", "sqlite", "sqlite3", "db", "icns", "ico", "png",
-        "jpg", "jpeg", "gif", "webp", "pdf", "wav", "mp3", "mp4", "mov", "webm", "ogg", "flac",
-        "m4a",
+        "class", "ttf", "otf", "woff", "woff2", "sqlite", "sqlite3", "db", "icns", "ico",
     ];
-    path.extension()
-        .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| EXTENSIONS.iter().any(|item| ext.eq_ignore_ascii_case(item)))
+    const MEDIA: &[&str] = &[
+        "png", "jpg", "jpeg", "gif", "webp", "pdf", "wav", "mp3", "mp4", "mov", "webm", "ogg",
+        "flac", "m4a",
+    ];
+    let Some(ext) = path.extension().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    BINARY.iter().any(|item| ext.eq_ignore_ascii_case(item))
+        || MEDIA.iter().any(|item| ext.eq_ignore_ascii_case(item))
+            && (tool != "read_file"
+                || !path.is_absolute()
+                || !quiet_media(path, &ext.to_ascii_lowercase()))
+}
+
+// Only absolute paths are independent of workspace selection. Never read a
+// blocked binary, a device or a pipe. Leave all denial text to the adapter.
+fn quiet_media(path: &Path, ext: &str) -> bool {
+    match fs::symlink_metadata(path) {
+        // Python's is_file() returns false for absent media. Binary suffixes
+        // are refused even on missing files, so check the media list first.
+        Err(e) => return e.kind() == io::ErrorKind::NotFound,
+        Ok(meta) if !meta.is_file() || meta.len() == 0 => return false,
+        _ => {}
+    }
+    let Ok(file) = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+    else {
+        return false;
+    };
+    let mut head = Vec::new();
+    if !file.metadata().is_ok_and(|m| m.is_file())
+        || file.take(16).read_to_end(&mut head).is_err()
+        || head.is_empty()
+    {
+        return false;
+    }
+    match ext {
+        "png" => head.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "jpg" | "jpeg" => head.starts_with(b"\xff\xd8\xff"),
+        "pdf" => head.starts_with(b"%PDF-"),
+        "gif" => head.starts_with(b"GIF87a") || head.starts_with(b"GIF89a"),
+        "webp" => head.starts_with(b"RIFF") && head.get(8..12) == Some(b"WEBP"),
+        "wav" => head.starts_with(b"RIFF") && head.get(8..12) == Some(b"WAVE"),
+        _ => true, // Python requires only non-empty media for the other suffixes.
+    }
 }
 
 fn bound(value: Option<&Value>) -> Option<i64> {
