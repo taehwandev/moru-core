@@ -240,6 +240,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "page-verify-answers", "page-verify-backend-policy", "page-verify-basic-results", "page-verify-basic-round",
     "page-verify-blocking-flags", "page-verify-checklist-items", "page-verify-citation-flags",
     "page-verify-cli-parse", "page-verify-code-citation-flags", "page-verify-combine-verdicts",
+    "page-verify-round-outcomes",
     "page-verify-effect-record", "page-verify-effect-summary",
     "page-verify-evidence-view", "page-verify-failure-lines", "page-verify-floor-results",
     "page-verify-menu-coverage", "page-verify-normalize-verdicts", "page-verify-observer-error",

@@ -614,29 +614,28 @@ def basic_results(items: list[dict], evidence: dict, failing: list[dict]) -> lis
 
 
 _ROUND_BUCKETS = ("pass", "contradicted", "unverified", "unchecked")
+_ROUND_CODES = {None: "P", "contradicted": "C", "unverified": "U", "unchecked": "X"}
 _TABLE_HEADER = "| item | verdict | reason |\n| --- | --- | --- |"
 
 
 def _native_round_summary(results: list[dict]) -> tuple[dict, list] | None:
     if not 0 < len(results) <= 4096 or not NativeProbe.available():
         return None
-    compact = len(results) > 1024 or sum(
-        len(row["id"]) for row in results if row.get("verdict") == "fail" and type(row.get("id")) is str
-    ) > 16_384
     rows = []
     for result in results:
         if result.get("verdict") == "pass":
-            rows.append(None if compact else [None, None])
+            rows.append(None)
         else:
             basis = result.get("basis", "contradicted")
             item_id = result.get("id")
-            if result.get("verdict") != "fail" or type(basis) is not str or type(item_id) is not str:
+            if (result.get("verdict") != "fail" or type(basis) is not str
+                    or basis not in _ROUND_CODES or type(item_id) is not str):
                 return None
-            rows.append(basis if compact else [basis, item_id])
-    reply = NativeProbe.request("--completion-probe", "page-verify-effect-summary", {"rows": rows})
-    if compact:
-        return _positional_summary(reply, rows, results)
-    return _round_summary_fields(reply, len(results))
+            rows.append(basis)
+    reply = NativeProbe.request("--completion-probe", "page-verify-round-outcomes", {
+        "outcomes": "".join(_ROUND_CODES[basis] for basis in rows),
+    })
+    return _positional_summary(reply, rows, results)
 
 
 def _positional_summary(reply, rows, results):

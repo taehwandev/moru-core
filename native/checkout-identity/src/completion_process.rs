@@ -42,6 +42,8 @@ mod live_device_ready_selection;
 mod mailbox_hook_json;
 #[path = "native_bundle.rs"]
 mod native_bundle;
+#[path = "page_verify_round_outcomes.rs"]
+mod page_verify_round_outcomes;
 #[path = "path_claim_blockers.rs"]
 mod path_claim_blockers;
 #[path = "pending_publication_notice.rs"]
@@ -1613,6 +1615,7 @@ impl CompletionProcess {
                 | "overhead-report-budget-classify"
                 | "overhead-report-project-summary"),
             ) => overhead_report_policy::OverheadReportPolicy::probe(operation, &payload),
+            Some("page-verify-round-outcomes") => page_verify_round_outcomes::summarize(&payload),
             Some(
                 operation @ ("page-verify-cli-parse"
                 | "page-verify-remote-url-guard"
