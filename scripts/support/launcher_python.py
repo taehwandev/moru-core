@@ -90,6 +90,12 @@ HOOK_ALIASES = {
 # never the normal agent path. Require an explicit opt-in so an agent cannot
 # casually use it to dodge the wrapped `finish` hook's guardrails.
 DIRECT_FINISH_CHECK_ENV = "MORU_ALLOW_DIRECT_FINISH_CHECK"
+CHECKED_CALLBACKS = {
+    "claude_pretool_gate.py", "codex_pretool_gate.py", "claude_stop_gate.py", "codex_stop_gate.py",
+    "claude_continuation_hook.py", "claude_prompt_hook.py", "agent_mailbox_hook.py",
+    "agy_hook_adapter.py", "grok_hook_adapter.py",
+    "claude_statusline.py", "agy_statusline.py", "grok_statusline.py",
+}
 
 def main():
     if len(sys.argv) < 2:
@@ -177,11 +183,12 @@ def _checked_gate_imports(directory):
         (machinery.ExtensionFileLoader, machinery.EXTENSION_SUFFIXES),
         (GateSource, machinery.SOURCE_SUFFIXES))
 
-    # The Codex wrapper uses runpy.run_path on this literal source. Give
-    # runpy a path-entry finder for its __main__ so it uses the same checked
-    # loader instead of recompiling the whole gate on every invocation.
-    codex = os.path.basename(sys.argv[0]) == "codex_pretool_gate.py"
-    handoff = os.path.join(directory, "claude_pretool_gate.py")
+    # Argument-taking callbacks re-enter their own file via runpy. The
+    # Codex pretool wrapper instead hands off to the shared Claude gate.
+    # Limit the __main__ finder to that one file in either case.
+    handoff = sys.argv[0]
+    if os.path.basename(handoff) == "codex_pretool_gate.py":
+        handoff = os.path.join(directory, "claude_pretool_gate.py")
 
     class GateMain:
         def find_spec(self, fullname, target=None):
@@ -191,7 +198,7 @@ def _checked_gate_imports(directory):
     def gate_path(path):
         if path != directory and not path.startswith(directory + os.sep):
             raise ImportError
-        if codex and path == handoff and os.path.isfile(path):
+        if path == handoff and os.path.isfile(path):
             return GateMain()
         return finder(path)
 
@@ -199,6 +206,24 @@ def _checked_gate_imports(directory):
     for path in list(sys.path_importer_cache):
         if path == directory or path.startswith(directory + os.sep):
             del sys.path_importer_cache[path]
+
+def _callback_backend(name, args):
+    # Scope reads to this interpreter. Exporting MORU_LAUNCHER_BACKEND
+    # here would also override unrelated commands started by the gate.
+    from contextlib import nullcontext
+    try:
+        if name in ("claude_pretool_gate.py", "codex_pretool_gate.py"):
+            from support.native_probe_transport import NativeProbe
+            return NativeProbe.python_only()
+        if (name in ("claude_continuation_hook.py", "claude_stop_gate.py", "codex_stop_gate.py")
+                or (name in ("agy_hook_adapter.py", "grok_hook_adapter.py")
+                    and args in (["pre-tool"], ["stop"]))):
+            from agent_registry_read import callback_bindings
+            return callback_bindings()
+    except ImportError:
+        # Older checkouts and incomplete installs retain their own handling.
+        pass
+    return nullcontext()
 
 def _run_in_process(script, passthrough_args, explicit_main=False, main_options=None):
     # Every gated tool call, every prompt and every Stop pays for this launcher,
@@ -223,31 +248,32 @@ def _run_in_process(script, passthrough_args, explicit_main=False, main_options=
     # operator, not to the hook.
     try:
         import importlib
-        if script.name in ("claude_pretool_gate.py", "codex_pretool_gate.py"):
+        if script.name in CHECKED_CALLBACKS:
             _checked_gate_imports(scripts_directory)
 
-        if script.stem.isidentifier():
-            module = importlib.import_module(script.stem)
-            main_fn = getattr(module, "main", None)
-            import inspect
-            params = list(inspect.signature(main_fn).parameters.values()) if callable(main_fn) else None
-            if callable(main_fn) and explicit_main:
-                code = int(main_fn(passthrough_args, **(main_options or {})) or 0)
-            elif callable(main_fn) and params is not None and len(params) == 0:
-                code = int(main_fn() or 0)
+        with _callback_backend(script.name, passthrough_args):
+            if script.stem.isidentifier():
+                module = importlib.import_module(script.stem)
+                main_fn = getattr(module, "main", None)
+                import inspect
+                params = list(inspect.signature(main_fn).parameters.values()) if callable(main_fn) else None
+                if callable(main_fn) and explicit_main:
+                    code = int(main_fn(passthrough_args, **(main_options or {})) or 0)
+                elif callable(main_fn) and params is not None and len(params) == 0:
+                    code = int(main_fn() or 0)
+                else:
+                    import runpy
+                    runpy.run_path(str(script), run_name="__main__")
+                    code = 0
+            elif explicit_main:
+                import runpy
+                # The native alias already tried dispatch. A direct library call
+                # also keeps the declared Python backend from initiating a retry.
+                code = runpy.run_path(str(script))["main"](passthrough_args, **(main_options or {}))
             else:
                 import runpy
                 runpy.run_path(str(script), run_name="__main__")
                 code = 0
-        elif explicit_main:
-            import runpy
-            # The native alias already tried dispatch. A direct library call
-            # also keeps the declared Python backend from initiating a retry.
-            code = runpy.run_path(str(script))["main"](passthrough_args, **(main_options or {}))
-        else:
-            import runpy
-            runpy.run_path(str(script), run_name="__main__")
-            code = 0
     except SystemExit as requested:
         code = requested.code
         if code is None:

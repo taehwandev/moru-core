@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import importlib.machinery
 import importlib.util
 import io
 import os
@@ -235,7 +236,15 @@ def _load_script_module(script: Path) -> Any:
     if spec is None or spec.loader is None:
         raise ImportError(f"unable to load script: {script}")
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    # spec_from_file_location bypasses the launcher's checked path hook.
+    # The adapters reach agent-entry.py here because the name has a dash.
+    # Keep its isolated module name and only borrow code for the exact file.
+    source = importlib.machinery.PathFinder.find_spec(script.stem, [str(script.parent)])
+    if (source and source.origin == str(script)
+            and isinstance(source.loader, importlib.machinery.SourceFileLoader)):
+        exec(source.loader.get_code(source.name), module.__dict__)
+    else:
+        spec.loader.exec_module(module)
     return module
 
 
