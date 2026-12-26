@@ -281,7 +281,8 @@ def _overlay_segments(payload: dict, color: bool) -> tuple[str, str, str]:
 
 def render(payload_text: str, *, color: bool = False, binary: str | None = None) -> str:
     payload = parse(payload_text)
-    if payload.get("trigger") == "refresh_interval":
+    refresh = payload.get("trigger") == "refresh_interval"
+    if refresh:
         grok_plan_usage.refresh_cache(binary)
     location = location_segment(payload)
     if color and location:
@@ -292,7 +293,13 @@ def render(payload_text: str, *, color: bool = False, binary: str | None = None)
         context_segment(payload, color=color),
         *_overlay_segments(payload, color),
     )
-    return SEPARATOR.join(segment for segment in segments if segment)
+    line = SEPARATOR.join(segment for segment in segments if segment)
+    # Keep ordinary state updates on their existing overlay probe budget.
+    if not refresh:
+        return line
+    return _exact_statusline_policy(
+        "grok-refresh-line", {"segments": list(segments)}, {"line": line},
+    )["line"]
 
 
 def main() -> int:

@@ -30,6 +30,8 @@ mod doctor_remediation_policy;
 mod doctor_validation_policy;
 #[path = "exhaustive_remaining_plan.rs"]
 mod exhaustive_remaining_plan;
+#[path = "grok_refresh_line.rs"]
+mod grok_refresh_line;
 #[path = "mailbox_hook_json.rs"]
 mod mailbox_hook_json;
 #[path = "native_bundle.rs"]
@@ -1189,6 +1191,7 @@ impl CompletionProcess {
                 | "grok-hook-event-classify"
                 | "grok-hook-verdict-policy"),
             ) => grok_hook_policy::GrokHookPolicy::probe(operation, &payload),
+            Some("grok-refresh-line") => grok_refresh_line::compose(&payload),
             Some(
                 operation @ ("grok-statusline-render-policy"
                 | "grok-statusline-segment-policy"),
