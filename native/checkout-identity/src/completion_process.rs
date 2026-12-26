@@ -549,6 +549,12 @@ mod next_action_policy;
 mod review_packet_policy;
 #[path = "mailbox_policy_probe.rs"]
 mod mailbox_policy_probe;
+#[path = "mailbox_task_binding_policy.rs"]
+mod mailbox_task_binding_policy;
+#[path = "mailbox_store_validation.rs"]
+mod mailbox_store_validation;
+#[path = "mailbox_delivery_claim_policy.rs"]
+mod mailbox_delivery_claim_policy;
 #[path = "mailbox_hook_policy.rs"]
 mod mailbox_hook_policy;
 #[path = "setup_hooks_policy.rs"]
@@ -1054,6 +1060,24 @@ impl CompletionProcess {
                 | "mailbox-dedupe-packets"
                 | "mailbox-cli-format"),
             ) => mailbox_policy_probe::MailboxPolicyProbe::probe(operation, &payload),
+            Some("mailbox-task-binding-policy") => {
+                mailbox_task_binding_policy::MailboxTaskBindingPolicy::probe(
+                    "mailbox-task-binding-policy",
+                    &payload,
+                )
+            }
+            Some("mailbox-store-packet-validate") => {
+                mailbox_store_validation::MailboxStoreValidation::probe(
+                    "mailbox-store-packet-validate",
+                    &payload,
+                )
+            }
+            Some("mailbox-delivery-claim-policy") => {
+                mailbox_delivery_claim_policy::MailboxDeliveryClaimPolicy::probe(
+                    "mailbox-delivery-claim-policy",
+                    &payload,
+                )
+            }
             Some(
                 operation @ ("mailbox-hook-cli-policy"
                 | "mailbox-hook-output-policy"
