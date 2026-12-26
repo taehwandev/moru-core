@@ -32,6 +32,8 @@ mod claude_compile_paths;
 mod claude_scope_denial;
 #[path = "claude_scope_prefix.rs"]
 mod claude_scope_prefix;
+#[path = "claude_start_read_only.rs"]
+mod claude_start_read_only;
 #[path = "claude_stop_projects.rs"]
 mod claude_stop_projects;
 #[path = "codex_lookup_recovery.rs"]
@@ -1334,6 +1336,7 @@ impl CompletionProcess {
                     &payload,
                 )
             }
+            Some("pretool-start-read-only") => claude_start_read_only::classify(&payload),
             Some("pretool-compile-paths") => claude_compile_paths::probe(&payload),
             Some("pretool-bash-git-policy") => {
                 pretool_bash_git_policy::PretoolBashGitPolicy::probe(
