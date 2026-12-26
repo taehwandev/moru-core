@@ -429,6 +429,8 @@ def _decision_summary(results):
 def _read_only_report_text(payload, options, plan, now) -> str | None:
     if options.execute or plan is None or not NativeProbe.available():
         return None
+    if len(payload["sources"]) != len(plan):
+        raise ValueError("cache plan length does not match sources")
     kinds = _source_kind_options()
     if kinds is None:
         return None
@@ -436,7 +438,7 @@ def _read_only_report_text(payload, options, plan, now) -> str | None:
         "model": options.model, "refresh": options.refresh,
         "digit_limit": getattr(sys, "get_int_max_str_digits", lambda: 0)(),
         "sources": [(row["id"], row["url"], row.get("required", False), key)
-                    for row, (key, _) in zip(payload["sources"], plan, strict=True)],
+                    for row, (key, _) in zip(payload["sources"], plan)],
         "cache": {"directory": str(options.cache_dir.absolute()), "schema": CACHE_SCHEMA,
                   "now": now, "ttl": options.ttl_hours * 3600, "options": kinds},
     })
