@@ -282,6 +282,68 @@ class AdapterCallbacks(unittest.TestCase):
             self.assertTrue(verdict["reason"])
             self.assertEqual(expected, self.invoke(*case, **env))
 
+    def wait_steps(self):
+        plan = {"step_index": 1, "type": "PLANNER_RESPONSE",
+                "tool_calls": [self.command("sleep 30")["toolCall"]]}
+        task = {"step_index": 2, "type": "GENERIC", "source": "MODEL", "status": "RUNNING",
+                "content": "queued\nTool is running as a background task with task id: sid/task-2"}
+        return plan, task
+
+    def test_agy_stop_only_waits_while_the_task_is_running(self):
+        from native_stop_support import markers
+        markers(self.project, "sid", closed=False)
+        case = ("agy-hook", "stop", {**self.step, "hookEventName": "Stop"})
+        plan, task = self.wait_steps()
+        before = self.snapshot()
+        for steps in ([plan, task], [plan, task, {"step_index": 3, "type": "PLANNER_RESPONSE"}]):
+            self.transcript.write_text("".join(json.dumps(row) + "\n" for row in steps))
+            expected = self.invoke(*case, backend="python")
+            self.assertEqual((0, b"{}\n", b""), expected)
+            self.assertEqual(before, self.snapshot())
+            self.assertEqual(expected, self.invoke(*case, PATH=str(self.trap)))
+            self.assertEqual(before, self.snapshot())
+        self.assertFalse((self.base / "home/calls").exists())
+        done = {"step_index": 4, "type": "SYSTEM_MESSAGE",
+                "content": 'Task id "sid/task-2" finished with result: ok'}
+        with self.transcript.open("a") as handle:
+            handle.write(json.dumps(done) + "\n")
+        self.replay(*case)
+        results = []
+        for backend in ("python", "auto"):
+            output = self.invoke(*case, backend=backend)
+            self.assertEqual("continue", json.loads(output[1])["decision"])
+            count = self.agy / "sid.stop.json"
+            counter = json.loads(count.read_text())
+            self.assertGreater(counter.pop("at"), 0)
+            self.assertEqual(1, counter["continuations"])
+            count.unlink()
+            results.append((output, counter, self.snapshot()))
+            (self.project / ".moru").rename(self.base / f"stop-{backend}")
+            markers(self.project, "sid", closed=False)
+        self.assertEqual(*results)
+
+    def test_agy_stop_replays_daemons_revisions_and_possible_settlements(self):
+        plan, task = self.wait_steps()
+        daemon = self.command("sleep 30", IsDaemon=True)["toolCall"]
+        for steps in (
+            [{**plan, "tool_calls": [daemon]}, task],
+            [{**plan, "tool_calls": [*plan["tool_calls"], daemon]}, task],
+            [plan, {**task, "source": "SYSTEM"}], [plan, {**task, "status": "DONE"}],
+            [plan, {**task, "content": "quoted " + task["content"].splitlines()[1]}],
+            [task, plan, task], [plan, task, {**task, "status": "DONE"}],
+            [plan, task, {"step_index": 3, "type": "GENERIC", "content": 'Task "sid/task-2" canceled.'}],
+            [plan, task, {"step_index": 3, "type": "SYSTEM_MESSAGE",
+                          "content": "[Notice] All your subagents and background tasks have been stopped"}],
+        ):
+            self.transcript.write_text("".join(json.dumps(row) + "\n" for row in steps))
+            self.replay("agy-hook", "stop", self.step)
+        self.transcript.write_text(json.dumps(plan) + "\n" + json.dumps(task))
+        self.replay("agy-hook", "stop", {**self.step, "error": "rate_limit"})
+        self.replay("agy-hook", "stop", {**self.step, "hookEventName": "PreToolUse"})
+        self.replay("agy-hook", "stop", self.step, PYTHONWARNINGS="default")
+        self.transcript.write_text(" " * (4 * 1024 * 1024) + self.transcript.read_text())
+        self.replay("agy-hook", "stop", self.step)
+
     def test_process_record_created_by_python_then_reused_by_same_parent(self):
         # A replay keeps the local binary alive as a named parent across both
         # callbacks. Relocated system executables cannot run on macOS.

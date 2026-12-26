@@ -146,7 +146,7 @@ case "${MORU_LAUNCHER_BACKEND:-auto}" in
                     ;;
                 agy-hook)
                     case "$#:${2-}" in
-                        2:pre-tool|2:pre-invocation) ;;
+                        2:pre-tool|2:pre-invocation|2:stop) ;;
                         *) exec python3 "$0" "$@" ;;
                     esac
                     ;;

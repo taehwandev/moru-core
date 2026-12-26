@@ -1,5 +1,5 @@
 //! owner: durable AGY callback input and terminal advisory verdicts;
-//! allowed imports: source guard, Python JSON semantics, AGY session and command, exact replay and std;
+//! allowed imports: source guard, Python JSON semantics, AGY session, command and wait, exact replay and std;
 //! forbidden imports: tool execution, guidance writes, permission or workflow policy;
 //! callers/tests: stable launcher agy-hook and generated callback conformance;
 //! verification: bytes, no-Python read decisions and complete compatibility replay.
@@ -15,6 +15,8 @@ use crate::{
 mod command;
 #[path = "agy_hook_session.rs"]
 mod session;
+#[path = "agy_hook_wait.rs"]
+mod wait;
 use std::{
     ffi::OsString,
     io::{self, Read, Write},
@@ -32,10 +34,10 @@ impl AgyHookProcess {
         let [_, event] = args else {
             crate::exec_python(launcher, args)
         };
-        let Some(event @ ("pre-tool" | "pre-invocation")) = event.to_str() else {
+        let Some(event @ ("pre-tool" | "pre-invocation" | "stop")) = event.to_str() else {
             crate::exec_python(launcher, args)
         };
-        if CallbackGuard::root(launcher, "agy-hook").is_none() {
+        if event != "stop" && CallbackGuard::root(launcher, "agy-hook").is_none() {
             crate::exec_python(launcher, args)
         }
         let mut stdin = io::stdin().lock();
@@ -47,10 +49,12 @@ impl AgyHookProcess {
         if failed {
             return 1; // An incomplete request cannot be replayed or allowed.
         }
-        let output = if prefix.len() as u64 <= MAX_INPUT {
-            verdict(event, &prefix)
-        } else {
+        let output = if prefix.len() as u64 > MAX_INPUT {
             None
+        } else if event == "stop" {
+            wait::quiet(launcher, &prefix).map(|_| EMPTY)
+        } else {
+            verdict(event, &prefix)
         };
         match output {
             Some(output) => {
