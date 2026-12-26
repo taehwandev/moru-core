@@ -92,7 +92,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "dispatch-plan-validate", "dispatch-preview-summary", "dispatch-recovery-message",
     "dispatch-verification-classify", "dispatch-verification-plan", "dispatch-verification-spec",
     "dispatch-verification-verdict", "doctor-project-checks", "evidence-reference-freshness",
-    "exhaustive-manifest-batch", "exhaustive-merged-branches", "exhaustive-worktree-porcelain",
+    "exhaustive-merged-branches", "exhaustive-worktree-porcelain",
     "figma-asset-candidates", "figma-asset-inventory", "figma-asset-signature",
     "figma-bundle-manifest", "figma-bundle-prepare", "figma-bundle-projection",
     "figma-component-blueprints", "figma-component-catalog", "figma-flow-admission",

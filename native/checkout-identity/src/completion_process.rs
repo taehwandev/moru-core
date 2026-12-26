@@ -646,8 +646,7 @@ impl CompletionProcess {
             ) => marketing_decisions::probe(operation, &payload),
             Some(
                 operation @ ("exhaustive-worktree-porcelain"
-                | "exhaustive-merged-branches"
-                | "exhaustive-manifest-batch"),
+                | "exhaustive-merged-branches"),
             ) => exhaustive_scope::decide(operation, &payload),
             Some("app-worker-available") => app_worker_availability::availability(&payload),
             Some("managed-worker-launcher") => managed_worker_launch::launcher(&payload),
