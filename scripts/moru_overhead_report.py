@@ -256,6 +256,24 @@ def _share(numerator: float, denominator: float) -> float:
     return round(100 * numerator / (denominator or 1), 2)
 
 
+def _top_tools(tools: collections.Counter) -> dict:
+    top = tools.most_common(25)
+    if not 25 < len(tools) <= 4096 or not all(
+        type(count) is int and 0 <= count < 2**63 for count in tools.values()
+    ):
+        return dict(top)
+    names = list(tools)
+    positions = {name: i for i, name in enumerate(names)}
+    expected = {"indices": [positions[name] for name, _ in top]}
+    try:
+        plan = _exact_overhead_policy(
+            "overhead-report-tool-ranking", {"counts": list(tools.values())}, expected,
+        )
+    except (OSError, ValueError, RuntimeError):
+        return dict(top)
+    return {names[i]: tools[names[i]] for i in plan["indices"]}
+
+
 def aggregate(sessions: list[dict[str, Any]]) -> dict[str, Any]:
     native = NativeOverheadReport.aggregate(sessions)
     if native is not None:
@@ -267,7 +285,7 @@ def aggregate(sessions: list[dict[str, Any]]) -> dict[str, Any]:
     for session in sessions:
         tools.update(session["tools"])
         lifecycle.update(session["lifecycle_calls"])
-    result["tool_calls_by_name_total"] = dict(tools.most_common(25))
+    result["tool_calls_by_name_total"] = _top_tools(tools)
     result["lifecycle_calls_by_subcommand_total"] = dict(lifecycle.most_common())
     result["sessions_with_lifecycle_calls"] = sum(1 for session in sessions if session["lifecycle_total"])
     if sessions:

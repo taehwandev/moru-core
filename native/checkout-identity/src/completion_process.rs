@@ -459,6 +459,8 @@ mod behavior_trace_policy;
 mod smoke_checks_policy;
 #[path = "experience_eval_policy.rs"]
 mod experience_eval_policy;
+#[path = "overhead_tool_ranking.rs"]
+mod overhead_tool_ranking;
 #[path = "overhead_report_policy.rs"]
 mod overhead_report_policy;
 #[path = "page_verify_policy.rs"]
@@ -1651,6 +1653,9 @@ impl CompletionProcess {
                 | "experience-eval-validate-report-packet"
                 | "experience-eval-classify-report"),
             ) => experience_eval_policy::ExperienceEvalPolicy::probe(operation, &payload),
+            Some("overhead-report-tool-ranking") => {
+                overhead_tool_ranking::ToolRanking::plan(&payload)
+            }
             Some(
                 operation @ ("overhead-report-cli-plan"
                 | "overhead-report-filter-candidates"

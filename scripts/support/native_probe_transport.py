@@ -244,6 +244,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "org-status-report", "os-status-cli-policy", "os-status-goal-schema",
     "os-status-goal-usage-policy", "os-status-long-run-row", "os-status-snapshot-rollup",
     "os-status-snapshot-validate", "os-status-trend-helpers",
+    "overhead-report-tool-ranking",
     "overhead-report-budget-classify", "overhead-report-cli-plan",
     "overhead-report-filter-candidates", "overhead-report-project-summary",
     "page-verify-answers", "page-verify-backend-policy", "page-verify-basic-results", "page-verify-basic-round",
