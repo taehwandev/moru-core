@@ -238,6 +238,14 @@ mod capsule_ledger;
 mod capsule_shape;
 #[path = "capsule_policy.rs"]
 mod capsule_policy;
+#[path = "capsule_outbound_policy.rs"]
+mod capsule_outbound_policy;
+#[path = "capsule_state_policy.rs"]
+mod capsule_state_policy;
+#[path = "capsule_worktree_policy.rs"]
+mod capsule_worktree_policy;
+#[path = "capsule_workspace_doc_policy.rs"]
+mod capsule_workspace_doc_policy;
 #[path = "capsule_validation_batch.rs"]
 mod capsule_validation_batch;
 #[path = "capsule_worktree_signature.rs"]
@@ -1805,6 +1813,18 @@ impl CompletionProcess {
                 | "capsule-binding-checks"
                 | "capsule-refresh-policy"),
             ) => capsule_policy::CapsulePolicy::probe(operation, &payload),
+            Some("capsule-outbound-policy") => {
+                capsule_outbound_policy::CapsuleOutboundPolicy::probe(&payload)
+            }
+            Some("capsule-state-policy") => {
+                capsule_state_policy::CapsuleStatePolicy::probe(&payload)
+            }
+            Some("capsule-worktree-policy") => {
+                capsule_worktree_policy::CapsuleWorktreePolicy::probe(&payload)
+            }
+            Some("capsule-workspace-doc-policy") => {
+                capsule_workspace_doc_policy::CapsuleWorkspaceDocPolicy::probe(&payload)
+            }
             Some("incremental-scope-hashes") => {
                 incremental_finish_scope::IncrementalFinishScope::hashes(&payload)
             }
