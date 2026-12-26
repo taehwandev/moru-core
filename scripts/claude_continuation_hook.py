@@ -232,8 +232,18 @@ def _edit_operation(payload: dict[str, Any], relative: str) -> dict[str, str]:
         return {}
     # Each pending edit owns its own target, even when sibling edits share
     # the same baseline and their declared paths are merged.
-    key = json.dumps([tool_id, payload.get("tool_name"), relative])
-    return {"tool_use_id": hashlib.sha256(key.encode("ascii")).hexdigest()}
+    tool = payload.get("tool_name")
+    key = json.dumps([tool_id, tool, relative])
+    expected = {"tool_use_id": hashlib.sha256(key.encode("ascii")).hexdigest()}
+    if (type(tool_id) is str and type(tool) is str and tool in EDIT_TOOLS
+            and type(relative) is str and NativeProbe.available()):
+        reply = NativeProbe.request("--completion-probe", "continuation-edit-identity", {
+            "tool_use_id": tool_id, "tool_name": tool, "relative": relative,
+        })
+        # A plausible digest from a sibling edit must never close this bracket.
+        if type(reply) is dict and reply == expected:
+            return reply
+    return expected
 
 
 def _observe_edit_post_tool(payload: dict[str, Any], session_id: str) -> None:

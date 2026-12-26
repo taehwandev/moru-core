@@ -503,6 +503,8 @@ mod grok_hook_policy;
 mod grok_statusline_policy;
 #[path = "grok_statusline_setup_policy.rs"]
 mod grok_statusline_setup_policy;
+#[path = "continuation_edit_identity.rs"]
+mod continuation_edit_identity;
 #[path = "continuation_hook_policy.rs"]
 mod continuation_hook_policy;
 #[path = "codex_pretool_policy.rs"]
@@ -1061,6 +1063,7 @@ impl CompletionProcess {
                     &payload,
                 )
             }
+            Some("continuation-edit-identity") => continuation_edit_identity::identity(&payload),
             Some(
                 operation @ ("continuation-hook-event"
                 | "continuation-unresumed-context"
