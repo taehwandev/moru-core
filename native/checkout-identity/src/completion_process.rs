@@ -16,6 +16,8 @@ mod agent_entry_discovery_policy;
 mod behavior_eval_matrix;
 #[path = "behavior_trace_render.rs"]
 mod behavior_trace_render;
+#[path = "claude_scope_denial.rs"]
+mod claude_scope_denial;
 #[path = "codex_lookup_recovery.rs"]
 mod codex_lookup_recovery;
 #[path = "codex_operator_review.rs"]
@@ -1690,6 +1692,7 @@ impl CompletionProcess {
             ) => lesson_compaction_policy::LessonCompactionPolicy::probe(operation, &payload),
             Some("live-web-check-history") => live_web_check_lookup::LiveWebCheckLookup::history(&payload),
             Some("path-claim-arguments") => project_relative_path::ProjectRelativePath::claim_arguments(&payload),
+            Some("claude-scope-denial") => claude_scope_denial::render(&payload),
             Some("scope-firewall-verdicts") => scope_firewall_verdicts::ScopeFirewallVerdicts::probe(&payload),
             Some("agy-invocation-context") => agy_invocation_context::AgyInvocationContext::probe(&payload),
             Some("claude-stop-context") => claude_stop_context::ClaudeStopContext::probe(&payload),

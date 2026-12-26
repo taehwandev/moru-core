@@ -1138,8 +1138,10 @@
       "kind": "ancillary",
       "status": "partial_native",
       "entry_aliases": "Opt-in Claude PreToolUse hook",
-      "remaining": "Rust resolves write and read targets through symlinks, checks project and rules containment, and selects secret-file, forbidden and owned scope codes for one call or patch batch. Python replays the name and glob rules on each returned path, renders reasons, checks Bash text, reads hook input and settings, writes denials and handles unsupported globs and fallback. The Rust source is not compiled or run yet. Native module tests, portable bundles and installed hook acceptance remain pending.",
-      "verification": {}
+      "remaining": "Rust resolves write and read targets through symlinks, checks project and rules containment, and selects secret-file, forbidden and owned scope codes for one call or patch batch. Rust also renders the direct Claude denial envelope. Python validates the exact output line, replays the name and glob rules on each returned path, renders reasons, checks Bash text, reads hook input and settings, writes denials and handles unsupported globs and fallback. The Rust source is not compiled or run yet. Native module tests, portable bundles and installed hook acceptance remain pending.",
+      "verification": {
+        "policy_probe": "claude-scope-denial in claude_scope_denial.rs has focused Python tests for exact output, forged replies, fallback and isolated environment. Native parity remains pending."
+      }
     },
     {
       "id": "scripts/claude_prompt_hook.py",

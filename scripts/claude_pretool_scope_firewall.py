@@ -255,13 +255,21 @@ def _replayed_verdict(tool_name: str, target_path: str, row: Any, scope: _Scope)
 
 
 def _emit_deny(reason: str) -> None:
-    print(json.dumps({
+    expected = json.dumps({
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",
             "permissionDecision": "deny",
             "permissionDecisionReason": reason,
         }
-    }, ensure_ascii=False))
+    }, ensure_ascii=False)
+    try:
+        reply = NativeProbe.request("--completion-probe", "claude-scope-denial", {"reason": reason})
+    except (OSError, ValueError, RuntimeError, ImportError):
+        reply = None
+    if type(reply) is dict and type(reply.get("line")) is str and reply == {"line": expected}:
+        print(reply["line"])
+    else:
+        print(expected)
 
 
 def main() -> int:

@@ -30,6 +30,29 @@ PROBE = "support.native_probe_transport.NativeProbe.request"
 SCRIPT = Path(gate_firewall.__file__)
 
 
+class TestClaudeScopeDenial(unittest.TestCase):
+    def test_only_exact_line_is_used(self) -> None:
+        reason = '범위\n"outside"'
+        line = ('{"hookSpecificOutput": {"hookEventName": "PreToolUse", '
+                '"permissionDecision": "deny", "permissionDecisionReason": "범위\\n\\"outside\\""}}')
+        for reply in ({"line": line}, None, {}, {"line": False}, [line],
+                      {"line": line, "extra": True}, {"line": line.replace("deny", "allow")},
+                      {"line": line + "\n"}, {"line": line.replace("outside", "inside")}):
+            with self.subTest(reply=reply), patch(PROBE, return_value=reply) as probe, patch("builtins.print") as emit:
+                gate_firewall._emit_deny(reason)
+                probe.assert_called_once_with("--completion-probe", "claude-scope-denial", {"reason": reason})
+                emit.assert_called_once_with(line)
+                self.assertEqual(emit.call_args.args[0] is line, reply == {"line": line})
+        with patch(PROBE, side_effect=FileNotFoundError), patch("builtins.print") as emit:
+            gate_firewall._emit_deny(reason)
+            emit.assert_called_once_with(line)
+
+    def test_denial_environment_is_isolated(self) -> None:
+        with patch.dict(os.environ, {"HOME": "/fixture", "PRIVATE_VALUE": "fixture"}, clear=True):
+            env = native_probe_transport._process_environment("--completion-probe", "claude-scope-denial")
+        self.assertEqual(set(env), {"HOME", "MORU_HOME"})
+
+
 class TestClaudePretoolScopeFirewall(unittest.TestCase):
     def test_negative_controls_block_secrets_dotdirs_escapes_and_out_of_scope_writes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
