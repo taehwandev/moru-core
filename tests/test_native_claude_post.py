@@ -160,6 +160,12 @@ class NativeClaudePostTests(unittest.TestCase):
         self.replay(self.payload)
         self.assertFalse(self.observed.exists())
 
+    def test_mismatched_source_root_replays_before_observation(self):
+        for name in ("Read", "Bash", "Edit", "Write"):
+            raw = b" \n" + encode(dict(self.payload, tool_name=name)) + b"\t"
+            self.replay(raw, MORU_HOME=str(self.project))
+        self.assertFalse(self.observed.exists())
+
     def test_lock_contention_missing_lock_and_symlinks_defer_before_writing(self):
         for lock in self.locks:
             with lock.open("a+b") as stream:
