@@ -20,6 +20,7 @@ from agent_execution_capsule_state import PREFLIGHT_SNAPSHOT_SCHEMA_VERSION
 from test_agent_continuation_checkpoint import initialize_git
 
 PRE = "claude-pretool-gate"
+POST = "claude-continuation-hook"
 # No durations or random identifiers in these packets. The hashed tool id,
 # generation, binding, worktree identities and every other byte must match.
 TIMES = (("updated_at",), ("checkpoint", "mutation_pending", "started_at"))
@@ -177,6 +178,68 @@ class ClaudeEditCheckpoint(unittest.TestCase):
     def test_malformed_edit(self):
         self.event["tool_input"] = None
         self.refused()
+
+    def completed(self, event, target, role):
+        original = json.loads(self.packet.read_bytes())
+        original["work"]["verification"] = [
+            dict(id="before_edit", kind="unit", result="success", evidence_sha256="a" * 64,
+                 completed_at="2026-08-13T00:00:00+00:00")
+        ]
+        self.packet.write_bytes(canonical_packet_bytes(original))
+        self.assertEqual(edits.SILENT, self.invoke(PRE, event, "auto"))
+        pending = json.loads(self.packet.read_bytes())
+        self.assertEqual(original["work"]["verification"], pending["work"]["verification"])
+        self.assertTrue(self.baseline.is_file())
+        target.write_text("after\n")
+        post = dict(event, hook_event_name="PostToolUse")
+        self.assertEqual(edits.SILENT, self.parity(POST, post))
+        packet = json.loads(self.packet.read_bytes())
+        self.assertEqual(2, packet["generation"])
+        self.assertIsNone(packet["checkpoint"]["mutation_pending"])
+        self.assertFalse(self.baseline.exists())
+        self.assertEqual([], packet["work"]["verification"])
+        self.assertNotEqual(pending["drift"]["project"]["worktree_fingerprint"],
+                            packet["drift"]["project"]["worktree_fingerprint"])
+        self.assertEqual([{"path": str(target.relative_to(self.case.project)), "role": role}],
+                         packet["work"]["changed_scope"])
+
+    def test_edit_completed(self):
+        self.completed(self.event, self.case.source, "modified")
+
+    def test_write_completed(self):
+        event = self.case.event("Write", "src/new.py", transcript_path=str(self.case.transcript))
+        self.completed(event, self.case.project / "src/new.py", "created")
+
+    def test_refused_completion(self):
+        # A tool that has already run is never blocked. Mismatches must
+        # leave the pending edit intact for reconciliation.
+        self.assertEqual(edits.SILENT, self.invoke(PRE, self.event, "auto"))
+        self.case.source.write_text("after\n")
+        post = dict(self.event, hook_event_name="PostToolUse")
+        before = self.snapshot()
+        for foreign in (dict(post, tool_use_id="other"), dict(post, tool_input=None)):
+            self.assertEqual(edits.SILENT, self.parity(POST, foreign))
+            self.assertEqual(before, self.snapshot())
+        (self.case.source.parent / "unrelated.py").write_text("extra\n")
+        self.assertEqual(edits.SILENT, self.parity(POST, post))
+        self.assertEqual(before, self.snapshot())
+
+    def test_missing_baseline(self):
+        self.assertEqual(edits.SILENT, self.invoke(PRE, self.event, "auto"))
+        self.case.source.write_text("after\n")
+        self.baseline.rename(self.case.base / "saved")
+        before = self.snapshot()
+        self.assertEqual(edits.SILENT, self.parity(POST, dict(self.event, hook_event_name="PostToolUse")))
+        self.assertEqual(before, self.snapshot())
+
+    def test_failed_edit(self):
+        self.assertEqual(edits.SILENT, self.invoke(PRE, self.event, "auto"))
+        failed = dict(self.event, hook_event_name="PostToolUseFailure")
+        self.assertEqual(edits.SILENT, self.parity(POST, failed))
+        packet = json.loads(self.packet.read_bytes())
+        self.assertIsNone(packet["checkpoint"]["mutation_pending"])
+        self.assertEqual([], packet["work"]["changed_scope"])
+        self.assertFalse(self.baseline.exists())
 
 
 if __name__ == "__main__":
