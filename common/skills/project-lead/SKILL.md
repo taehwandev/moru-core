@@ -137,6 +137,13 @@ Choose the right target for each unit of work. Pass every brief on stdin with
   ```text
   $CLI followup --run <RUN_ID> --brief-file -
   ```
+  For the same inbox, goal and domain on a retained worktree, prefer adding
+  `--warm-inbox <INBOX_ID>`. It checks the original checkout and current
+  branch before queueing, requires a live session and limits the delta to
+  8,192 UTF-8 bytes. The chain limit stays at 20 runs. On mismatch inspect
+  the receipt and checkout before deciding how to continue. A different
+  goal needs separate context. Send changed paths and invalidated checks,
+  reuse unchanged evidence and refresh only changed or missing context.
   Its session keeps the earlier context and worktree, so the brief states only
   what is new (the decision, the next step, what to report); never repeat the
   earlier brief or ask it to redo checks it already reported. `wait`, `land`
