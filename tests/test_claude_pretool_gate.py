@@ -3013,11 +3013,25 @@ class EveryGovernedProjectNeedsItsOwnEntryTests(unittest.TestCase):
         # target, so it demanded its own `start`; a run started there then made
         # the removal guard refuse it. The removal guard already decides whether
         # deleting the checkout loses work, so the target is not a write project.
-        (self.other / ".git").write_text("gitdir: ../common/worktrees/b\n", encoding="utf-8")
-        verdict = self._verdict(f"git worktree remove {self.other} && git branch -D topic", self.started)
+        # A dangling .git marker cannot prove that the sibling is integrated.
+        # Use only the disposable fixture repository, never the source checkout.
+        sibling = self.other.parent / "topic"
+        (self.started / ".gitignore").write_text(".moru/\n")
+        for args in (["init", "-q", "-b", "main"], ["add", "AGENTS.md", ".gitignore"],
+                     ["-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                      "commit", "-qm", "fixture"],
+                     ["worktree", "add", "-qb", "topic", str(sibling)]):
+            subprocess.run(["git", "-C", str(self.started), *args], check=True, capture_output=True)
+        (sibling / ".moru").mkdir()
+        command = f"git worktree remove {sibling} && git branch -D topic"
+        verdict = self._verdict(command, self.started)
+        self.assertNotEqual("deny", verdict.get("permissionDecision"), verdict)
+        self.assertNotIn(str(sibling), verdict.get("additionalContext", ""))
 
-        self.assertNotEqual("deny", verdict.get("permissionDecision"))
-        self.assertNotIn(str(self.other), verdict.get("additionalContext", ""))
+        (sibling / "untracked.txt").write_text("pending work\n")
+        blocked = self._verdict(command, self.started)
+        self.assertEqual("deny", blocked["permissionDecision"])
+        self.assertIn(str(sibling), blocked["permissionDecisionReason"])
 
     def test_a_removal_target_holding_an_open_run_is_still_refused(self):
         (self.other / ".git").write_text("gitdir: ../common/worktrees/b\n", encoding="utf-8")
