@@ -1227,6 +1227,7 @@
     "scripts/agent_continuation_claim.py",
     "scripts/agent_continuation_drift.py",
     "scripts/agent_continuation_fields.py",
+    "scripts/agent_continuation_git.py",
     "scripts/agent_continuation_mutation_state.py",
     "scripts/agent_continuation_outbound.py",
     "scripts/agent_continuation_packet.py",

@@ -120,20 +120,37 @@ def _capture_worktree_state_once(
     return _python_snapshot(path, scoped, with_head=False)[1]
 
 
-def capture_head_and_state(path: Path, paths: Sequence[str] | None = None) -> tuple[str, WorktreeSnapshot]:
-    """Bind a strong Python scan to both Git status observations, including HEAD."""
+def capture_head_and_state(
+    path: Path, paths: Sequence[str] | None = None, *, head_attempts: int | None = None,
+) -> tuple[str, WorktreeSnapshot]:
+    """Bind the scan to both status reads, preserving independent retries outside a scope."""
     scoped = _normalize_pathspecs(paths)
-    for _attempt in range(MAX_CAPTURE_ATTEMPTS):
-        head, snapshot = _python_snapshot(path, scoped, with_head=True)
-        signature = hashlib.sha256()
-        closing = _capture_status(path, None, signature, _new_budget(), paths=scoped, with_head=True)
-        if closing == head and signature.hexdigest() == snapshot.signature:
-            return head, snapshot
-    raise RuntimeError("HEAD or worktree changed during execution-capsule fingerprint capture")
+    for _ in range(head_attempts or 1):
+        opening = None
+        for _attempt in range(MAX_CAPTURE_ATTEMPTS):
+            head, snapshot = _python_snapshot(
+                path, scoped, with_head=True, explicit_revision=head_attempts is not None,
+            )
+            signature = hashlib.sha256()
+            closing = _capture_status(path, None, signature, _new_budget(), paths=scoped, with_head=True)
+            if opening is None or head_attempts is None:
+                opening = head
+            if signature.hexdigest() != snapshot.signature:
+                continue
+            if opening == head == closing:
+                return head, snapshot
+            if head_attempts is not None:
+                break  # A new HEAD has its own worktree retry budget.
+        else:
+            if head_attempts is None:
+                raise RuntimeError("HEAD or worktree changed during execution-capsule fingerprint capture")
+            raise RuntimeError("worktree changed during execution-capsule fingerprint capture")
+    raise RuntimeError("git HEAD changed during execution-capsule state capture")
 
 
 def _python_snapshot(
-    path: Path, scoped: tuple[str, ...] | None, *, with_head: bool, porcelain: bytes | None = None,
+    path: Path, scoped: tuple[str, ...] | None, *, with_head: bool,
+    porcelain: bytes | None = None, explicit_revision: bool = False,
 ) -> tuple[str, WorktreeSnapshot]:
     fingerprint = hashlib.sha256()
     signature = hashlib.sha256()
@@ -148,6 +165,9 @@ def _python_snapshot(
     if head is None:
         head = git_output(path, "rev-parse", "--verify", "HEAD").strip()
     base = () if head == "unborn" else (head if with_head else "HEAD",)
+    # Replacing HEAD with its OID for a fresh read must not make a filename
+    # equal to that OID ambiguous. The original scoped calls keep their argv.
+    separator = ("--",) if (explicit_revision or porcelain is not None) and base else ()
     hash_git_component(
         fingerprint,
         b"working-tree",
@@ -159,6 +179,7 @@ def _python_snapshot(
         "--diff-filter=a",
         "--no-ext-diff",
         "--no-textconv",
+        *separator,
     )
     return head, WorktreeSnapshot(
         fingerprint=fingerprint.hexdigest(),
