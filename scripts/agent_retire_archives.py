@@ -347,6 +347,24 @@ def _direct_archive_item(root, item):
     return item.parent == archives and archives.is_dir() and not archives.is_symlink() and archives.resolve() == archives
 
 
+def _discard_disposition(discard_all, owner_approved, named):
+    """Classify an explicit discard request after the receipt veto."""
+    if discard_all:
+        proof, kept = (("owner approved discard-all", "") if owner_approved
+                       else ("", "discard-all requires owner approval"))
+    elif owner_approved or named:
+        proof, kept = "owner named discard", ""
+    else:
+        proof, kept = "", "no owner message names this item"
+    try:
+        plan = _exact_retire_policy("retire-archives-discard", {
+            "all": bool(discard_all), "approved": bool(owner_approved), "named": bool(named),
+        }, {"proof": proof, "kept": kept})
+    except (OSError, ValueError, RuntimeError):
+        return proof, kept
+    return plan["proof"], plan["kept"]
+
+
 def _judge(root, item, base, minimum_age, discard, *, discard_all=False, owner_approved=False, dry_run=False):
     """Return (removal reason, kept reason); exactly one is non-empty."""
     if not _direct_archive_item(root, item):
@@ -354,14 +372,11 @@ def _judge(root, item, base, minimum_age, discard, *, discard_all=False, owner_a
     files = list(_files(item))
     if any(path.name.startswith(_RECEIPTS) for path in files):
         return "", "holds a deletion receipt"
-    if discard_all:
-        if owner_approved:
-            return "owner approved discard-all", ""
-        return "", "discard-all requires owner approval"
-    if item.name in discard:
-        if owner_approved or _request_names_target(root, item.name, "", None, Path.cwd().resolve(), True):
-            return "owner named discard", ""
-        return "", "no owner message names this item"
+    if discard_all or item.name in discard:
+        named = not discard_all and not owner_approved and _request_names_target(
+            root, item.name, "", None, Path.cwd().resolve(), True
+        )
+        return _discard_disposition(discard_all, owner_approved, named)
     if time.time() - item.lstat().st_mtime < minimum_age:
         return "", "recent"
     if not base or not base.startswith("refs/remotes/origin/"):

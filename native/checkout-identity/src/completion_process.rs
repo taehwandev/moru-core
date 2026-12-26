@@ -98,6 +98,8 @@ mod preflight_policy;
 mod react_rn_manifest_inventory;
 #[path = "retire_archive_batches.rs"]
 mod retire_archive_batches;
+#[path = "retire_archive_discard.rs"]
+mod retire_archive_discard;
 #[path = "runs_prune_report_reads.rs"]
 mod runs_prune_report_reads;
 #[path = "setup_hook_retention.rs"]
@@ -1157,6 +1159,7 @@ impl CompletionProcess {
             Some("lesson-repair-selection") => lesson_repair_selection::select(&payload),
             Some("skill-backlog-summary") => skill_backlog::SkillBacklog::summary(&payload),
             Some("retire-archives-preview-batches") => retire_archive_batches::plan(&payload),
+            Some("retire-archives-discard") => retire_archive_discard::classify(&payload),
             Some("checkout-retirement") => checkout_retirement::inspect(&payload),
             Some(
                 operation @ ("retire-archives-cli-validate"
