@@ -15,6 +15,7 @@ from typing import Any
 
 from agent_continuation_drift import capture_drift_state, required_docs_digest, verify_drift
 from agent_continuation_fields import failure
+from agent_continuation_git import mutation_snapshot, opening_status
 from agent_continuation_mutation_state import MutationCheckpointState
 from agent_continuation_packet import (
     CONTINUATION_SCHEMA_VERSION,
@@ -23,6 +24,7 @@ from agent_continuation_packet import (
     validate_continuation_packet,
 )
 from agent_continuation_store import (
+    IgnoreSnapshot,
     boundary_failures,
     continuation_path,
     read_continuation_packet,
@@ -113,7 +115,9 @@ def _write_continuation_checkpoint(
         raise ContinuationPacketError(
             [failure("invalid_completed_checkpoint", "/phase")]
         )
-    base = _base_packet(project, run_id, kind)
+    editing = kind in ("pre_mutation", "post_mutation")
+    ignored = _mutation_ignores(project, run_id, sidecar=kind == "post_mutation") if editing else None
+    base = _base_packet(project, run_id, kind, ignored=ignored)
     tool_id = (mutation or {}).get("tool_use_id")
     previous = (base.get("checkpoint") or {}).get("mutation_pending") or {}
     previous_ids = previous.get("tool_use_ids", [])
@@ -129,28 +133,29 @@ def _write_continuation_checkpoint(
         requirement_update(work_update["requirements"], (base.get("work") or {}).get("requirements"))
     if kind == "reconcile":
         _validate_reconciliation(project, rules, record, binding_payload, base, work_update, phase)
+    if kind == "post_mutation" and "verification" in work_update:
+        raise ContinuationPacketError(
+            [failure("post_mutation_verification_not_allowed", "/work/verification")]
+        )
+    prior = {}
+    if kind == "post_mutation" and previous:
+        prior = MutationCheckpointState._read(project, run_id, ignored=ignored)
+    opening = opening_status(project, rules) if editing else None
     if kind == "post_mutation":
-        if "verification" in work_update:
-            raise ContinuationPacketError(
-                [
-                    failure(
-                        "post_mutation_verification_not_allowed",
-                        "/work/verification",
-                    )
-                ]
-            )
         work_update = MutationCheckpointState.merge_changed_scope(
-            project, run_id, base, work_update
+            project, prior, base, work_update, porcelain=opening,
         )
         # A successful check describes the bytes that existed before this
         # mutation.  The refreshed packet is authoritative for the new bytes,
         # so it must not carry those successes forward as reusable evidence.
         work_update["verification"] = []
+    observed = mutation_snapshot(project, opening, rules=rules) if opening else None
     drift = capture_drift_state(
         project,
         rules,
         str((base.get("drift") or {}).get("required_docs_sha256") or "")
         or required_docs_digest(binding_required_docs(binding_payload)),
+        git_states=observed.states if observed else None,
     )
     pending = _pending(kind, base, mutation, drift)
     packet = {
@@ -186,13 +191,16 @@ def _write_continuation_checkpoint(
     # inside a declared directory had no boundary to be attributed to and came
     # back as an undeclared changed path. Declaring a directory is exactly the
     # case the boundary map exists for, and it was never reached.
-    baseline = _baseline_for(project, run_id, kind, base, pending, mutation)
+    baseline = _baseline_for(
+        project, run_id, kind, base, pending, mutation, porcelain=observed.closing if observed else None
+    )
     _write_owned_checkpoint(
         project,
         run_id,
         record,
         packet,
         baseline=baseline,
+        editing=editing,
         expected_packet_generation=None
         if kind == "initial"
         else int(base.get("generation") or 0),
@@ -209,6 +217,8 @@ def _baseline_for(
     base: dict[str, Any],
     pending: dict[str, Any] | None,
     mutation: dict[str, Any] | None,
+    *,
+    porcelain: bytes | None = None,
 ) -> dict[str, Any] | None:
     """The baseline sidecar this checkpoint writes, or None to leave/remove it.
 
@@ -227,7 +237,7 @@ def _baseline_for(
         if kind != "pre_mutation":
             return None
         return MutationCheckpointState.capture_baseline(
-            project, [str(path) for path in (mutation or {}).get("paths") or []]
+            project, [str(path) for path in (mutation or {}).get("paths") or []], porcelain=porcelain,
         )
     kept = MutationCheckpointState._read(project, run_id)
     if not isinstance(kept.get("states"), dict) or kept.get("packet_generation") != base.get("generation"):
@@ -403,7 +413,18 @@ def binding_required_docs(binding_payload: dict[str, Any]) -> list[dict[str, Any
     return []
 
 
-def _base_packet(project: Path, run_id: str, kind: str) -> dict[str, Any]:
+def _mutation_ignores(project: Path, run_id: str, *, sidecar: bool) -> IgnoreSnapshot | None:
+    if not (project / ".git").exists():
+        return None
+    paths = [continuation_path(project, run_id)]
+    if sidecar:
+        paths.append(MutationCheckpointState.path(project, run_id))
+    return IgnoreSnapshot(project, *paths)
+
+
+def _base_packet(
+    project: Path, run_id: str, kind: str, *, ignored: IgnoreSnapshot | None = None,
+) -> dict[str, Any]:
     """Return the packet this checkpoint rewrites, or nothing for the first one.
 
     Only the initial checkpoint may start from no packet. Every later kind
@@ -413,7 +434,7 @@ def _base_packet(project: Path, run_id: str, kind: str) -> dict[str, Any]:
 
     if kind == "initial":
         return {}
-    result = read_continuation_packet(project, continuation_path(project, run_id))
+    result = read_continuation_packet(project, continuation_path(project, run_id), ignored=ignored)
     if result["status"] != "ok":
         raise ContinuationPacketError(
             result["failures"] or [failure("missing_packet", "")]
@@ -453,6 +474,7 @@ def _write_owned_checkpoint(
     baseline: dict[str, str] | None,
     expected_packet_generation: int | None,
     finalize_completed: bool,
+    editing: bool = False,
     reconcile: bool = False,
 ) -> None:
     """Compare owner/generation and replace the packet under one registry lock."""
@@ -474,7 +496,14 @@ def _write_owned_checkpoint(
             expected.get("resume_generation") or 0
         ):
             raise ContinuationPacketError([failure("resume_generation_changed", "/run_id")])
-        existing = read_continuation_packet(project, continuation_path(project, run_id))
+        # Finish pure candidate validation before asking Git. Still report
+        # any stale predecessor first, as in the single-path reader.
+        failures = validate_continuation_packet(packet)
+        # Do not carry the opening observation across lock acquisition.
+        # The predecessor and replacement share one path. The store still
+        # asks Git again after opening the private directory.
+        ignored = _mutation_ignores(project, run_id, sidecar=baseline is not None) if editing else None
+        existing = read_continuation_packet(project, continuation_path(project, run_id), ignored=ignored)
         if expected_packet_generation is None:
             if existing["status"] == "ok":
                 raise ContinuationPacketError(
@@ -489,11 +518,10 @@ def _write_owned_checkpoint(
                 [failure("checkpoint_generation_changed", "/generation")]
             )
         baseline_path = MutationCheckpointState.path(project, run_id)
-        failures = validate_continuation_packet(packet)
         if failures:
             raise ContinuationPacketError(failures)
         if baseline is not None and not MutationCheckpointState.is_local(
-            project, baseline_path
+            project, baseline_path, ignored=ignored
         ):
             raise ContinuationPacketError(
                 [failure("mutation_baseline_not_git_ignored", "/checkpoint/mutation_pending")]
@@ -505,7 +533,7 @@ def _write_owned_checkpoint(
             )
         # Publish a pending packet only after its baseline exists. A crash may
         # leave a newer sidecar, which reconciliation handles without trusting it.
-        write_continuation_packet(project, packet)
+        write_continuation_packet(project, packet, ignored=ignored)
         if (packet.get("checkpoint") or {}).get("mutation_pending") is None:
             baseline_path.unlink(missing_ok=True)
         if reconcile:

@@ -74,7 +74,34 @@ def list_continuation_run_ids(project: Path) -> list[str]:
     ]
 
 
-def boundary_failures(project: Path, path: Path) -> list[dict[str, str]]:
+class IgnoreSnapshot:
+    """Git's exact positive answers for one checkout in one lock window."""
+
+    def __init__(self, project: Path, *paths: Path):
+        self._root = project.absolute()
+        self._ignored: frozenset[bytes] = frozenset()
+        names = tuple(os.fsencode(path) for path in paths)
+        try:
+            result = run_git(
+                ["git", "check-ignore", "--stdin", "-z"], cwd=project,
+                input=b"\0".join(names) + b"\0", stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            )
+        except OSError:
+            return
+        # Exit zero means *at least one* match. A tracked sibling must
+        # never inherit the other file's result. Refuse malformed replies.
+        if result.returncode == 0 and result.stdout.endswith(b"\0"):
+            matches = result.stdout[:-1].split(b"\0")
+            if matches == [name for name in names if name in matches]:
+                self._ignored = frozenset(matches)
+
+    def includes(self, project: Path, path: Path) -> bool:
+        return project.absolute() == self._root and os.fsencode(path) in self._ignored
+
+
+def boundary_failures(
+    project: Path, path: Path, *, ignored: IgnoreSnapshot | None = None,
+) -> list[dict[str, str]]:
     """Prove the canonical, symlink-free, Git-ignored local-only boundary.
 
     ``storage_class`` in the schema is a label. These checks are the proof: the
@@ -91,12 +118,15 @@ def boundary_failures(project: Path, path: Path) -> list[dict[str, str]]:
         failures.append(failure("path_not_canonical", ""))
     if any(parent.is_symlink() for parent in _guarded_parents(path)):
         failures.append(failure("symlinked_path", ""))
-    if not _git_ignores(project, path):
+    local = ignored.includes(project, path) if ignored is not None else _git_ignores(project, path)
+    if not local:
         failures.append(failure("not_git_ignored", ""))
     return failures
 
 
-def write_continuation_packet(project: Path, payload: dict[str, Any]) -> Path:
+def write_continuation_packet(
+    project: Path, payload: dict[str, Any], *, ignored: IgnoreSnapshot | None = None,
+) -> Path:
     """Validate, then replace the packet atomically; never write in place."""
 
     failures = validate_continuation_packet(payload)
@@ -106,7 +136,7 @@ def write_continuation_packet(project: Path, payload: dict[str, Any]) -> Path:
     encoded = canonical_packet_bytes(payload)
     if len(encoded) > MAX_PACKET_BYTES:
         raise ContinuationPacketError([failure("packet_too_large", "")])
-    failures = boundary_failures(project, path)
+    failures = boundary_failures(project, path, ignored=ignored)
     if failures:
         raise ContinuationPacketError(failures)
     try:
@@ -118,7 +148,8 @@ def write_continuation_packet(project: Path, payload: dict[str, Any]) -> Path:
         # ignored at the beginning of the checkpoint transaction.
         if (answers := _PACKET_IGNORES.get()) is not None:
             answers.clear()
-        failures = boundary_failures(project, path)
+        fresh = IgnoreSnapshot(project, path) if ignored is not None else None
+        failures = boundary_failures(project, path, ignored=fresh)
         if failures:
             raise ContinuationPacketError(failures)
         _atomic_replace(path, encoded, directory_fd)
@@ -130,6 +161,7 @@ def write_continuation_packet(project: Path, payload: dict[str, Any]) -> Path:
 
 def read_continuation_packet(
     project: Path, path: Path, *, native_read: bool = False,
+    ignored: IgnoreSnapshot | None = None,
 ) -> dict[str, Any]:
     """Return a packet only after its boundary, file, and schema all check out.
 
@@ -144,7 +176,7 @@ def read_continuation_packet(
         "failures": [],
         "packet": None,
     }
-    boundary = boundary_failures(project, path)
+    boundary = boundary_failures(project, path, ignored=ignored)
     if boundary:
         return _refused(result, "local_boundary_failed", boundary)
     encoded = _native_packet_bytes(path) if native_read else None

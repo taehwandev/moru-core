@@ -132,11 +132,15 @@ def capture_head_and_state(path: Path, paths: Sequence[str] | None = None) -> tu
     raise RuntimeError("HEAD or worktree changed during execution-capsule fingerprint capture")
 
 
-def _python_snapshot(path: Path, scoped: tuple[str, ...] | None, *, with_head: bool) -> tuple[str, WorktreeSnapshot]:
+def _python_snapshot(
+    path: Path, scoped: tuple[str, ...] | None, *, with_head: bool, porcelain: bytes | None = None,
+) -> tuple[str, WorktreeSnapshot]:
     fingerprint = hashlib.sha256()
     signature = hashlib.sha256()
     budget = _new_budget()
-    head = _capture_status(path, fingerprint, signature, budget, paths=scoped, with_head=with_head)
+    head = _capture_status(
+        path, fingerprint, signature, budget, paths=scoped, with_head=with_head, porcelain=porcelain
+    )
     # Initial additions are content-hashed above. With no commit, diff against
     # the index for partial staging instead of asking Git for nonexistent HEAD.
     # Always diff the full worktree so out-of-scope tracked edits still invalidate
@@ -229,6 +233,7 @@ def _capture_status(
     excluded_path: bytes | None = None,
     paths: Sequence[str] | None = None,
     with_head: bool = False,
+    porcelain: bytes | None = None,
 ) -> str | None:
     head = None
     expecting_original_path = False
@@ -266,11 +271,16 @@ def _capture_status(
     # stay bound to the freshness signature and fingerprint; `paths` scopes only
     # the untracked file/byte budget so large out-of-scope renders do not block.
     options = ("--branch", "--no-ahead-behind") if with_head else ()
-    visit_git_null_records(
-        path,
-        ("status", "--porcelain=v2", "-z", "--untracked-files=all", *options),
-        visit,
-    )
+    if porcelain is None:
+        visit_git_null_records(
+            path,
+            ("status", "--porcelain=v2", "-z", "--untracked-files=all", *options),
+            visit,
+        )
+    else:
+        for record in porcelain.split(b"\0"):
+            if record:
+                visit(record)
     if with_head and head is None:
         # In particular, verify an unborn branch through the existing Git checks.
         head = git_output(path, "rev-parse", "--verify", "HEAD").strip()
