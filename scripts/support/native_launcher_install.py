@@ -132,11 +132,18 @@ case "${MORU_LAUNCHER_BACKEND:-auto}" in
                     fi
                     ;;
                 grok-hook)
-                    if [ "$#" -ne 2 ] || [ "${2-}" != stop ]; then
-                        exec python3 "$0" "$@"
-                    fi
+                    case "$#:${2-}" in
+                        2:pre-tool|2:stop) ;;
+                        *) exec python3 "$0" "$@" ;;
+                    esac
                     ;;
-                agy-hook|muse-hook)
+                agy-hook)
+                    case "$#:${2-}" in
+                        2:pre-tool|2:pre-invocation) ;;
+                        *) exec python3 "$0" "$@" ;;
+                    esac
+                    ;;
+                muse-hook)
                     if [ "$#" -ne 2 ] || [ "${2-}" != pre-tool ]; then
                         exec python3 "$0" "$@"
                     fi

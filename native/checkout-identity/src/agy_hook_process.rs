@@ -1,15 +1,18 @@
 //! owner: durable AGY callback input and terminal advisory verdicts;
-//! allowed imports: source guard, Python JSON semantics, exact replay and std;
-//! forbidden imports: tool execution, state writes, permission or workflow policy;
+//! allowed imports: source guard, Python JSON semantics, AGY session, exact replay and std;
+//! forbidden imports: tool execution, guidance writes, permission or workflow policy;
 //! callers/tests: stable launcher agy-hook and generated callback conformance;
 //! verification: bytes, no-Python read decisions and complete compatibility replay.
 use crate::{
     agy_skill_read::AgySkillRead,
     callback_replay::CallbackReplay,
     pretool_guard::CallbackGuard,
-    python_json::{Number, ParseOutcome, PythonJson, Value},
+    python_json::{Number, PythonJson, Value},
     python_text::PythonText,
 };
+
+#[path = "agy_hook_session.rs"]
+mod session;
 use std::{
     ffi::OsString,
     io::{self, Read, Write},
@@ -27,7 +30,7 @@ impl AgyHookProcess {
         let [_, event] = args else {
             crate::exec_python(launcher, args)
         };
-        let Some(event @ ("pre-tool" | "pre-invocation" | "stop")) = event.to_str() else {
+        let Some(event @ ("pre-tool" | "pre-invocation")) = event.to_str() else {
             crate::exec_python(launcher, args)
         };
         if CallbackGuard::root(launcher, "agy-hook").is_none() {
@@ -39,9 +42,10 @@ impl AgyHookProcess {
             .take(MAX_INPUT + 1)
             .read_to_end(&mut prefix)
             .is_err();
-        let output = if failed {
-            Some(fail_open(event))
-        } else if prefix.len() as u64 <= MAX_INPUT {
+        if failed {
+            return 1; // An incomplete request cannot be replayed or allowed.
+        }
+        let output = if prefix.len() as u64 <= MAX_INPUT {
             verdict(event, &prefix)
         } else {
             None
@@ -61,54 +65,38 @@ impl AgyHookProcess {
     }
 }
 
-fn fail_open(event: &str) -> &'static [u8] {
-    if event == "pre-tool" {
-        ALLOW
-    } else {
-        EMPTY
-    }
-}
-
 fn verdict(event: &str, raw: &[u8]) -> Option<&'static [u8]> {
     let text = std::str::from_utf8(raw).ok()?;
-    if text.trim_matches(PythonText::whitespace).is_empty() {
-        return (event == "pre-tool").then_some(ALLOW);
-    }
-    match PythonJson::parse_outcome(text) {
-        ParseOutcome::Invalid if !PythonJson::integer_conversion_failed(text) => {
-            Some(fail_open(event))
+    let payload = PythonJson::parse_with_diagnostic(text, Some(640), None).ok()??;
+    let (expected, output) = match event {
+        "pre-tool" if no_tool_policy(&payload)? => ("PreToolUse", ALLOW),
+        "pre-invocation" => ("PreInvocation", EMPTY),
+        _ => return None,
+    };
+    for key in ["hookEventName", "hook_event_name"] {
+        if payload
+            .get(key)
+            .is_some_and(|v| v.as_str() != Some(expected))
+        {
+            return None;
         }
-        ParseOutcome::Value(payload) if event == "pre-tool" && no_tool_policy(&payload)? => {
-            Some(ALLOW)
-        }
-        _ => None,
     }
+    session::complete(&payload, event == "pre-invocation")?;
+    Some(output)
 }
 
 fn no_tool_policy(payload: &Value) -> Option<bool> {
-    let Some(call) = payload.get("toolCall") else {
-        return Some(true);
-    };
-    let name = match call.get("name") {
-        Some(value) if PythonJson::truthy(value) => value.as_str()?,
-        _ => "",
-    };
-    match name {
-        // invoke_subagent/run_subagent: Python's hidden-worker rule (moru_visible_workers) decides.
-        "run_command" | "write_file" | "edit_file" | "invoke_subagent" | "run_subagent" => {
-            Some(false)
-        }
+    let call = payload.get("toolCall")?;
+    match call.get("name")?.as_str()? {
+        "list_dir" | "grep_search" | "find_by_name" => Some(true),
         "read_file" | "view_file" => {
-            let args = call.get("args").unwrap_or(&Value::Null);
+            let args = call.get("args")?;
             let path = ["Path", "AbsolutePath"]
                 .into_iter()
                 .filter_map(|name| args.get(name))
                 .find(|value| PythonJson::truthy(value));
-            let path = match path {
-                Some(value) => value.as_str()?,
-                None => "",
-            };
-            if needs_asset_check(path) {
+            let path = path?.as_str()?;
+            if path.trim_matches(PythonText::whitespace).is_empty() || needs_asset_check(path) {
                 return Some(false);
             }
             if Path::new(path)
@@ -126,7 +114,7 @@ fn no_tool_policy(payload: &Value) -> Option<bool> {
                 .is_empty(),
             )
         }
-        _ => Some(true),
+        _ => None,
     }
 }
 
@@ -188,10 +176,16 @@ mod tests {
 
     #[test]
     fn native_subagents_reach_the_python_hidden_worker_rule() {
-        for name in ["invoke_subagent", "run_subagent", "run_command"] {
+        for name in [
+            "invoke_subagent",
+            "run_subagent",
+            "run_command",
+            "browser_subagent",
+            "unknown",
+        ] {
             assert_eq!(verdict("pre-tool", call(name).as_bytes()), None, "{name}");
         }
-        for name in ["browser_subagent", "list_dir"] {
+        for name in ["list_dir", "grep_search", "find_by_name"] {
             assert_eq!(
                 verdict("pre-tool", call(name).as_bytes()),
                 Some(ALLOW),
