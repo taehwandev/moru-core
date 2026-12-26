@@ -385,6 +385,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "review-hook-verdict-details", "review-integration-reuse-match", "review-journal-binding",
     "review-journal-update", "review-packet-cli-error", "review-packet-context-plan",
     "review-packet-contracts-plan", "review-packet-path-guard", "review-packet-validate-checks",
+    "review-packet-diff-runs",
     "review-packet-priority",
     "review-packet-nested-lines", "review-packet-validate-inputs",
     "review-purpose-owner-findings", "review-purpose-package-roles", "review-structure-path-batch",
