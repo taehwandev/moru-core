@@ -15,7 +15,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from support.statusline import _exact_statusline_policy, color_enabled, render  # noqa: E402
+from support.statusline import _exact_statusline_policy, color_enabled, render, run_chained  # noqa: E402
 
 
 def _is_chain_flag(flag: str) -> bool:
@@ -70,6 +70,19 @@ def _cli_policy(mode: str, payload: dict, *, native: bool = True) -> dict:
     )
 
 
+def _output_plan(mine: str, chained: str) -> dict:
+    line = "  ".join(part for part in (mine, chained) if part)
+    fallback = {"line": line, **_cli_policy_python("output_plan", {"line": line})}
+    if not chained:
+        return fallback
+    try:
+        return _exact_statusline_policy(
+            "agy-statusline-output", {"mine": mine, "chained": chained}, fallback,
+        )
+    except (OSError, ValueError, RuntimeError):
+        return fallback
+
+
 def main(argv: list[str] | None = None) -> int:
     raw_args = sys.argv[1:] if argv is None else list(argv)
     fast = _cli_policy("parse_chain", {"argv": raw_args}, native=False)
@@ -87,10 +100,12 @@ def main(argv: list[str] | None = None) -> int:
         )
         chain = parser.parse_args(raw_args).chain
 
-    line = render(_read_stdin(), chain, color=color_enabled())
-    outcome = _cli_policy("output_plan", {"line": line}, native=False)
+    raw = _read_stdin()
+    color = color_enabled()
+    chained = run_chained(chain, raw) if chain else ""
+    outcome = _output_plan(render(raw, color=color), chained)
     if outcome["write_stdout"]:
-        sys.stdout.write(line)
+        sys.stdout.write(outcome["line"])
     return outcome["exit_code"]
 
 

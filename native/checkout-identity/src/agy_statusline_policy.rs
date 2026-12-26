@@ -1,8 +1,9 @@
-//! owner: AgyStatuslinePolicy; allowed imports: serde_json, crate::statusline::Renderer;
+//! owner: AgyStatuslinePolicy; allowed imports: serde_json, crate::statusline::Renderer, AgyStatuslineOutput;
 //! forbidden imports: filesystem reads/writes, network, subprocesses, environment, or clocks;
 //! callers/tests: scripts/agy_statusline.py, scripts/support/statusline.py, scripts/support/agy_setup.py, agy_statusline_policy_tests.rs, test_agy_statusline_policy_native.py;
 //! verification: rustfmt --check and python3 -m unittest tests.test_agy_statusline tests.test_statusline tests.test_agy_statusline_policy_native.
 
+use super::agy_statusline_output::AgyStatuslineOutput;
 use crate::statusline::Renderer;
 use serde_json::{json, Value};
 
@@ -30,12 +31,7 @@ fn render_policy(payload: &Value) -> Option<Value> {
     let color = obj.get("color")?.as_bool()?;
     let chained = obj.get("chained_output")?.as_str()?;
     let mine = Renderer::render(payload_text, home, color)?;
-    let line = match (mine.is_empty(), chained.is_empty()) {
-        (true, true) => String::new(),
-        (false, true) => mine.clone(),
-        (true, false) => chained.to_owned(),
-        (false, false) => format!("{mine}  {chained}"),
-    };
+    let line = AgyStatuslineOutput::compose(&mine, chained);
     Some(json!({
         "mine": mine,
         "line": line,
@@ -189,10 +185,7 @@ fn cli_policy(payload: &Value) -> Option<Value> {
         }
         "output_plan" => {
             let line = obj.get("line")?.as_str()?;
-            Some(json!({
-                "write_stdout": !line.is_empty(),
-                "exit_code": 0,
-            }))
+            Some(AgyStatuslineOutput::admission(line))
         }
         _ => None,
     }
