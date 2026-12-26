@@ -18,6 +18,8 @@ mod behavior_eval_matrix;
 mod behavior_trace_render;
 #[path = "build_publication_plan.rs"]
 mod build_publication_plan;
+#[path = "capsule_identity_drift.rs"]
+mod capsule_identity_drift;
 #[path = "claude_compile_paths.rs"]
 mod claude_compile_paths;
 #[path = "claude_scope_denial.rs"]
@@ -1936,6 +1938,7 @@ impl CompletionProcess {
             Some("capsule-worktree-policy") => {
                 capsule_worktree_policy::CapsuleWorktreePolicy::probe(&payload)
             }
+            Some("capsule-identity-drift") => capsule_identity_drift::project(&payload),
             Some("capsule-workspace-doc-policy") => {
                 capsule_workspace_doc_policy::CapsuleWorkspaceDocPolicy::probe(&payload)
             }
