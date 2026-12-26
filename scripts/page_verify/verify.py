@@ -814,7 +814,31 @@ def _local_table(results: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def _large_round_plan(results):
+    # Neutral rows include unchecked failures. Observer errors only block
+    # when attached to an unverified failure.
+    codes = []
+    unknown = []
+    for i, row in enumerate(results):
+        if row.get("verdict") == "fail" and row.get("basis") == "unverified":
+            unknown.append(i)
+            codes.append("O" if "observer failed:" in row["reason"] else "U")
+        else:
+            codes.append("B" if _blocks_feedback(row) else "-")
+    failed = len(unknown) == len(results) or "B" in codes or "O" in codes
+    reply = NativeProbe.request("--completion-probe", "page-verify-large-round", {"codes": "".join(codes)})
+    if (type(reply) is dict and set(reply) == {"indices", "failed"} and reply["failed"] is failed
+            and type(reply["indices"]) is list and reply["indices"] == unknown
+            and all(type(i) is int for i in reply["indices"])):
+        return reply["indices"], reply["failed"]
+    return unknown, failed
+
+
 def _cli_output(results: list[dict]) -> tuple[str, str, int]:
+    if (4096 < len(results) <= 16_384 and NativeProbe.available()
+            and all(type(row.get("reason")) is str for row in results)):
+        indices, failed = _large_round_plan(results)
+        return _local_table(results), _format_unverified_items([results[i] for i in indices]), int(failed)
     available = 0 < len(results) <= 4096 and NativeProbe.available()
     if available and all(type(row.get("reason")) is str for row in results):
         # Keep report literals local even for short rounds.

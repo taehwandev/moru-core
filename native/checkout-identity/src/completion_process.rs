@@ -90,6 +90,8 @@ mod muse_gate_failure;
 mod mutation_spec_fields;
 #[path = "native_bundle.rs"]
 mod native_bundle;
+#[path = "page_verify_large_round.rs"]
+mod page_verify_large_round;
 #[path = "page_verify_round_outcomes.rs"]
 mod page_verify_round_outcomes;
 #[path = "path_claim_blockers.rs"]
@@ -1707,6 +1709,7 @@ impl CompletionProcess {
                 | "overhead-report-budget-classify"
                 | "overhead-report-project-summary"),
             ) => overhead_report_policy::OverheadReportPolicy::probe(operation, &payload),
+            Some("page-verify-large-round") => page_verify_large_round::plan(&payload),
             Some("page-verify-round-outcomes") => page_verify_round_outcomes::summarize(&payload),
             Some(
                 operation @ ("page-verify-cli-parse"
