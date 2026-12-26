@@ -218,6 +218,8 @@ mod aux_worktrees_policy;
 pub(crate) mod context_budget_summary;
 #[path = "context_budget_policy.rs"]
 mod context_budget_policy;
+#[path = "context_budget_preview.rs"]
+mod context_budget_preview;
 #[path = "context_bundle_policy.rs"]
 mod context_bundle_policy;
 #[path = "context_bundle_term_weights.rs"]
@@ -1268,6 +1270,7 @@ impl CompletionProcess {
                 | "aux-worktree-cwd-policy"
                 | "aux-worktree-cli-policy"),
             ) => aux_worktrees_policy::AuxWorktreesPolicy::probe(operation, &payload),
+            Some("context-budget-preview") => context_budget_preview::probe(&payload),
             Some("context-budget-summary") => {
                 context_budget_summary::ContextBudgetSummary::probe(&payload)
             }

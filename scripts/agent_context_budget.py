@@ -42,7 +42,10 @@ def _same_json(left: Any, right: Any) -> bool:
 def _exact_budget_policy(operation: str, payload: dict[str, Any], expected: dict[str, Any]) -> dict[str, Any]:
     if NativeProbe is None:
         return expected
-    native = NativeProbe.request("--completion-probe", operation, payload)
+    try:
+        native = NativeProbe.request("--completion-probe", operation, payload)
+    except (OSError, ValueError, RuntimeError):
+        return expected
     return native if isinstance(native, dict) and _same_json(native, expected) else expected
 
 
@@ -85,15 +88,11 @@ def bounded_context(text: str, directory: Path, limit: int) -> str:
 def bounded_context_with_usage(text: str, directory: Path, limit: int) -> tuple[str, dict[str, int]]:
     """Count the same UTF-8 bytes used for the source file and preview."""
     encoded = text.encode("utf-8")
-    fits = len(encoded) <= limit
-    fit_expected = {"fits": fits, "usage": {"originalBytes": len(encoded), "injectedBytes": len(encoded)} if fits else None}
-    fit_decision = _exact_budget_policy(
-        "context-budget-truncate-plan",
-        {"kind": "fit", "original_bytes": len(encoded), "limit": limit},
-        fit_expected,
-    )
-    if fit_decision["fits"]:
-        return text, fit_decision["usage"]
+    sizes = {"original_bytes": len(encoded), "limit": limit}
+    if len(encoded) <= limit:
+        usage = {"originalBytes": len(encoded), "injectedBytes": len(encoded)}
+        decision = _exact_budget_policy("context-budget-preview", sizes, {"fits": True, "usage": usage})
+        return text, decision["usage"]
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     path = directory / (hashlib.sha256(encoded).hexdigest() + ".txt")
     suffix = f"\n\n[Context abbreviated; read the full text at {path}]"
@@ -113,9 +112,9 @@ def bounded_context_with_usage(text: str, directory: Path, limit: int) -> tuple[
         }
         tail = list(encoded[max(0, remaining - 4):remaining])
     plan = _exact_budget_policy(
-        "context-budget-truncate-plan",
-        {"kind": "abbreviate", "original_bytes": len(encoded), "limit": limit, "path": str(path), "preview_tail": tail},
-        plan_expected,
+        "context-budget-preview",
+        {**sizes, "path": str(path), "preview_tail": tail},
+        {"fits": False, **plan_expected},
     )
     if not plan["valid"]:
         raise ValueError(plan["error"])

@@ -28,6 +28,7 @@ class ContextBudgetPolicyNativeTests(unittest.TestCase):
                 "context-budget-parse-usage",
                 "context-budget-measure",
                 "context-budget-truncate-plan",
+                "context-budget-preview",
             ):
                 self.assertIn(op, native_probe_transport._ISOLATED_COMPLETION_OPERATIONS)
                 isolated = native_probe_transport._process_environment("--completion-probe", op)
@@ -81,6 +82,44 @@ class ContextBudgetPolicyNativeTests(unittest.TestCase):
         self.assertIn("context-budget-parse-usage", seen)
         self.assertIn("context-budget-measure", seen)
 
+    def test_preview_one_request_preserves_split_codepoint_and_source(self):
+        original = "🙂" * 256
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp) / "한"
+            with mock.patch.object(budget, "NativeProbe", None):
+                baseline, _ = budget.bounded_context_with_usage(original, directory, 512)
+                suffix = baseline[baseline.index("\n"):]
+                limit = len(suffix.encode()) + 7
+                expected = budget.bounded_context_with_usage(original, directory, limit)
+            self.assertEqual(expected[0], "🙂" + suffix)
+            reply = {"fits": False, "valid": True, "error": None, "suffix": suffix,
+                     "consumed_bytes": 4, "usage": expected[1]}
+            for result in (reply, None, OSError(), {**reply, "suffix": "bad"},
+                           {**reply, "usage": {"originalBytes": 1024, "injectedBytes": limit}}):
+                with mock.patch.object(budget.NativeProbe, "request", side_effect=[result]) as request:
+                    actual = budget.bounded_context_with_usage(original, directory, limit)
+                self.assertEqual(actual, expected)
+                path, = directory.iterdir()
+                self.assertEqual(path.read_bytes(), original.encode())
+                request.assert_called_once_with("--completion-probe", "context-budget-preview", {
+                    "original_bytes": 1024, "limit": limit, "path": str(path),
+                    "preview_tail": list(original.encode()[3:7]),
+                })
+                if result is reply:
+                    self.assertIs(actual[1], reply["usage"])
+
+    def test_exact_fit_rejects_boolean_byte_count_without_storage(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp) / "unused"
+            forged = {"fits": True, "usage": {"originalBytes": True, "injectedBytes": 1}}
+            with mock.patch.object(budget.NativeProbe, "request", return_value=forged) as request:
+                text, usage = budget.bounded_context_with_usage("a", directory, 1)
+            request.assert_called_once_with("--completion-probe", "context-budget-preview",
+                                            {"original_bytes": 1, "limit": 1})
+            self.assertEqual(text, "a")
+            self.assertIs(type(usage["originalBytes"]), int)
+            self.assertFalse(directory.exists())
+
     def test_truncate_plan_blocks_forged_replies_omits_body_and_falls_back(self) -> None:
         payloads: list[tuple[str, dict]] = []
 
@@ -105,8 +144,8 @@ class ContextBudgetPolicyNativeTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "context budget is smaller than the reference path"):
                 budget.bounded_context_with_usage(original, directory, 1)
 
-        truncate_payloads = [p for op, p in payloads if op == "context-budget-truncate-plan"]
-        self.assertTrue(truncate_payloads)
+        truncate_payloads = [p for op, p in payloads if op == "context-budget-preview"]
+        self.assertEqual(len(truncate_payloads), 2)
         self.assertNotIn("SECRET-CANARY-BODY", json.dumps(truncate_payloads))
 
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(budget.NativeProbe, "request", return_value=None):

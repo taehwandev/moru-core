@@ -136,6 +136,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "context-budget-measure", "context-budget-parse-usage", "context-budget-summary",
     "context-bundle-term-weights",
     "context-bundle-selection",
+    "context-budget-preview",
     "context-budget-truncate-plan", "context-bundle-budget-policy", "context-bundle-cli-parse",
     "context-bundle-terms-policy", "context-bundle-validate-bundle", "continuation-hook-event",
     "continuation-edit-identity",
