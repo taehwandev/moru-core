@@ -19,6 +19,44 @@ from support.native_probe_transport import NativeProbe, _ISOLATED_COMPLETION_OPE
 
 
 class HqReportPolicyNativeTests(unittest.TestCase):
+    def test_option_budget_exact_bytes_and_isolation(self):
+        op = "hq-report-option-budget"
+        with patch.dict(os.environ, {"HOME": str(ROOT), "OPENAI_API_KEY": "private"}, clear=True):
+            self.assertEqual({"HOME", "MORU_HOME"}, set(native_probe_transport._process_environment(
+                "--completion-probe", op)))
+        source = {"decisionNeeded": "private", "decisionOptions": ["가", '"', "last"]}
+        base = len(hq._encode_compact(dict(source, decisionOptions=[])))
+        for extra, expected in ((4, 0), (5, 1), (9, 1), (10, 2)):
+            for reply in ({"keep": expected}, None, FileNotFoundError(), {"keep": True},
+                          {"keep": -1}, {"keep": 3}, {"keep": 0, "extra": True}):
+                with (patch.object(NativeProbe, "available", return_value=True),
+                      patch.object(NativeProbe, "request", side_effect=[reply]) as probe):
+                    actual = hq._remaining_option_budget(source, base + extra)
+                probe.assert_called_once_with("--completion-probe", op, {
+                    "base": base, "sizes": [5, 4], "cap": base + extra,
+                })
+                self.assertIs(type(actual), int)
+                self.assertEqual(expected, actual)
+
+    def test_overflow_skips_impossible_prefixes_and_preserves_reference_bytes(self):
+        args = (ROOT, {}, "id", "질문" * 100, "evidence", ["🙂" * 60] * 3, "result", "project", 123)
+        source = hq._decision_payload(*args)
+        for count in (0, 1, 2):
+            minimum = hq._decision_floor(dict(source, decisionOptions=source["decisionOptions"][:count]))
+            cap = len(hq._encode_compact(minimum))
+            with (patch.object(hq, "MAX_REPORT_BYTES", cap),
+                  patch.object(NativeProbe, "available", return_value=False),
+                  patch.object(NativeProbe, "request", return_value=None),
+                  patch.object(hq, "_bound_payload", wraps=hq._bound_payload) as bound):
+                actual = hq._decision_bytes_reference(*args)
+            self.assertEqual(2, bound.call_count)
+            for keep in range(3, -1, -1):
+                candidate = dict(source, decisionOptions=source["decisionOptions"][:keep])
+                expected = hq._bound_payload_reference(candidate, cap)
+                if len(expected) <= cap:
+                    break
+            self.assertEqual(expected, actual)
+
     def test_fallback_gates_preserve_first_success_and_exact_types(self):
         op = "hq-report-successful-gates"
         with patch.dict(os.environ, {"HOME": str(ROOT), "OPENAI_API_KEY": "private"}, clear=True):

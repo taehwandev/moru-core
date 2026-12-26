@@ -719,10 +719,36 @@ def emit_hq_decision_report(
     return target
 
 
+def _remaining_option_budget(payload, cap):
+    # The full list already overflowed. Empty options release the question floor.
+    choices = payload["decisionOptions"][:-1]
+    minimum = _decision_floor({**payload, "decisionOptions": []})
+    base = len(_encode_compact(minimum))
+    sizes = [len(_encode_compact(choice)) for choice in choices]
+    keep = 0
+    used = base
+    for index, size in enumerate(sizes):
+        used += size + int(index > 0)
+        if used > cap:
+            break
+        keep += 1
+    try:
+        reply = _exact_hq_policy("hq-report-option-budget", {
+            "base": base, "sizes": sizes, "cap": cap,
+        }, {"keep": keep})
+    except (OSError, TypeError, ValueError):
+        return keep
+    return reply["keep"]
+
+
 def _decision_bytes_reference(project, environ, run_id, question, evidence, options, result, project_name, finished_at):
     payload = _decision_payload(project, environ, run_id, question, evidence, options, result, project_name, finished_at)
-    # Drop options from the untrimmed report until the question fits above its floor.
-    for keep in range(len(payload["decisionOptions"]), -1, -1):
+    encoded = _bound_payload(payload.copy(), MAX_REPORT_BYTES)
+    if len(encoded) <= MAX_REPORT_BYTES:
+        return encoded
+    if not payload["decisionOptions"]:
+        return None
+    for keep in range(_remaining_option_budget(payload, MAX_REPORT_BYTES), -1, -1):
         encoded = _bound_payload({**payload, "decisionOptions": payload["decisionOptions"][:keep]},
                                  MAX_REPORT_BYTES)
         if len(encoded) <= MAX_REPORT_BYTES:
