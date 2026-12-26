@@ -13,7 +13,7 @@ from typing import Any
 from agent_continuation_fields import failure
 from agent_directory_fingerprint import DIRECTORY_STATE_HEAD
 from agent_continuation_packet import ContinuationPacketError
-from agent_continuation_store import continuation_path, read_continuation_packet
+from agent_continuation_store import IgnoreSnapshot, continuation_path, read_continuation_packet
 from agent_execution_capsule_state import is_sha256
 from agent_worktree_fingerprint import MAX_UNTRACKED_BYTES, MAX_UNTRACKED_FILES
 from agent_worktree_scan import WorktreeFingerprintLimitExceeded
@@ -33,12 +33,14 @@ class _MutationPathState:
         return continuation_path(project, run_id).parent / cls.FILENAME
 
     @classmethod
-    def is_local(cls, project: Path, path: Path) -> bool:
+    def is_local(cls, project: Path, path: Path, *, ignored: IgnoreSnapshot | None = None) -> bool:
         if any(
             candidate.is_symlink()
             for candidate in (path, path.parent, path.parent.parent, path.parent.parent.parent)
         ):
             return False
+        if ignored is not None:
+            return ignored.includes(project, path)
         if is_non_git_workspace(project):
             return True
         return run_git(
@@ -274,7 +276,7 @@ class _MutationStorageState:
     """Read and validate the owner-only baseline sidecar."""
 
     @classmethod
-    def _read(cls, project: Path, run_id: str) -> dict[str, Any]:
+    def _read(cls, project: Path, run_id: str, *, ignored: IgnoreSnapshot | None = None) -> dict[str, Any]:
         """Read the closed, owner-only sidecar without following its symlink.
 
         Link count is not a rule here for the same reason it is not one in the
@@ -286,7 +288,7 @@ class _MutationStorageState:
         """
 
         path = cls.path(project, run_id)
-        if not cls.is_local(project, path):
+        if not cls.is_local(project, path, ignored=ignored):
             return {}
         flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
         try:
