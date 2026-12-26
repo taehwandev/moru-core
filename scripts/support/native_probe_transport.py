@@ -93,7 +93,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "agy-statusline-output",
     "agy-statusline-cli-policy", "agy-statusline-merge-policy", "agy-statusline-render-policy",
     "android-manifest-delegation-policy", "android-manifest-drift-report",
-    "android-manifest-filter-policy", "app-worker-available",
+    "android-manifest-filter-policy", "android-manifest-output", "app-worker-available",
     "app-worker-parse-output", "app-worker-pick-id", "app-worker-plan-command",
     "app-worker-cli-response",
     "app-worker-validate-start", "aux-worktree-cli-policy", "aux-worktree-cwd-policy",

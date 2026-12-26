@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import os
 import sys
 import tempfile
 import unittest
@@ -16,6 +17,42 @@ from support.native_probe_transport import NativeProbe, _ISOLATED_COMPLETION_OPE
 
 
 class AndroidExternalSkillManifestPolicyNativeTests(unittest.TestCase):
+    def test_output_isolated_environment(self):
+        from support.native_probe_transport import _process_environment
+        with patch.dict(os.environ, {"HOME": "/fixture", "PRIVATE_KEY": "fixture"}, clear=True):
+            self.assertEqual(_process_environment("--completion-probe", "android-manifest-output"),
+                             {"HOME": "/fixture", "MORU_HOME": str(ROOT)})
+
+    def test_output_exact_reply_and_fallback(self):
+        sources = [
+            dict(name="a", source_root="/a", exists=True, commit="abc", actual=["한.md"], listed=[]),
+            dict(name="b", source_root="/b", exists=False, commit="unknown", actual=[], listed=[]),
+        ]
+        expected = {"exit_code": 1, "lines": [
+            ["stderr", "[b] missing source snapshot: /b"],
+            ["stdout", "[a] commit=abc actual=1 listed=0 missing=1 stale=0"],
+            ["stdout", "missing:"], ["stdout", "- 한.md"],
+        ]}
+        with patch.object(NativeProbe, "available", return_value=True):
+            for reply in (expected, None, dict(expected, exit_code=0), dict(expected, exit_code=True),
+                          dict(expected, lines=expected["lines"][::-1]), dict(expected, extra=True)):
+                with self.subTest(reply=reply), patch.object(NativeProbe, "request", return_value=reply) as req:
+                    result = android_manifest._manifest_output(sources)
+                    self.assertEqual(result, expected)
+                    self.assertIs(type(result["exit_code"]), int)
+                    self.assertEqual(result is reply, reply is expected)
+                    req.assert_called_once_with("--completion-probe", "android-manifest-output",
+                                                {"sources": sources})
+
+    def test_output_unavailable_or_unencodable(self):
+        with patch.object(NativeProbe, "request") as req:
+            with patch.object(NativeProbe, "available", return_value=False):
+                self.assertEqual(android_manifest._manifest_output([]), {"lines": [], "exit_code": 0})
+            with patch.object(NativeProbe, "available", return_value=True):
+                missing = dict(name="a", source_root="/\udcff", exists=False)
+                self.assertEqual(android_manifest._manifest_output([missing])["exit_code"], 1)
+            req.assert_not_called()
+
     def test_isolated_completion_operations_register_android_manifest_policy_ops(self) -> None:
         for op in (
             "android-manifest-delegation-policy",

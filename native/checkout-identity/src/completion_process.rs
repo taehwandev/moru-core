@@ -479,6 +479,8 @@ mod figma_handoff_policy;
 mod figma_live_smoke_policy;
 #[path = "figma_validate_policy.rs"]
 mod figma_validate_policy;
+#[path = "android_manifest_output.rs"]
+mod android_manifest_output;
 #[path = "android_manifest_policy.rs"]
 mod android_manifest_policy;
 #[path = "react_rn_manifest_policy.rs"]
@@ -1703,6 +1705,7 @@ impl CompletionProcess {
                 | "figma-validate-classify-problems"
                 | "figma-validate-coverage-metrics"),
             ) => figma_validate_policy::FigmaValidatePolicy::probe(operation, &payload),
+            Some("android-manifest-output") => android_manifest_output::project(&payload),
             Some(
                 operation @ ("android-manifest-delegation-policy"
                 | "android-manifest-filter-policy"
