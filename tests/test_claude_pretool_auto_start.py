@@ -29,6 +29,23 @@ class _Result:
 
 
 class RequestRecordTests(unittest.TestCase):
+    def test_request_classification_does_not_import_the_workflow_cli(self):
+        program = """
+import json, sys
+sys.path.insert(0, sys.argv[1])
+from claude_pretool_auto_start import is_work_request
+decisions = [is_work_request(text) for text in ("어떻게하면 좋을까?", "서버 재시작해줘")]
+print(json.dumps([decisions, "workflow" in sys.modules, "workflow_request" in sys.modules]))
+"""
+        with tempfile.TemporaryDirectory() as home:
+            result = subprocess.run(
+                [sys.executable, "-I", "-B", "-c", program, str(ROOT / "scripts")],
+                cwd=home, env={"HOME": home, "MORU_LAUNCHER_BACKEND": "python"},
+                check=True, capture_output=True, timeout=15,
+            )
+        self.assertEqual(b"", result.stderr)
+        self.assertEqual([[False, True], False, True], json.loads(result.stdout))
+
     def test_latest_prompt_is_kept_per_session_and_expires(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {STATE_HOME_ENV: tmp}):
             auto.record_request(_prompt_payload("s1", "첫 요청"))

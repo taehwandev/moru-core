@@ -2,7 +2,7 @@
 
 Owner: the pretool gate's automatic workflow entry.
 Allowed imports: the standard library, ``support.global_state`` and, lazily,
-``workflow`` for intake and run registry, owner and state locks for timeout recovery.
+``workflow_request`` for intake and run registry, owner and state locks for timeout recovery.
 The gate imports this module. This module never imports the gate.
 Callers/tests: ``claude_pretool_gate.main`` and ``workflow._print_advisory_once``;
 coverage lives in ``tests/test_claude_pretool_auto_start.py``.
@@ -147,7 +147,7 @@ def is_work_request(prompt: str) -> bool:
         header = prompt.split("\n\n", 1)[0]
         return bool(_SUB_RUN_WRITES.search(header))
     try:
-        from workflow import classify_request
+        from workflow_request import classify_request
 
         mode = classify_request(prompt, continuation_scope="", conversation_first=True).get("response_mode")
     except Exception:  # noqa: BLE001 - an unreadable intake opens nothing
