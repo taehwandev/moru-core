@@ -172,6 +172,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "finish-read-only-mode", "finish-readonly-and-vibeguard", "finish-request-intake-check",
     "finish-retrospective-decision", "finish-retrospective-default-plan",
     "finish-review-validation-record", "finish-status-classify", "finish-status-cli-parse",
+    "finish-status-project",
     "finish-status-read", "finish-status-select-run", "finish-test-gate-validate",
     "finish-worker-boundary",
     "grok-cached-windows", "grok-hook-event-classify", "grok-hook-tool-map",

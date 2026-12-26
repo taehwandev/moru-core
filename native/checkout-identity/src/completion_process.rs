@@ -119,6 +119,8 @@ mod finish_retrospective_default_policy;
 mod finish_status_read_probe;
 #[path = "finish_status_policy.rs"]
 mod finish_status_policy;
+#[path = "finish_status_projection.rs"]
+mod finish_status_projection;
 #[path = "next_verify_advice_policy.rs"]
 mod next_verify_advice_policy;
 #[path = "observed_test_policy.rs"]
@@ -1034,6 +1036,9 @@ impl CompletionProcess {
             Some("finish-gate-learning-validate") => finish_gate_learning_rules::FinishGateLearningRules::evaluate(&payload),
             Some("finish-gate-policy-batch") => finish_gate_policy_batch::FinishGatePolicyBatch::evaluate(&payload),
             Some("finish-retrospective-default-plan") => finish_retrospective_default_policy::FinishRetrospectiveDefaultPolicy::evaluate(&payload),
+            Some("finish-status-project") => {
+                finish_status_projection::FinishStatusProjection::project(&payload)
+            }
             Some("finish-status-read") => finish_status_read_probe::FinishStatusReadProbe::read(&payload),
             Some(
                 operation @ ("finish-status-cli-parse"

@@ -328,11 +328,10 @@ class FinishStatusReader:
         matched_idx = classified["matched_registry_index"]
         reg = raw_runs[matched_idx] if matched_idx is not None else None
         rec_source = classified["recorded_at_source"]
-        recorded_at = (
-            finish.get("timestamp") if rec_source == "finish" and finish is not None
-            else (reg.get("updated_at") if rec_source == "registry" and isinstance(reg, dict) else None)
-        )
-        return {
+        timestamp = finish.get("timestamp") if selection["finish_matches_target"] and finish else None
+        updated_at = reg.get("updated_at") if isinstance(reg, dict) else None
+        recorded_at = {"finish": timestamp, "registry": updated_at}.get(rec_source)
+        fallback = {
             "run_id": selection["target_run_id"],
             "finish_verified": classified["finish_verified"],
             "finish_status": classified["finish_status"],
@@ -341,6 +340,19 @@ class FinishStatusReader:
             "recorded_at": recorded_at,
             "evidence_path": classified["evidence_path"],
         }
+        # Keep arbitrary JSON timestamps local, including ordered mappings and large integers.
+        if any(v is not None and type(v) is not str for v in (timestamp, updated_at)):
+            return fallback
+        try:
+            reply = _exact_finish_status_policy("finish-status-project", {
+                "run_id": selection["target_run_id"], "classified": classified,
+                "timestamp": timestamp,
+                "updated_at": updated_at,
+            }, fallback)
+        except (OSError, ValueError, RuntimeError):
+            return fallback
+        # Native object key order is independent of the CLI's JSON field order.
+        return {key: reply[key] for key in fallback}
 
 
 def main(argv: list[str] | None = None) -> int:
