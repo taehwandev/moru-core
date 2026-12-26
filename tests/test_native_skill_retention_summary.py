@@ -1,20 +1,23 @@
 """Exercise the operator report through the actual read-only native transport."""
 import os
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from agent_global_lessons import lesson_summary
 import agent_skill_retention as retention
+from native_launcher_support import NATIVE
 from native_pretool_support import PROJECT, environment
 
 
 class NativeSkillRetentionSummaryTests(unittest.TestCase):
     def test_report_matches_python_and_leaves_fixture_unchanged(self):
-        binary = os.environ.get("MORU_TEST_SKILL_SUMMARY_BIN")
+        binary = os.environ.get("MORU_TEST_SKILL_SUMMARY_BIN") or (NATIVE if NATIVE.is_file() else None)
         if not binary:
-            self.skipTest("set MORU_TEST_SKILL_SUMMARY_BIN to the local debug test binary")
+            self.skipTest("requires a local native build or MORU_TEST_SKILL_SUMMARY_BIN")
         with tempfile.TemporaryDirectory() as name:
             base = Path(name).resolve()
             env = environment(base)

@@ -6,9 +6,11 @@ import sys
 import unittest
 from unittest.mock import patch
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import test_agent_review_packet as fixture
 from agent_review_packet import ReviewPacket
 from agent_review_packet_assembly import ReviewAssembly
+from native_launcher_support import NATIVE as LAUNCHER
 
 
 class ReviewPacketProfiles(unittest.TestCase):
