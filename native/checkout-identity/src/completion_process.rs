@@ -515,6 +515,8 @@ mod page_verify_policy;
 mod judge_service_envelope;
 #[path = "judge_service_policy.rs"]
 mod judge_service_policy;
+#[path = "figma_fallback_assets.rs"]
+mod figma_fallback_assets;
 #[path = "figma_asset_bindings.rs"]
 mod figma_asset_bindings;
 #[path = "figma_handoff_policy.rs"]
@@ -1799,6 +1801,7 @@ impl CompletionProcess {
                 | "judge-service-state-policy"
                 | "judge-service-response-policy"),
             ) => judge_service_policy::JudgeServicePolicy::probe(operation, &payload),
+            Some("figma-fallback-assets") => figma_fallback_assets::select(&payload),
             Some("figma-asset-bindings") => figma_asset_bindings::project(&payload),
             Some(
                 operation @ ("figma-cli-validate-args"
