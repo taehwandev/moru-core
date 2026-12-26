@@ -1241,5 +1241,98 @@ class ActionRespondsScopeSkipTests(unittest.TestCase):
         self.assertEqual({"decision": "continue", "reason": "FIX: action-responds"}, verdict)
 
 
+class PromptCachingDedupeTests(unittest.TestCase):
+    def test_ambiguous_project_entry_dedupes_volatile_candidate_scores_and_order(self):
+        entry_turn1 = (
+            "status: ambiguous\n"
+            "runtime: antigravity\n"
+            "candidates:\n"
+            "- /repo/moru-core (177)\n"
+            "- /repo/moru-guard (167)\n"
+            "next_steps:\n"
+            "- Ask the user to choose one candidate.\n"
+        )
+        entry_turn2 = (
+            "status: ambiguous\n"
+            "runtime: antigravity\n"
+            "candidates:\n"
+            "- /repo/moru-guard (181)\n"
+            "- /repo/moru-core (152)\n"
+            "next_steps:\n"
+            "- Ask the user to choose one candidate.\n"
+        )
+        entry_turn3_new_repo = (
+            "status: ambiguous\n"
+            "runtime: antigravity\n"
+            "candidates:\n"
+            "- /repo/moru-core (177)\n"
+            "- /repo/moru-guard (167)\n"
+            "- /repo/moru-web (90)\n"
+            "next_steps:\n"
+            "- Ask the user to choose one candidate.\n"
+        )
+        entries = iter([entry_turn1, entry_turn2, entry_turn3_new_repo])
+
+        def fake(name, args, stdin, cwd, env=None):
+            if name == "workflow.py":
+                return "unchanged since this session already received it"
+            return next(entries)
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(agy_hook_state, "MARKER_DIR", Path(tmp)), \
+                patch.object(adapter, "run_script", fake):
+            base = {"conversationId": "c-cache-1", "workspacePaths": [tmp]}
+            first = adapter.pre_invocation({**base, "lastUserInput": "turn 1"})
+            second = adapter.pre_invocation({**base, "lastUserInput": "turn 2"})
+            third = adapter.pre_invocation({**base, "lastUserInput": "turn 3"})
+        self.assertIn("candidates:", first["injectSteps"][0]["systemMessage"]["systemMessage"])
+        self.assertEqual({}, second, "score/order drift on identical ambiguous candidates must not re-inject")
+        self.assertIn("/repo/moru-web", third["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+    def test_multi_digest_retention_and_independent_route_and_answer_first_suppression(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(agy_hook_state, "MARKER_DIR", Path(tmp)):
+            self.assertFalse(agy_hook_state.already_delivered("c-multi", "payload-A", "project_entry"))
+            self.assertFalse(agy_hook_state.already_delivered("c-multi", "payload-B", "project_entry"))
+            self.assertTrue(agy_hook_state.already_delivered("c-multi", "payload-A", "project_entry"))
+
+            turn = {"n": 0}
+
+            def fake(name, args, stdin, cwd, env=None):
+                if name == "workflow.py":
+                    turn["n"] += 1
+                    if turn["n"] == 1:
+                        return "# Moru Core Workflow Route\nFull guidance"
+                    if turn["n"] == 2:
+                        # Simulates no .moru/ cache returning the same route without entry.
+                        return "# Moru Core Workflow Route\nFull guidance"
+                    return "Moru workflow route `triage`: read-only answer_first (unchanged; digest abcdef123456)."
+                return "status: selected\nproject: /repo/moru-core\n"
+
+            with patch.object(adapter, "run_script", fake):
+                base = {"conversationId": "c-route", "workspacePaths": [tmp]}
+                t1 = adapter.pre_invocation({**base, "lastUserInput": "implement x"})
+                t2 = adapter.pre_invocation({**base, "lastUserInput": "implement y"})
+                t3 = adapter.pre_invocation({**base, "lastUserInput": "what is x?"})
+        self.assertIn("Full guidance", t1["injectSteps"][0]["systemMessage"]["systemMessage"])
+        self.assertEqual({}, t2, "route already delivered with entry must not re-deliver standalone")
+        self.assertEqual({}, t3, "answer_first after route delivery must not inject extra systemMessage")
+
+    def test_pre_tool_forwards_transcript_path(self):
+        seen = []
+
+        def fake(name, args, stdin, cwd, env=None):
+            seen.append(stdin)
+            return ""
+
+        payload = {
+            "conversationId": "c-tr",
+            "workspacePaths": ["/w"],
+            "transcriptPath": "/tmp/conv/transcript.jsonl",
+            "toolCall": {"name": "write_file", "args": {"Path": "/w/a.txt"}},
+        }
+        with patch.object(adapter, "run_script", fake):
+            adapter.pre_tool(payload)
+        self.assertEqual("/tmp/conv/transcript.jsonl", seen[0]["transcript_path"])
+
+
 if __name__ == "__main__":
     unittest.main()
