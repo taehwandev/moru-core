@@ -32,15 +32,26 @@ def runtime_adapter_contract(
     *,
     capabilities: Mapping[str, bool],
     enforcement: str,
+    _use_native: bool = True,
 ) -> dict[str, Any]:
     """Describe a runtime without embedding provider-specific execution details."""
 
-    return {
+    expected = {
         "contract_version": RUNTIME_ADAPTER_VERSION,
         "runtime": runtime,
         "capabilities": {str(key): bool(value) for key, value in capabilities.items()},
         "enforcement": enforcement,
     }
+    if _use_native and isinstance(runtime, str) and isinstance(enforcement, str) and isinstance(capabilities, Mapping):
+        raw_caps = {str(k): v for k, v in capabilities.items() if isinstance(v, (bool, int, float, str, type(None)))}
+        if len(raw_caps) == len(capabilities):
+            reply = NativeProbe.request("--completion-probe", "os-status-cli-policy", {
+                "kind": "build_adapter_contract", "runtime": runtime,
+                "capabilities": raw_caps, "enforcement": enforcement,
+            })
+            if isinstance(reply, dict) and set(reply) == {"contract"} and reply["contract"] == expected:
+                return reply["contract"]
+    return expected
 
 
 def runtime_adapter_catalog() -> list[dict[str, Any]]:
@@ -55,6 +66,7 @@ def runtime_adapter_catalog() -> list[dict[str, Any]]:
             runtime,
             capabilities={"read_only": True, "workspace_write": True, "isolated_write": True},
             enforcement="bridge-contract",
+            _use_native=False,
         ) | {"integration_status": "bridge-contract"}
         for runtime in SUPPORTED_RUNTIMES
     ]

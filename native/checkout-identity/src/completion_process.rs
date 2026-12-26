@@ -537,6 +537,12 @@ mod bg_worker_policy;
 mod shell_run_policy;
 #[path = "os_status_policy.rs"]
 mod os_status_policy;
+#[path = "os_status_cli_policy.rs"]
+mod os_status_cli_policy;
+#[path = "os_status_goal_usage_policy.rs"]
+mod os_status_goal_usage_policy;
+#[path = "os_status_trend_helpers.rs"]
+mod os_status_trend_helpers;
 #[path = "research_triage_policy.rs"]
 mod research_triage_policy;
 #[path = "project_memory_policy.rs"]
@@ -1168,6 +1174,15 @@ impl CompletionProcess {
                 | "os-status-snapshot-rollup"
                 | "os-status-long-run-row"),
             ) => os_status_policy::OsStatusPolicy::probe(operation, &payload),
+            Some(operation @ "os-status-cli-policy") => {
+                os_status_cli_policy::OsStatusCliPolicy::probe(operation, &payload)
+            }
+            Some(operation @ "os-status-goal-usage-policy") => {
+                os_status_goal_usage_policy::OsStatusGoalUsagePolicy::probe(operation, &payload)
+            }
+            Some(operation @ "os-status-trend-helpers") => {
+                os_status_trend_helpers::OsStatusTrendHelpers::probe(operation, &payload)
+            }
             Some(
                 operation @ ("triage-cli-policy"
                 | "triage-item-gate"
