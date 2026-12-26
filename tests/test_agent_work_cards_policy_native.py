@@ -35,6 +35,29 @@ class WorkCardsPolicyNativeTests(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
 
+    def test_partition_batches_only_observations_and_keeps_card_order(self):
+        checked = [dict(project=str(self.project), work_id=str(i), summary="private") for i in range(4)]
+        states = ["running", "completed", "", "running"]
+        exact = {"live": [0, 3], "stale": [[1, "done"], [2, "cancelled"]]}
+        replies = [exact, None, OSError(), {}, dict(exact, live=[3, 0]), dict(exact, live=[0.0, 3]),
+                   dict(exact, stale=[[True, "done"], [2, "cancelled"]]),
+                   dict(exact, stale=[[1, "cancelled"], [2, "done"]]), dict(exact, extra=True)]
+        registry = dict(enumerate(states))
+        with mock.patch.object(cards, "_registry_runs", return_value={str(k): v for k, v in registry.items()}):
+            for reply in replies:
+                with self.subTest(reply=reply), mock.patch.object(cards.NativeProbe, "request", side_effect=[reply]) as req:
+                    live, stale = cards._partition_checked(checked)
+                    self.assertEqual(live, [(checked[0], ""), (checked[3], "")])
+                    self.assertEqual(stale, [(checked[1], "done"), (checked[2], "cancelled")])
+                    req.assert_called_once_with("--completion-probe", "work-cards-partition", {
+                        "rows": [{"project_exists": True, "registry_state": state} for state in states],
+                    })
+
+    def test_partition_missing_checkout_is_never_live(self):
+        checked = [dict(project=str(self.root / "gone"), work_id=wid) for wid in (WORK_A, WORK_B)]
+        with mock.patch.object(cards.NativeProbe, "request", return_value={"live": [0, 1], "stale": []}):
+            self.assertEqual(cards._partition_checked(checked), ([], [(c, "cancelled") for c in checked]))
+
     def test_liveness_plan_preserves_order_and_skips_current_before_limit(self):
         ids = [WORK_A, WORK_B, WORK_A] + [str(i) for i in range(20)]
         exact = {"indices": [1, *range(3, 22)], "unchecked": 1}
@@ -62,6 +85,7 @@ class WorkCardsPolicyNativeTests(unittest.TestCase):
         with mock.patch.dict(os.environ, env, clear=True):
             for op in (
                 "work-cards-liveness-plan",
+                "work-cards-partition",
                 "work-cards-validate-inputs",
                 "work-cards-stale-state",
                 "work-cards-context-lines",

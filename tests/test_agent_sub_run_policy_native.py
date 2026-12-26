@@ -20,6 +20,26 @@ from support.native_probe_transport import NativeProbe
 
 
 class SubRunPolicyNativeTests(unittest.TestCase):
+    def test_dispatcher_health_exact_replay(self):
+        base = {"state": "pending", "reqId": "private"}
+        with mock.patch.dict(os.environ, {"MORU_HQ_SUB_RUN_STALL_MINUTES": "3"}), \
+                mock.patch.object(sub, "_read", return_value={}):
+            for age, heartbeat, state in ((180, None, "stalled"), (1.9, None, "queued"),
+                                          (250, 179.9, "queued"), (1, 180, "stalled")):
+                with mock.patch.object(sub, "_timestamp_age", side_effect=[age, heartbeat]):
+                    expected = sub._queue_health(base, None)
+                self.assertEqual(state, expected["state"])
+                exact = {k: expected[k] for k in reversed(expected) if k != "reqId"}
+                for reply in (exact, None, OSError(), dict(exact, extra=True),
+                              dict(exact, state="pending"), dict(exact, waitingSeconds=True)):
+                    with mock.patch.object(sub, "_timestamp_age", side_effect=[age, heartbeat]), \
+                            mock.patch.object(NativeProbe, "request", side_effect=[reply]) as probe:
+                        actual = sub._queue_health(base, None, probe=True)
+                        self.assertEqual(json.dumps(expected), json.dumps(actual))
+                        probe.assert_called_once_with("--completion-probe", "sub-run-queue-health", {
+                            "request_age": age, "heartbeat_age": heartbeat, "limit": 180.0,
+                        })
+
     def test_delivery_replays_order_and_never_sends_run_identifiers(self):
         runs = {
             "private-a": ([], None),
@@ -100,6 +120,7 @@ class SubRunPolicyNativeTests(unittest.TestCase):
         with mock.patch.dict(os.environ, env, clear=True):
             for op in (
                 "sub-run-delivery",
+                "sub-run-queue-health",
                 "sub-run-stop-policy",
                 "sub-run-validate-effects",
                 "sub-run-validate-start",

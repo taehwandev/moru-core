@@ -225,6 +225,23 @@ def _python_payload(raw: str) -> dict:
     return payload if isinstance(payload, dict) else {}
 
 
+def _reuse_mask(rows: list[dict[str, bool]]) -> list[bool]:
+    # A registered project without a claim still needs the live resolver.
+    expected = [row["proven"] and (row["bound"] or not row["registered"]) for row in rows]
+    if not any(expected) or all(expected):
+        return expected
+    try:
+        from support.native_probe_transport import NativeProbe
+
+        reply = NativeProbe.request("--completion-probe", "agy-delivery-reuse", {"rows": rows})
+        if (type(reply) is dict and reply == {"reuse": expected}
+                and all(type(flag) is bool for flag in reply["reuse"])):
+            return reply["reuse"]
+    except Exception:  # Keep replayed evidence even when the probe fails.
+        pass
+    return expected
+
+
 def _standalone_runs(request: tuple[str, list[str], str] | None) -> dict[str, Path | None]:
     """Batch multi-root lookups only. Unknown rows keep the ordinary session resolver."""
     if not request or not request[0] or not 2 <= len(request[1]) <= 8:
@@ -244,13 +261,13 @@ def _standalone_runs(request: tuple[str, list[str], str] | None) -> dict[str, Pa
                 or set(reply["runs"]) != set(places)):
             return {}
         identity = {"runtime": "antigravity", "session_id": session}
-        runs = {}
+        candidates, flags = [], []
         for place, row in reply["runs"].items():
             proven, evidence = _proven_run(Path(place), row, identity)
-            # A registered project with no claim still gets the live resolver.
-            if proven and (evidence is not None or row["project"] is None):
-                runs[place] = evidence
-        return runs
+            candidates.append((place, evidence))
+            flags.append({"proven": proven, "bound": evidence is not None,
+                          "registered": proven and row["project"] is not None})
+        return dict(pair for pair, reuse in zip(candidates, _reuse_mask(flags)) if reuse)
     except Exception:  # noqa: BLE001 - no delivery or marker writes have happened yet
         return {}
 

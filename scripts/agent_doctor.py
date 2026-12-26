@@ -307,16 +307,34 @@ def _doctor_checks(project: Path, output: dict[str, Any]) -> _DoctorChecks | Non
     except (OSError, ValueError, RuntimeError):
         pass
     native = NativeProbe.request("--completion-probe", "doctor-project-checks", payload)
-    if isinstance(native, dict) and set(native) in (
-        {"facts", "memory", "open_cards"}, {"facts", "memory", "open_cards", "preview"},
-    ):
-        count = native["open_cards"]
-        valid = type(count) is int and count >= 0
-        return _DoctorChecks(native["facts"], native["memory"], today, count if valid else None,
-                             native.get("preview") if valid else None)
-    if isinstance(native, dict) and set(native) == {"facts", "memory"}:
+    return _admit_checks(native, today)
+
+
+def _admit_checks(native: object, today: date) -> _DoctorChecks | None:
+    if not isinstance(native, dict):
+        return None
+    fields = set(native)
+    base = {"facts", "memory"}
+    if fields == base:
         return _DoctorChecks(native["facts"], native["memory"], today)
-    return None
+    count = native.get("open_cards")
+    valid = type(count) is int and count >= 0
+    extended = base | {"open_cards"}
+    complete = extended | {"preview"}
+    # Preserve single-probe preview dispatch.
+    if fields == complete and valid:
+        return _DoctorChecks(native["facts"], native["memory"], today, count, native["preview"])
+    accepted = fields in (extended, complete)
+    expected = {"accept": accepted, "reuse_cards": accepted and valid}
+    payload = {
+        "fields": sorted(fields & complete),
+        "unknown": bool(fields - complete),
+        "count": min(count, 2**64 - 1) if valid else None,
+    }
+    plan = _exact_doctor_policy("doctor-check-admission", payload, expected)
+    if not plan["accept"]:
+        return None
+    return _DoctorChecks(native["facts"], native["memory"], today, count if plan["reuse_cards"] else None)
 
 
 def _fact_retries(native: dict, files_valid: bool, *, batched: bool) -> list[str]:
