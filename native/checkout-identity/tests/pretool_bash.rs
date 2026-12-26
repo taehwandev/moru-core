@@ -1,0 +1,82 @@
+//! Owner: Bash pretool process contract. Allowed imports: std, serde_json.
+//! Forbidden imports: gate internals, real HOME or session state.
+//! Callers/tests: Cargo integration tests. Verification: pretool_bash.
+use serde_json::json;
+use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::{env, fs};
+
+#[test]
+fn pretool_bash_completes_or_replays_original_bytes_once() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    let home = env::temp_dir().join(format!("moru-bash-{}", std::process::id()));
+    fs::create_dir(&home).unwrap();
+    let bin = home.join(".moru/bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::write(
+        home.join(".moru/moru-root"),
+        root.as_os_str().as_encoded_bytes(),
+    )
+    .unwrap();
+    let spy = bin.join("python3");
+    fs::write(
+        &spy,
+        "#!/bin/sh\nprintf '%s\\n' \"$2\" >> calls\n/bin/cat\nexit 73\n",
+    )
+    .unwrap();
+    fs::set_permissions(&spy, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(home.join("notes"), "fixture").unwrap();
+    let calls = home.join("calls");
+    let mut expected = String::new();
+    for alias in ["claude-pretool-gate", "codex-pretool-gate"] {
+        for (command, native) in [
+            (
+                "ls; cat notes | grep -n fixture | head -n 2 && echo done\ngit status",
+                true,
+            ),
+            ("ls; cat notes | grep fixture | unknown && echo done", false),
+            ("ls; git diff --output=written | wc -l", false),
+            ("ls; echo '|' touch written", false),
+        ] {
+            let payload = json!({"cwd":home,"tool_name":"Bash","tool_input":{"command":command}});
+            let raw = format!("  {payload} \n");
+            let mut child = Command::new(env!("CARGO_BIN_EXE_moru-native-launcher"))
+                .arg(bin.join("moru-hook"))
+                .arg(alias)
+                .current_dir(&home)
+                .env_clear()
+                .env("HOME", &home)
+                .env("PATH", &bin)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(raw.as_bytes())
+                .unwrap();
+            let out = child.wait_with_output().unwrap();
+            assert!(out.stderr.is_empty());
+            if native {
+                assert!(
+                    out.status.success() && out.stdout.is_empty(),
+                    "{alias}: {command}"
+                );
+            } else {
+                expected.push_str(&format!("{alias}\n"));
+                assert_eq!(out.status.code(), Some(73), "{command}");
+                assert_eq!(out.stdout, raw.as_bytes());
+            }
+            assert_eq!(fs::read_to_string(&calls).unwrap_or_default(), expected);
+        }
+    }
+    fs::remove_dir_all(home).unwrap();
+}

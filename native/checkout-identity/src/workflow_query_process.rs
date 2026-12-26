@@ -14,6 +14,8 @@ use std::{
     io::{self, Read, Write},
 };
 
+#[path = "workflow_advisory.rs"]
+pub(crate) mod advisory;
 #[path = "workflow_query_candidates.rs"]
 mod candidates;
 #[path = "workflow_query_offline.rs"]

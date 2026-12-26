@@ -24,7 +24,8 @@ pub(crate) fn executable(command: &str) -> Option<&'static str> {
     };
     match rest {
         ["diff", args @ ..] if diff_args(args) => Some("git"),
-        ["status", "--short" | "--porcelain" | "--porcelain=v1"]
+        ["status" | "log" | "show"]
+        | ["status", "-s" | "-sb" | "--short" | "--porcelain" | "--porcelain=v1"]
         | ["status", "--short" | "--porcelain" | "--porcelain=v1", "--branch"]
         | ["status", "--branch", "--short" | "--porcelain" | "--porcelain=v1"]
         | ["remote", "-v"]
@@ -43,12 +44,7 @@ pub(crate) fn executable(command: &str) -> Option<&'static str> {
         {
             Some("git")
         }
-        ["show", "--stat" | "--name-only", revision]
-            if (7..=64).contains(&revision.len())
-                && revision.bytes().all(|b| b.is_ascii_hexdigit()) =>
-        {
-            Some("git")
-        }
+        ["show", rev] | ["show", "--stat" | "--name-only", rev] if revision(rev) => Some("git"),
         _ => None,
     }
 }

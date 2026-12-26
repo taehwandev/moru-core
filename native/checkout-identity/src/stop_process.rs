@@ -34,7 +34,23 @@ impl StopProcess {
         let payload: Value = serde_json::from_slice(raw).ok()?;
         // A rejected turn can reopen leases in a sibling even without a leader
         // or an enabled Stop gate. Python owns the quota and retry transition.
-        if payload.get("hook_event_name").and_then(Value::as_str) == Some("StopFailure") {
+        if payload.get("hook_event_name").is_some_and(|v| v != "Stop")
+            || payload.get("stop_reason").is_some_and(|v| {
+                !v.is_null() && !matches!(v.as_str(), Some("" | "end_turn" | "completed"))
+            })
+            || payload
+                .get("stop_hook_active")
+                .is_some_and(|v| !v.is_boolean())
+            || [
+                "approval_pending",
+                "waiting_for_approval",
+                "interrupted",
+                "user_interrupted",
+            ]
+            .iter()
+            .any(|key| payload.get(*key).is_some_and(|v| v != false))
+            || env::var_os("MORU_SUB_RUN_EVIDENCE").is_some()
+        {
             return None;
         }
         let session = payload.get("session_id")?.as_str()?;
@@ -72,10 +88,16 @@ impl StopProcess {
         let disabled = env::var(gate).is_ok_and(|s| crate::statusline::Renderer::strip(&s) == "0");
         if !disabled {
             // Reject only. Each root is checked again under both locks before admission.
-            StopState::standalone_checkout(project)?;
+            StopState::checkout_candidate(project)?;
         }
-        StopState::candidate(project, None)?;
+        StopState::candidate(project, None, false)?;
         CallbackGuard::root(launcher, "git")?;
+        let state = env::var("MORU_STATE_HOME")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| PathBuf::from(crate::statusline::Renderer::strip(&s)))
+            .unwrap_or(PathBuf::from(env::var_os("HOME")?).join(".moru"));
+        StopState::no_pending_approval(&state, session)?;
         Mailboxes::no_leader_quota_change(&cwd, runtime)?;
         let mut mailbox = Mailboxes::quiet(project, runtime)?;
         if disabled {
@@ -85,11 +107,6 @@ impl StopProcess {
             Mailboxes::outside_workspace_groups(project)?;
         }
         mailbox.stop_tasks_idle(runtime, session)?;
-        let state = env::var("MORU_STATE_HOME")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .map(|s| PathBuf::from(crate::statusline::Renderer::strip(&s)))
-            .unwrap_or(PathBuf::from(env::var_os("HOME")?).join(".moru"));
         let repeated_claude_stop = runtime == "claude"
             && payload.get("hook_event_name").and_then(Value::as_str) == Some("Stop")
             && payload.get("stop_hook_active").and_then(Value::as_bool) == Some(true);

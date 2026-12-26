@@ -59,7 +59,7 @@ def node_graph_failures(
     referenced: set[str] = set(entry_docs)
 
     nodes = [doc for doc in texts if is_node_doc(doc)]
-    native_refs, anatomy = _probe_raw_document_refs(texts, set(nodes), markdown_refs)
+    native_refs, anatomy = ({}, {}) if NativeProbe.suppressed() else _probe_raw_document_refs(texts, set(nodes), markdown_refs)
     grouped = {}
     resolve = _snapshot_resolver(root, doc_set, texts, native_refs, grouped=grouped)
     for doc, text in texts.items():
@@ -99,7 +99,8 @@ def node_graph_failures(
             if target:
                 referenced.add(target)
 
-    anatomy.update(_probe_node_anatomy((doc for doc in nodes if doc not in anatomy), texts))
+    if not NativeProbe.suppressed():
+        anatomy.update(_probe_node_anatomy((doc for doc in nodes if doc not in anatomy), texts))
     contracts = [_node_contract(texts[doc], anatomy.get(doc)) for doc in nodes]
     orphans, masks = _node_diagnostics(nodes, referenced, contracts)
     for i, doc in enumerate(nodes):
@@ -374,7 +375,7 @@ def _valid_postorder(edges, order):
 def _cycle_failures(edges: dict[str, list[str]]) -> list[str]:
     """Report each `requires`/`refines` cycle once, by its smallest member."""
 
-    if 0 < len(edges) <= 256 and sum(map(len, edges.values())) <= 4096:
+    if not NativeProbe.suppressed() and 0 < len(edges) <= 256 and sum(map(len, edges.values())) <= 4096:
         reply = NativeProbe.request("--workflow-query-probe", "guidance-node-cycles", {"edges": edges})
         if (type(reply) is dict and reply.get("cycles") == []
                 and _valid_postorder(edges, reply.get("postorder"))):

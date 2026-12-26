@@ -84,6 +84,12 @@ case "${MORU_LAUNCHER_BACKEND:-auto}" in
                 check-android-skill-manifest|check-react-rn-skill-manifest|figma-validate|figma-handoff|figma-live-smoke|behavior-eval|experience-eval|overhead-report|pending-publication|runs-prune|mutation-check) ;;
                 claude-pretool-gate|codex-pretool-gate|mailbox-hook|claude-stop-gate|codex-stop-gate) ;;
                 execution-capsule|lessons-compact|smoke-checks|microsoft-decision|codex-statusline-setup|context-budget|context-bundle) ;;
+                workflow)
+                    case "${2-}:${3-}:${4-}" in
+                        route:triage:--advisory|route:analysis:--advisory) ;;
+                        *) exec python3 "$0" "$@" ;;
+                    esac
+                    ;;
                 path-claims)
                     case "${2-}" in
                         check|status|record|release) ;;
@@ -127,16 +133,24 @@ case "${MORU_LAUNCHER_BACKEND:-auto}" in
                     fi
                     ;;
                 claude-continuation-hook)
-                    if [ "$#" -ne 2 ] || [ "${2-}" != session-start ]; then
-                        exec python3 "$0" "$@"
-                    fi
+                    case "$#:${2-}" in
+                        1:|2:session-start) ;;
+                        *) exec python3 "$0" "$@" ;;
+                    esac
                     ;;
                 grok-hook)
-                    if [ "$#" -ne 2 ] || [ "${2-}" != stop ]; then
-                        exec python3 "$0" "$@"
-                    fi
+                    case "$#:${2-}" in
+                        2:pre-tool|2:stop) ;;
+                        *) exec python3 "$0" "$@" ;;
+                    esac
                     ;;
-                agy-hook|muse-hook)
+                agy-hook)
+                    case "$#:${2-}" in
+                        2:pre-tool|2:pre-invocation) ;;
+                        *) exec python3 "$0" "$@" ;;
+                    esac
+                    ;;
+                muse-hook)
                     if [ "$#" -ne 2 ] || [ "${2-}" != pre-tool ]; then
                         exec python3 "$0" "$@"
                     fi

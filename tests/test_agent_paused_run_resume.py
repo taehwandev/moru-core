@@ -32,6 +32,7 @@ def _session(identity):
     ), patch('agent_continuation_claim.runtime_session', return_value=identity)
 
 
+@patch.dict(os.environ, MORU_WORKER_EVIDENCE='', MORU_PARENT_EVIDENCE_READONLY='')
 class ResumeSessionPausedRunTests(unittest.TestCase):
     def _stopped(self, directory):
         run = Run(directory, packet=True)
@@ -77,9 +78,10 @@ class ResumeSessionPausedRunTests(unittest.TestCase):
     def test_worker_never_resumes_the_parents_run(self):
         with tempfile.TemporaryDirectory() as directory:
             run = self._stopped(directory)
-            with patch.dict(os.environ, {'MORU_WORKER_EVIDENCE': str(run.evidence)}):
-                self.assertEqual((None, ''), self._resume(run, run.session))
-            self.assertEqual('interrupted', run.state())
+            for worker in ({'MORU_WORKER_EVIDENCE': str(run.evidence)}, {'MORU_PARENT_EVIDENCE_READONLY': '1'}):
+                with self.subTest(worker=worker), patch.dict(os.environ, worker):
+                    self.assertEqual((None, ''), self._resume(run, run.session))
+                    self.assertEqual('interrupted', run.state())
 
     def test_refused_claim_is_reported_not_resumed(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -96,26 +98,29 @@ class LedgerHookDispatchTests(unittest.TestCase):
         args = argparse.Namespace(hook=hook, project=Path('/project'), evidence=None, **extra)
         resumed = Path('/project/.moru/runs/abc/preflight.json')
         with patch('agent_paused_run_resume.resume_session_paused_run', return_value=(resumed, 'resumed')) as resume, \
-                patch.object(agent_hook, '_checkpointed_hook', return_value=0), \
                 patch.object(agent_hook, 'finish_hook', return_value=0):
             agent_hook._dispatch_lifecycle_hook(args)
         return resume, args
 
     def test_ledger_writing_hooks_resume_first(self):
         for hook in ('gate', 'gate-batch', 'review', 'verify', 'finish'):
-            with self.subTest(hook=hook):
+            with self.subTest(hook=hook), patch.object(agent_hook, '_checkpointed_hook', return_value=0):
                 resume, args = self._dispatch(hook)
                 resume.assert_called_once()
                 self.assertEqual('abc', args.evidence.parent.name)
 
     def test_gate_template_and_other_hooks_do_not_resume(self):
-        resume, _ = self._dispatch('gate-batch', gate_template=True)
+        with patch.object(agent_hook, 'gate_template_hook', return_value=0) as template:
+            resume, args = self._dispatch('gate-batch', gate_template=True)
+        template.assert_called_once_with(args)
         resume.assert_not_called()
-        with patch.object(agent_hook, 'handoff_hook', return_value=0):
-            resume, _ = self._dispatch('handoff')
+        with patch('agent_handoff_hook.handoff_hook', return_value=0) as handoff:
+            resume, args = self._dispatch('handoff')
+        handoff.assert_called_once_with(args)
         resume.assert_not_called()
 
 
+@patch.dict(os.environ, MORU_WORKER_EVIDENCE='', MORU_PARENT_EVIDENCE_READONLY='')
 class CloseoutSessionBindingTests(unittest.TestCase):
     def test_failed_closeout_rebinds_after_dead_owner_takeover(self):
         with tempfile.TemporaryDirectory() as directory:

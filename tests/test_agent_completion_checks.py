@@ -183,22 +183,32 @@ class CompletionIntegrationTests(unittest.TestCase):
 
     def test_gate_and_batch_surface_native_warnings_without_an_extra_gate(self):
         entry = {"gate": "tests", "status": "SUCCESS", "fields": {"check": "echo passed", "result": "1 test passed"}}
-        self.assertIn("fixed-output", quality_notes([entry])[0])
-        args = SimpleNamespace(field=[], gate_name="tests", gate_evidence="", source="runtime", status="SUCCESS",
+        warning, = quality_notes([entry])
+        self.assertIn("fixed-output", warning)
+        self.assertIn("quality warning", warning)
+        self.assertNotIn("echo passed", warning)
+        observed = {**entry, "fields": {"check": "python3 -m unittest test_example", "result": "1 test passed"}}
+        self.assertEqual([], quality_notes([observed]))
+        args = SimpleNamespace(field=["check=echo passed", "result=1 test passed"],
+                               gate_record=[json.dumps(entry)], gate_json=None,
+                               gate_name="tests", gate_evidence="", source="runtime", status="SUCCESS",
                                output=None, repair_cycle=0, project=self.run.project,
                                evidence=self.run.evidence)
-        with patch.object(hooks, "record_hook_gate", return_value=entry), \
-             patch.object(hooks, "_auto_bridge_retrospective_if_needed", return_value=[]), \
-             patch.object(hooks, "finish_with_result", return_value=0) as finish:
-            self.assertEqual(0, hooks.gate_hook(args))
-            self.assertTrue(any("quality warning" in line for line in finish.call_args.args[2]))
-        with patch.object(hooks, "_gate_records_from_args", return_value=[entry]), \
-             patch.object(hooks, "record_hook_gate_batch", return_value=[entry]), \
-             patch.object(hooks, "_auto_bridge_retrospective_if_needed", return_value=[]), \
-             patch.object(hooks, "_gate_progress", return_value={"remaining_gates": []}), \
-             patch.object(hooks, "finish_with_result", return_value=0) as finish:
-            self.assertEqual(0, hooks.gate_batch_hook(args))
-            self.assertTrue(any("quality warning" in line for line in finish.call_args.args[2]))
+
+        # Exercise both real argument parsers up to the ledger write.
+        def recorded(args, records, **kwargs):
+            return records
+
+        for hook in (hooks.gate_hook, hooks.gate_batch_hook):
+            with self.subTest(hook=hook.__name__), \
+                 patch.object(hooks, "record_hook_gate_batch", side_effect=recorded) as record, \
+                 patch.object(hooks, "_auto_bridge_retrospective_if_needed", return_value=[]), \
+                 patch.object(hooks, "finish_with_result", return_value=0) as finish:
+                self.assertEqual(0, hook(args))
+                record.assert_called_once()
+                self.assertEqual(["tests"], [row["gate"] for row in record.call_args.args[1]])
+                self.assertTrue(finish.call_args.args[1])
+                self.assertEqual(1, finish.call_args.args[2].count(warning))
 
     def test_progress_is_session_bound_and_does_not_grant_more_continuations(self):
         from agent_stop_continuation import continuation_reason

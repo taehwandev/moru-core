@@ -714,7 +714,7 @@ class ClaudeSessionResumeTests(unittest.TestCase):
 
 
 class ClaudeContinuationSetupTests(unittest.TestCase):
-    def test_auto_dispatch_only_marks_session_start_and_preserves_python_rollback(self):
+    def test_auto_dispatch_for_post_and_session_start_preserves_python_rollback(self):
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory)
             launcher = base / "moru-hook"
@@ -728,7 +728,9 @@ class ClaudeContinuationSetupTests(unittest.TestCase):
                 (["session-start"], "auto", "moru-hook-native"),
                 (["session-start"], "python", "python3"),
                 (["session-start", "extra"], "auto", "python3"),
-                ([], "auto", "python3"),
+                ([], "auto", "moru-hook-native"),
+                ([], "python", "python3"),
+                (["unexpected"], "auto", "python3"),
             ):
                 result = subprocess.run(
                     [str(launcher), CONTINUATION_ALIAS, *args], check=True,

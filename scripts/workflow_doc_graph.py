@@ -106,9 +106,10 @@ def expand_required_doc_matches(
     """
 
     seeds = _seed_docs(root, seed_docs)
-    native = _required_walk(root, seeds, max_depth, max_docs, include_verification)
-    if native is not None:
-        return native
+    if not NativeProbe.suppressed():
+        native = _required_walk(root, seeds, max_depth, max_docs, include_verification)
+        if native is not None:
+            return native
     seen = set(seeds)
     queue: list[tuple[str, int]] = [(seed, 0) for seed in seeds]
     matches: list[dict[str, object]] = []

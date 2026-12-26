@@ -4,6 +4,7 @@ import importlib.util
 import io
 import json
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -11,7 +12,7 @@ import time
 import unittest
 import uuid
 from unittest.mock import patch
-from contextlib import redirect_stdout
+from contextlib import ExitStack, redirect_stdout
 from pathlib import Path
 
 
@@ -31,7 +32,7 @@ from support.claude_setup import (
     _PRETOOL_GATE_MATCHER,
     _merge_claude_pre_tool_gate,
 )
-from support.global_state import STATE_HOME_ENV
+from support.global_state import STATE_HOME_ENV, UNDER_TEST_ENV
 from codex_operator_review import OperatorReview
 from support.setup_config_files import read_json
 from agent_continuation_checkpoint import write_continuation_checkpoint
@@ -125,7 +126,6 @@ class CodexRepairableApprovalTests(unittest.TestCase):
             self.assertFalse((Path(tmp) / "state/codex-operator-review").exists())
 
     def test_literal_env_unittest_glob_executes_without_extra_moru_permission(self):
-        import shlex
         with tempfile.TemporaryDirectory() as tmp, patch.dict(
             os.environ, {"MORU_PRETOOL_RUNTIME": "codex", STATE_HOME_ENV: tmp + "/state"}
         ):
@@ -174,24 +174,21 @@ class CodexRepairableApprovalTests(unittest.TestCase):
 # months ago, and the Stop gate walks every one of them. The cases that assert
 # the override itself patch the same variable inside their own `with`, so they
 # are unaffected.
-_STATE_HOME: "tempfile.TemporaryDirectory | None" = None
-_OUTER_STATE_HOME: "str | None" = None
+_ENVIRONMENT = ExitStack()
 
 
 def setUpModule() -> None:
-    global _STATE_HOME, _OUTER_STATE_HOME
-    _OUTER_STATE_HOME = os.environ.get(STATE_HOME_ENV)
-    _STATE_HOME = tempfile.TemporaryDirectory()
-    os.environ[STATE_HOME_ENV] = _STATE_HOME.name
+    home = _ENVIRONMENT.enter_context(tempfile.TemporaryDirectory())
+    # A caller already inside the build queue would suppress raw-build denials.
+    # Runtime, session and policy overrides belong to individual cases only.
+    _ENVIRONMENT.enter_context(patch.dict(os.environ, {
+        "PATH": os.environ["PATH"], "HOME": home,
+        STATE_HOME_ENV: str(Path(home) / ".moru"), UNDER_TEST_ENV: "1",
+    }, clear=True))
 
 
 def tearDownModule() -> None:
-    if _OUTER_STATE_HOME is None:
-        os.environ.pop(STATE_HOME_ENV, None)
-    else:
-        os.environ[STATE_HOME_ENV] = _OUTER_STATE_HOME
-    if _STATE_HOME is not None:
-        _STATE_HOME.cleanup()
+    _ENVIRONMENT.close()
 
 
 def _isolated_env(**overrides: str) -> dict:
@@ -543,12 +540,21 @@ class ClaudePreToolGateTests(unittest.TestCase):
             (linked / "AGENTS.md").write_text("uses moru-hook\n", encoding="utf-8")
             _require_linked_worktree(linked, linked=True)
 
+            # Literal field extraction is a reader. Redirecting the output in
+            # the awk program must still name the offending pipeline step.
+            code, out = _decide({
+                "tool_name": "Bash", "cwd": str(main), "session_id": "no-evidence",
+                "tool_input": {"command": "grep x README.md | awk '{print $1}'"},
+            })
+            self.assertEqual((0, ""), (code, out))
+
+            # Use a non-build script so the build queue does not take precedence.
             cases = {
-                "Readers may pipe; `npm` is not one": (main, "npm run build | tail -4"),
-                "Readers may pipe; `awk` is not one": (main, "grep x README.md | awk '{print $1}'"),
+                "Readers may pipe; `npm` is not one": (main, "npm run lint | tail -4"),
+                "Readers may pipe; `awk` is not one": (main, """grep x README.md | awk '{print $1 > "out"}'"""),
                 "Readers may pipe; `git apply` is not one": (main, "git diff | git apply --check"),
                 "chains, pipes, and multiline": (main, "grep x README.md > found.txt"),
-                "expand substitutions, backquotes, and variables": (main, "npm run build $(ls tests)"),
+                "expand substitutions, backquotes, and variables": (main, "npm run lint $(ls tests)"),
                 "Git command writes to the protected checkout": (main, "git commit -m wip"),
                 "protected path named": (linked, f"python3 tool.py --project {main}"),
             }
@@ -599,7 +605,7 @@ class ClaudePreToolGateTests(unittest.TestCase):
                     "tool_name": "Bash",
                     "cwd": str(main),
                     "session_id": "no-evidence",
-                    "tool_input": {"command": "npm run build | tail -4"},
+                    "tool_input": {"command": "npm run lint | tail -4"},
                 }
             )
 
@@ -1530,9 +1536,6 @@ class ClaudePreToolGateTests(unittest.TestCase):
             _require_linked_worktree(project)
 
             for command in (
-                "python3 -m pytest tests -q",
-                "npm test",
-                "make build",
                 "python3 scripts/agent-os-status.py",
                 "vibeguard update .",
                 "vibeguard audit . --fix",
@@ -1551,6 +1554,25 @@ class ClaudePreToolGateTests(unittest.TestCase):
                     )
                     self.assertEqual(0, code)
                     self.assertEqual("", out, command)
+
+    def test_raw_builds_and_suites_require_separate_approval_before_deferral(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            project = _opt_in_project(Path(tmp))
+            _require_linked_worktree(project)
+            for command in ("python3 -m pytest tests -q", "npm test", "make build",
+                            "npm run build | tail -4", "npm run build $(ls tests)"):
+                with self.subTest(command=command):
+                    code, out = _decide({
+                        "tool_name": "Bash", "cwd": str(project), "session_id": "no-evidence",
+                        "tool_input": {"command": command},
+                    })
+                    self.assertEqual(0, code)
+                    self.assertEqual("deny", _decision_of(out))
+                    retry = shlex.split(_reason(out).split("\n", 1)[1])
+                    self.assertEqual("python3", retry[0])
+                    self.assertEqual("agent_shell_run.py", Path(retry[1]).name)
+                    self.assertEqual(["start", "--name", "check", "--"], retry[2:6])
+                    self.assertEqual(["-c", command], retry[-2:])
 
     def test_a_command_the_gate_cannot_read_defers_to_the_runtime(self) -> None:
         """What the gate cannot read is its own limit, not a proven violation.
@@ -2340,16 +2362,18 @@ class ClaudePreToolGateTests(unittest.TestCase):
                 "tool_input": {"file_path": str(target)},
             }
 
+            evidence = resolve_runtime_evidence(project, {"runtime": "claude", "session_id": "s5"})
+            packet = evidence.with_name("continuation.json")
             for attempt in range(3):
+                payload["tool_use_id"] = f"toolu_write_{attempt}"
                 code, out = _decide(payload)
+                self.assertEqual((0, ""), (code, out), attempt)
                 target.write_text(f"attempt {attempt}\n", encoding="utf-8")
-                post = gate.ClaudeContinuationAdapter.post_mutation(
-                    {**payload, "hook_event_name": "PostToolUse"}
-                )
-                with self.subTest(attempt=attempt):
-                    self.assertEqual(0, code)
-                    self.assertEqual("", out)
-                    self.assertIsNone(post)
+                post = {**payload, "hook_event_name": "PostToolUse"}
+                gate.ClaudeContinuationAdapter.post_mutation({**post, "tool_use_id": "unrelated"})
+                self.assertIsNotNone(json.loads(packet.read_text())["checkpoint"]["mutation_pending"])
+                self.assertIsNone(gate.ClaudeContinuationAdapter.post_mutation(post))
+                self.assertIsNone(json.loads(packet.read_text())["checkpoint"]["mutation_pending"])
 
     def test_project_local_custom_preflight_allows_its_exact_session(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -2989,11 +3013,25 @@ class EveryGovernedProjectNeedsItsOwnEntryTests(unittest.TestCase):
         # target, so it demanded its own `start`; a run started there then made
         # the removal guard refuse it. The removal guard already decides whether
         # deleting the checkout loses work, so the target is not a write project.
-        (self.other / ".git").write_text("gitdir: ../common/worktrees/b\n", encoding="utf-8")
-        verdict = self._verdict(f"git worktree remove {self.other} && git branch -D topic", self.started)
+        # A dangling .git marker cannot prove that the sibling is integrated.
+        # Use only the disposable fixture repository, never the source checkout.
+        sibling = self.other.parent / "topic"
+        (self.started / ".gitignore").write_text(".moru/\n")
+        for args in (["init", "-q", "-b", "main"], ["add", "AGENTS.md", ".gitignore"],
+                     ["-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                      "commit", "-qm", "fixture"],
+                     ["worktree", "add", "-qb", "topic", str(sibling)]):
+            subprocess.run(["git", "-C", str(self.started), *args], check=True, capture_output=True)
+        (sibling / ".moru").mkdir()
+        command = f"git worktree remove {sibling} && git branch -D topic"
+        verdict = self._verdict(command, self.started)
+        self.assertNotEqual("deny", verdict.get("permissionDecision"), verdict)
+        self.assertNotIn(str(sibling), verdict.get("additionalContext", ""))
 
-        self.assertNotEqual("deny", verdict.get("permissionDecision"))
-        self.assertNotIn(str(self.other), verdict.get("additionalContext", ""))
+        (sibling / "untracked.txt").write_text("pending work\n")
+        blocked = self._verdict(command, self.started)
+        self.assertEqual("deny", blocked["permissionDecision"])
+        self.assertIn(str(sibling), blocked["permissionDecisionReason"])
 
     def test_a_removal_target_holding_an_open_run_is_still_refused(self):
         (self.other / ".git").write_text("gitdir: ../common/worktrees/b\n", encoding="utf-8")

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import sys
 import unittest
 from pathlib import Path
@@ -13,6 +15,7 @@ HOOK = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(HOOK)
 
 
+@patch.dict("os.environ", {"MORU_WORKFLOW_PROFILE": "standard", "MORU_COMPACT_HOOKS": "0"})
 class RepairVerifyCliTests(unittest.TestCase):
     def test_review_gate_alias_is_canonical_for_verification_and_resume(self):
         for command in ("repair-verify", "review"):
@@ -29,12 +32,16 @@ class RepairVerifyCliTests(unittest.TestCase):
         result = {"created": True, "status": "FAIL", "returncode": 1,
                   "diagnostic": "unittest could not import the selected module"}
         with patch.object(HOOK, "preflight_evidence_path", return_value=Path("/nonexistent/preflight.json")), \
-             patch.object(HOOK, "create_repair_receipt", return_value=result), \
-             patch.object(HOOK, "finish_with_result", return_value=1) as finish:
+             patch("agent_repair_verification.create_repair_receipt", return_value=result), \
+             patch.object(HOOK, "promote_lessons_for_repair") as promote, \
+             patch.object(HOOK, "finish_with_result", wraps=HOOK.finish_with_result) as finish, \
+             contextlib.redirect_stdout(io.StringIO()) as output:
             code = HOOK._run_repair_verify_hook(args)
         self.assertEqual(1, code)
+        promote.assert_not_called()
         self.assertFalse(finish.call_args.args[1])
         self.assertIn(result["diagnostic"], "\n".join(finish.call_args.args[2]))
+        self.assertIn(result["diagnostic"], output.getvalue())
 
     def test_successful_verification_reports_auto_recorded_documentation_receipt(self):
         args = HOOK.build_parser().parse_args(["repair-verify"])
@@ -50,16 +57,17 @@ class RepairVerifyCliTests(unittest.TestCase):
             },
         }
         with patch.object(HOOK, "preflight_evidence_path", return_value=Path("/nonexistent/preflight.json")), \
-             patch.object(HOOK, "create_repair_receipt", return_value=result), \
-             patch.object(HOOK, "promote_lessons_for_repair", return_value={"promoted": []}), \
-             patch.object(HOOK, "finish_with_result", return_value=0) as finish:
+             patch("agent_repair_verification.create_repair_receipt", return_value=result), \
+             patch.object(HOOK, "promote_lessons_for_repair", return_value={"promoted": []}) as promote, \
+             patch.object(HOOK, "finish_with_result", wraps=HOOK.finish_with_result) as finish, \
+             contextlib.redirect_stdout(io.StringIO()) as output:
             code = HOOK._run_repair_verify_hook(args)
         self.assertEqual(0, code)
+        promote.assert_called_once_with("", result["receipt_id"])
         self.assertTrue(finish.call_args.args[1])
-        self.assertIn(
-            "documentation drift receipt recorded: common/skills/agent-operating-skill/SKILL.md",
-            finish.call_args.args[2],
-        )
+        message = "documentation drift receipt recorded: common/skills/agent-operating-skill/SKILL.md"
+        self.assertIn(message, finish.call_args.args[2])
+        self.assertIn(message, output.getvalue())
 
 
 if __name__ == "__main__":

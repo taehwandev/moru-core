@@ -52,6 +52,7 @@ from workflow_parallel import parallel_execution_plan
 from workflow_search import SearchOutcome, search_docs_outcome
 from workflow_skill_paths import canonical_doc_path
 from support.stable_launcher import stable_launcher_path
+from support.native_probe_transport import NativeProbe
 from support.stage_timing import stage
 
 
@@ -679,6 +680,7 @@ def _execution_contracts(command: str) -> dict:
             "project_memory_contract": "decision_v1", "local_delivery_contract": "staged_v1"}
 
 
+@NativeProbe.python_only()
 def resolve_docs(
     command: str,
     platform: Optional[str],

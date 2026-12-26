@@ -174,7 +174,7 @@ class GuidanceQueueTests(HomeCase):
 
 
 class StopTests(HomeCase):
-    def test_auto_launcher_routes_only_exact_grok_stop_to_native(self):
+    def test_auto_launcher_routes_only_exact_grok_stop_and_pre_tool_to_native(self):
         from support.native_launcher_install import native_launcher_header
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -186,7 +186,8 @@ class StopTests(HomeCase):
                 stub.write_text(f'#!/bin/sh\necho "{name} $2 $3"\n')
                 stub.chmod(0o755)
             for args, backend in ((["stop"], "moru-hook-native"), (["stop-failure"], "python3"),
-                                  (["pre-tool"], "python3"), (["user-prompt-submit"], "python3"),
+                                  (["pre-tool"], "moru-hook-native"), (["pre-tool", "extra"], "python3"),
+                                  (["user-prompt-submit"], "python3"),
                                   (["stop", "extra"], "python3"), ([], "python3")):
                 with self.subTest(args=args):
                     done = subprocess.run([str(entry), "grok-hook", *args], env={"PATH": tmp},

@@ -42,7 +42,8 @@ def probe_route_policies(rows: list[dict], expected: dict, validators: set[str])
 
 
 def validate_parallel_execution_plan(plan: object, gates: list[str]) -> list[str]:
-    if type(plan) is dict and _plain_plan(plan) and type(gates) is list and all(type(gate) is str for gate in gates):
+    if (not NativeProbe.suppressed() and type(plan) is dict and _plain_plan(plan)
+            and type(gates) is list and all(type(gate) is str for gate in gates)):
         result = NativeProbe.request("--completion-probe", "parallel-plan-validate", {"plan": plan, "gates": gates})
         if result is not None and set(result) == {"failures"}:
             failures = result["failures"]

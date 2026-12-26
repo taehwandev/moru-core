@@ -12,25 +12,29 @@ pub(crate) struct FileQuery {
 impl FileQuery {
     pub(crate) fn command(command: &str) -> Option<Self> {
         let tokens = crate::literal_args::LiteralArgs::parse(command)?;
-        Self::parse(tokens)
+        Self::parse(tokens, false)
     }
 
     pub(crate) fn stdin_filter(command: &str) -> Option<Self> {
         let mut tokens = crate::literal_args::LiteralArgs::parse(command)?;
-        if tokens.first().map(String::as_str) != Some("rg")
-            || tokens.get(1).map(String::as_str) == Some("--files")
-        {
-            return None;
+        match tokens.first()?.as_str() {
+            "rg" => {
+                if tokens.get(1).is_some_and(|t| t == "--files") {
+                    return None;
+                }
+                // The extra -n is validation metadata only.
+                if !tokens.get(1).is_some_and(|t| t == "-n") {
+                    tokens.insert(1, "-n".to_owned());
+                }
+            }
+            "grep" | "sed" | "head" | "tail" | "wc" => {}
+            _ => return None,
         }
-        // The extra -n is validation metadata only; no command is executed.
-        if tokens.get(1).map(String::as_str) != Some("-n") {
-            tokens.insert(1, "-n".to_owned());
-        }
-        let query = Self::parse(tokens)?;
+        let query = Self::parse(tokens, true)?;
         query.paths.is_empty().then_some(query)
     }
 
-    fn parse(tokens: Vec<String>) -> Option<Self> {
+    fn parse(tokens: Vec<String>, stdin: bool) -> Option<Self> {
         if tokens.len() > 20 {
             return None;
         }
@@ -40,23 +44,22 @@ impl FileQuery {
             return Some(Self { tokens, paths });
         }
         let operands = match values.as_slice() {
+            ["echo", args @ ..] if args.iter().all(|s| !s.starts_with(['-', '='])) => values.len(),
+            ["grep", ..] => grep_operands(&values)?,
             ["cat", "-n", _, ..] => 2,
             ["cat", _, ..] => 1,
-            ["head" | "tail", "-n", count, _, ..]
-                if !count.is_empty()
-                    && count.bytes().all(|c| c.is_ascii_digit())
-                    && count.parse::<u32>().is_ok_and(|n| n <= 1_000_000) =>
-            {
-                3
-            }
-            ["head" | "tail", _, ..] => 1,
-            ["wc", "-l" | "-w" | "-c" | "-m", _, ..] => 2,
-            ["wc", _, ..] => 1,
-            ["sed", "-n", script, _, ..] if print_range(script) => 3,
+            ["head" | "tail", "-n", count, ..] if context_count(count) => 3,
+            ["head" | "tail", ..] => 1,
+            ["wc", "-l" | "-w" | "-c" | "-m", ..] => 2,
+            ["wc", ..] => 1,
+            ["sed", "-n", script, ..] if print_range(script) => 3,
             ["ls", "-l" | "-a" | "-la" | "-al" | "-lh" | "-lah" | "-alh", ..] => 2,
             ["ls", ..] => 1,
             _ => return None,
         };
+        if !stdin && operands == values.len() && !matches!(values[0], "ls" | "echo") {
+            return None;
+        }
         if !values[operands..].iter().all(|word| literal_path(word)) {
             return None;
         }
@@ -68,6 +71,8 @@ impl FileQuery {
 
     pub(crate) fn executable(&self) -> &'static str {
         match self.tokens[0].as_str() {
+            "echo" => "echo",
+            "grep" => "grep",
             "rg" => "rg",
             "cat" => "cat",
             "head" => "head",
@@ -80,18 +85,6 @@ impl FileQuery {
     }
 
     pub(crate) fn ready(&self, cwd: &Path) -> bool {
-        // Python's bare-alias resolution uses its process cwd, which need not
-        // match the payload or selected workdir. Keep both contexts conservative.
-        let Ok(process_cwd) = std::env::current_dir() else {
-            return false;
-        };
-        let absent = |directory: &Path| {
-            fs::symlink_metadata(directory.join(&self.tokens[0]))
-                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
-        };
-        if !absent(cwd) || !absent(&process_cwd) {
-            return false;
-        }
         self.tokens
             .iter()
             .filter(|p| !p.starts_with('-'))
@@ -101,6 +94,17 @@ impl FileQuery {
                 .iter()
                 .all(|index| cwd.join(&self.tokens[*index]).canonicalize().is_ok())
     }
+}
+
+fn grep_operands(words: &[&str]) -> Option<usize> {
+    let mut index = 1;
+    while let Some(flags) = words.get(index)?.strip_prefix('-') {
+        if flags.is_empty() || !flags.chars().all(|c| "nEiFvwxlrcR".contains(c)) {
+            return None;
+        }
+        index += 1;
+    }
+    (!words[index].is_empty() && !words[index].starts_with('=')).then_some(index + 1)
 }
 
 fn literal_path(word: &str) -> bool {

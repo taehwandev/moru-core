@@ -1,85 +1,130 @@
-//! Owner: closed literal cd scope and single read-output pipe recognition.
-//! Allowed: literal/file-query helpers and std paths. Forbidden: execution, state writes,
-//! general shell parsing and authority. Callers/tests: PretoolProcess and actual
-//! native query callbacks; verification includes quotes, shadows and fallback.
-use std::path::{Path, PathBuf};
+//! Owner: closed Bash read sequences and stdin pipelines.
+//! Allowed: literal/file/Git query helpers and std paths. Forbidden: execution,
+//! writes or authority. Callers/tests: PretoolProcess, pretool_bash and
+//! test_native_pretool_queries. Verification: exact replay and no-Python checks.
+use crate::{literal_args::LiteralArgs, pretool_files::FileQuery};
+use std::path::{Component, Path, PathBuf};
 
-pub(crate) struct QueryScope<'a> {
-    pub(crate) command: &'a str,
-    pub(crate) cwd: PathBuf,
-    pub(crate) output: Option<&'static str>,
-    pub(crate) filter: Option<crate::pretool_files::FileQuery>,
-}
-
-impl<'a> QueryScope<'a> {
-    pub(crate) fn parse(command: &'a str, cwd: &Path) -> Option<Self> {
-        if command.len() > 16 * 1024 || command.chars().any(|c| c.is_control() && c != '\t') {
-            return None;
-        }
-        let mut result = Self {
-            command,
-            cwd: cwd.to_owned(),
-            output: None,
-            filter: None,
-        };
-        if let Some(index) = operator(command, b"&&") {
-            let words = crate::literal_args::LiteralArgs::parse(&command[..index])?;
-            let [cd, directory] = words.as_slice() else {
-                return None;
-            };
-            if cd != "cd" || !Path::new(directory).is_absolute() {
-                return None;
-            }
-            result.cwd = Path::new(directory).canonicalize().ok()?;
-            if !result.cwd.is_dir() {
-                return None;
-            }
-            result.command = &command[index + 2..];
-        }
-        if let Some(index) = operator(result.command, b"|") {
-            let consumer = &result.command[index + 1..];
-            let words = crate::literal_args::LiteralArgs::parse(consumer)?;
-            let words: Vec<_> = words.iter().map(String::as_str).collect();
-            result.output = Some(match words.as_slice() {
-                [program @ ("head" | "tail"), "-n", count]
-                    if !count.is_empty()
-                        && count.bytes().all(|b| b.is_ascii_digit())
-                        && count.parse::<u32>().is_ok_and(|n| n <= 1_000_000) =>
-                {
-                    if *program == "head" {
-                        "head"
-                    } else {
-                        "tail"
-                    }
-                }
-                ["wc"] | ["wc", "-l" | "-w" | "-c" | "-m"] => "wc",
-                ["rg", ..] => {
-                    result.filter = Some(crate::pretool_files::FileQuery::stdin_filter(consumer)?);
-                    "rg"
-                }
-                _ => return None,
-            });
-            result.command = &result.command[..index];
-        }
-        Some(result)
+/// Return a representative executable for the shared source guard only after
+/// every stage has passed its own argument, operand and shadow checks.
+pub(crate) fn read_sequence(command: &str, cwd: &Path) -> Option<&'static str> {
+    if command.len() > 16 * 1024
+        || command.contains(['<', '>', '$', '`', '\u{2028}', '\u{2029}'])
+        || command.contains("=(")
+        || command.contains("__moru_substitution__")
+    {
+        return None;
     }
-}
-
-// Recognize only an operator outside complete literal quotes. LiteralArgs then
-// rejects escapes, concatenation, substitutions and every unsupported shape.
-fn operator(command: &str, token: &[u8]) -> Option<usize> {
-    let bytes = command.as_bytes();
-    let mut quote = None;
-    for (index, byte) in bytes.iter().copied().enumerate() {
-        if let Some(active) = quote {
-            if byte == active {
-                quote = None
+    let mut directory = cwd.to_owned();
+    let mut first = None;
+    let mut piped = false;
+    let mut rest = command;
+    for _ in 0..32 {
+        let (part, separator, tail) = split_stage(rest)?;
+        let program = if first.is_none() && part.split_ascii_whitespace().next() == Some("cd") {
+            // Python normalizes only a leading cd joined with &&. Later or
+            // conditional directory changes leave more than one possible cwd.
+            if !matches!(separator, "&&" | "") || !unshadowed(cwd, "cd") {
+                return None;
             }
-        } else if matches!(byte, b'\'' | b'"') {
-            quote = Some(byte);
-        } else if bytes.get(index..index + token.len()) == Some(token) {
-            return Some(index);
+            directory = cd_target(part, cwd)?;
+            "cd"
+        } else {
+            read_stage(part, &directory, piped)?
+        };
+        first.get_or_insert(program);
+        if separator.is_empty() {
+            return first;
         }
+        piped = separator == "|";
+        rest = tail;
     }
     None
+}
+
+fn cd_target(part: &str, cwd: &Path) -> Option<PathBuf> {
+    let words = LiteralArgs::parse(part)?;
+    let [_, target] = words.as_slice() else {
+        return None;
+    };
+    let path = Path::new(target);
+    if target.is_empty()
+        || target.starts_with(['-', '~', '='])
+        || path.components().any(|c| c == Component::ParentDir)
+        || (path.is_relative() && std::env::var_os("CDPATH").is_some())
+    {
+        return None;
+    }
+    let path = cwd.join(path).canonicalize().ok()?;
+    path.is_dir().then_some(path)
+}
+
+fn read_stage(part: &str, cwd: &Path, piped: bool) -> Option<&'static str> {
+    let program = if piped {
+        let filter = FileQuery::stdin_filter(part)?;
+        filter.ready(cwd).then(|| filter.executable())?
+    } else {
+        let name = crate::pretool_query::executable(part)?;
+        if !matches!(name, "git" | "pwd") && !FileQuery::command(part)?.ready(cwd) {
+            return None;
+        }
+        name
+    };
+    unshadowed(cwd, program).then_some(program)
+}
+
+fn unshadowed(cwd: &Path, executable: &str) -> bool {
+    let Ok(actual) = std::env::current_dir() else {
+        return false;
+    };
+    // Python resolves bare aliases against the process cwd and PATH. A link
+    // to the launcher can change even a reader's verdict (e.g. echo verify).
+    let absent = [cwd, actual.as_path()].iter().all(|path| {
+        std::fs::symlink_metadata(path.join(executable))
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    });
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    absent
+        && std::env::split_paths(&path).all(|dir| {
+            let candidate = dir.join(executable);
+            match candidate.canonicalize() {
+                Ok(target) => target.file_name().is_some_and(|name| name == executable),
+                Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+            }
+        })
+}
+
+// Keep original spelling for LiteralArgs, which rejects escapes outside single
+// quotes, concatenation, unquoted shell syntax and malformed words.
+fn split_stage(command: &str) -> Option<(&str, &str, &str)> {
+    let mut chars = command.char_indices();
+    while let Some((index, ch)) = chars.next() {
+        let tail = &command[index..];
+        let separator = match ch {
+            '\'' | '"' => {
+                let (end, _) = chars.find(|&(_, c)| c == ch)?;
+                // Python's shlex strips quotes before its policy splits tokens.
+                // A standalone quoted operator can introduce another command.
+                let value = &command[index + 1..end];
+                if value.chars().all(|c| ";&|(){}".contains(c)) {
+                    return None;
+                }
+                continue;
+            }
+            '&' if tail.starts_with("&&") => "&&",
+            '&' => return None,
+            ';' => ";",
+            '|' => "|",
+            '\n' => "\n",
+            _ => continue,
+        };
+        let rest = &tail[separator.len()..];
+        let rest = if ch == '\n' {
+            rest.trim_start_matches([' ', '\t', '\n'])
+        } else {
+            rest
+        };
+        return Some((&command[..index], separator, rest));
+    }
+    Some((command, "", ""))
 }

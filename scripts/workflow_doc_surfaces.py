@@ -59,6 +59,12 @@ def _read_surface_rules(root: Path, inventory: bool, *, grouping: bool = False):
         return {"schema_version": 1, "request_intents": [], "path_surfaces": []}, None
     # For group selection validate the envelope before matching, then send
     # the schema probe only the admitted groups. Validation keeps its memo key.
+    if NativeProbe.suppressed():
+        if not isinstance(payload, dict):
+            raise ValueError(f"{RULES_FILE} must contain a JSON object")
+        if payload.get("schema_version") != 1:
+            raise ValueError(f"{RULES_FILE} has an unsupported schema_version")
+        return payload, None
     if grouping and not inventory and isinstance(payload, dict) and payload.get("schema_version") == 1:
         return payload, None
     request = {"payload": payload}
@@ -96,7 +102,7 @@ def _surface_groups(root: Path, rules: dict[str, Any], selected: list[dict[str, 
     sets = rules.get("doc_sets")
     sets = sets if isinstance(sets, dict) else {}
     groups = [[string_list(rule.get("doc_sets")), rule.get("docs")] for rule in selected]
-    if 2 <= len(groups) <= 1024 and _INVENTORY_ROOT.get() != root:
+    if not NativeProbe.suppressed() and 2 <= len(groups) <= 1024 and _INVENTORY_ROOT.get() != root:
         used = {name: sets[name] for names, _ in groups for name in names if name in sets}
         request = {"payload": {"schema_version": rules["schema_version"], "doc_sets": used}, "groups": groups}
         if matches is not None:

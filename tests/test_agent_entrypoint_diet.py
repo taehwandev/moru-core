@@ -28,7 +28,10 @@ class AgentEntrypointDietTests(unittest.TestCase):
         entry = (ROOT / "AGENTS.md").read_text()
         contracts = {
             "entrypoint-lifecycle.md": ("--intent-envelope", "at most four hops",
-                                       "source docs", "deployment count", "not_found"),
+                                       "source docs", "count starting at `0` each week",
+                                       "`N` counts published release tags",
+                                       "a tag is a deployment even without GitHub release notes",
+                                       "not_found"),
             "request-continuation.md": ("--reuse-inputs", "--continuation-scope",
                                         "input_paths", "unknown lifecycle version",
                                         "no action is not evidence"),

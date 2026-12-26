@@ -1,9 +1,13 @@
-//! Terminal-history/legacy-marker proof. Never interprets unfinished work.
+//! Read-only Stop proof. Python owns every interruption and delivery effect.
+mod checkouts;
+use checkouts::Checkouts;
+
 use crate::callback_state::LocalState as State;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
     env, fs,
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     time::SystemTime,
 };
@@ -11,9 +15,43 @@ use std::{
 pub(crate) struct StopState;
 
 impl StopState {
+    // stop_signal_ready reads only top-level JSON records. Leave expiry
+    // decisions to Python, including pending records with a stale clock.
+    pub(crate) fn no_pending_approval(state: &Path, session: &str) -> Option<()> {
+        let directory = state.join("codex-operator-review");
+        State::safe_path(state, &directory)?;
+        if State::absent_dir(&directory)? {
+            return Some(());
+        }
+        let mut records = 0;
+        for (index, entry) in fs::read_dir(directory).ok()?.enumerate() {
+            let entry = entry.ok()?;
+            if index >= 512 {
+                return None;
+            }
+            if !entry.file_name().to_str()?.ends_with(".json") {
+                continue;
+            }
+            records += 1;
+            if records > 128 || !entry.file_type().ok()?.is_file() {
+                return None;
+            }
+            let record: Value = serde_json::from_str(&State::read(&entry.path(), 4096)?).ok()?;
+            if record.get("session_id")?.as_str()? == session
+                && !matches!(
+                    record.get("status")?.as_str()?,
+                    "approved" | "rejected" | "always" | "consumed" | "revoked"
+                )
+            {
+                return None;
+            }
+        }
+        Some(())
+    }
+
     // Advisory before the source scan; only rejects. Quiet admission rechecks
     // this exact condition under the existing project and registry locks.
-    pub(crate) fn candidate(root: &Path, session: Option<&str>) -> Option<()> {
+    pub(crate) fn candidate(root: &Path, identity: Option<(&str, &str)>, peer: bool) -> Option<()> {
         let registry = root.join(".moru/run-registry.json");
         State::safe_path(root, &registry)?;
         if !missing(&registry)? {
@@ -24,43 +62,63 @@ impl StopState {
             let mut remaining = 1024 * 1024;
             let mut checked = 0;
             for run in value.get("runs")?.as_array()? {
-                if !matches!(
-                    run.get("state")?.as_str()?,
-                    "completed" | "cancelled" | "failed"
-                ) {
-                    return None;
+                match run.get("state")?.as_str()? {
+                    "cancelled" | "failed" => continue,
+                    "completed" => {}
+                    // Python only looks for completed delivery in a peer.
+                    "running" if peer => {}
+                    _ => return None,
                 }
-                if let Some(session) = session {
-                    if run.get("state")?.as_str()? == "completed" {
-                        checked += 1;
-                        if checked > 64 {
-                            return None;
-                        }
-                        unrelated_completion(root, run, session, &mut remaining)?;
+                if let Some((runtime, session)) = identity {
+                    checked += 1;
+                    if checked > 64 {
+                        return None;
                     }
+                    quiet_claim(root, run, runtime, session, &mut remaining)?;
                 }
             }
         }
         Some(())
     }
 
-    // Publication and retirement are session-wide across Git checkouts.
-    // Do not infer that peers are idle from the current registry.
-    pub(crate) fn standalone_checkout(root: &Path) -> Option<()> {
+    // Reject unsupported layouts before the source scan and Git identity lookup.
+    pub(crate) fn checkout_candidate(root: &Path) -> Option<()> {
         let git = root.join(".git");
-        if State::absent_dir(&git)?
-            || [
-                "GIT_DIR",
-                "GIT_COMMON_DIR",
-                "GIT_WORK_TREE",
-                "MORU_WORKER_EVIDENCE",
-            ]
-            .iter()
-            .any(|key| env::var_os(key).is_some_and(|v| !v.is_empty()))
+        if [
+            "GIT_DIR",
+            "GIT_COMMON_DIR",
+            "GIT_WORK_TREE",
+            "MORU_WORKER_EVIDENCE",
+        ]
+        .iter()
+        .any(|key| env::var_os(key).is_some_and(|v| !v.is_empty()))
         {
             return None;
         }
-        State::empty(&git.join("worktrees"))
+        if fs::symlink_metadata(&git).ok()?.is_file() {
+            return Some(());
+        }
+        // Without HEAD Python may use Git discovery instead of the fast
+        // metadata reader. Only try identity lookup for an isolated checkout.
+        if !git.join("HEAD").is_file() {
+            return State::empty(&git.join("worktrees"));
+        }
+        Checkouts::entries(&git).map(|_| ())
+    }
+
+    fn locked_history(root: &Path, runtime: &str, session: &str) -> Option<Vec<fs::File>> {
+        let peers = Checkouts::registered(root)?;
+        let mut locks = Vec::new();
+        for path in std::iter::once(root).chain(peers.iter().map(PathBuf::as_path)) {
+            let local = path.join(".moru");
+            State::safe_path(path, &local)?;
+            // Python creates these locks on first lookup. Never skip that effect.
+            locks.push(State::lock(&local.join(".state.lock.lock"))?);
+            locks.push(State::lock(&local.join(".run-registry.json.lock"))?);
+            Self::candidate(path, Some((runtime, session)), path != root)?;
+        }
+        // A newly registered checkout or a newly created registry can add debt.
+        (peers == Checkouts::registered(root)?).then_some(locks)
     }
 
     pub(crate) fn quiet(
@@ -112,13 +170,7 @@ impl StopState {
             }
         }
         for root in roots {
-            let local = root.join(".moru");
-            State::safe_path(&root, &local)?;
-            // Python creates these locks on first lookup; never skip that effect.
-            let _project_lock = State::lock(&local.join(".state.lock.lock"))?;
-            let _registry_lock = State::lock(&local.join(".run-registry.json.lock"))?;
-            Self::standalone_checkout(&root)?;
-            Self::candidate(&root, Some(session))?;
+            let _locks = Self::locked_history(&root, runtime, session)?;
             // Claude suppresses a second legacy reminder. Still validate the
             // markers before applying this exception and check every root.
             if runtime == "claude" && !legacy_quiet(&root, session)? && !repeated_claude_stop {
@@ -129,11 +181,11 @@ impl StopState {
     }
 }
 
-// A completed run may still owe delivery. Only inspect canonical or legacy
-// preflights under the existing locks. Python owns every matching session.
-fn unrelated_completion(
+// Never use the newest finish to excuse debt from an earlier run.
+fn quiet_claim(
     root: &Path,
     run: &Value,
+    runtime: &str,
     session: &str,
     remaining: &mut u64,
 ) -> Option<()> {
@@ -153,7 +205,7 @@ fn unrelated_completion(
     let path = root.join(relative);
     State::safe_path(root, &path)?;
     if missing(&path)? {
-        return Some(());
+        return (run["state"] == "completed" && path.parent()? == root.join(".moru")).then_some(());
     }
     if !fs::symlink_metadata(&path).ok()?.is_file() {
         return None;
@@ -161,11 +213,57 @@ fn unrelated_completion(
     let raw = State::read(&path, *remaining)?;
     *remaining -= raw.len() as u64;
     let evidence: Value = serde_json::from_str(&raw).ok()?;
-    let bound = evidence
-        .get("runtime_session")?
-        .get("session_id")?
-        .as_str()?;
-    (bound != session).then_some(())
+    let bound = evidence.get("runtime_session")?;
+    if bound.get("session_id")?.as_str()? != session {
+        return Some(());
+    }
+    // Only the canonical v2 layout puts both the checkpoint and the
+    // publication receipt beside this exact preflight. Legacy stays in Python.
+    let generation = match bound.get("resume_generation") {
+        Some(value) => value.as_u64()?,
+        None => 0,
+    };
+    if path.parent()?.file_name()? != id
+        || name != "preflight.json"
+        || bound["runtime"] != runtime
+        || evidence["project"] != root.to_str()?
+        || evidence["route"]["lifecycle_version"].as_u64()? != 2
+        || run["resume_generation"].as_u64()? != generation
+        || !missing(&path.with_file_name("pending-publication.json"))?
+        || !missing(&path.with_file_name("publication.json"))?
+    {
+        return None;
+    }
+    let checkpoint = path.with_file_name("continuation.json");
+    let meta = fs::symlink_metadata(&checkpoint).ok()?;
+    if !meta.is_file() || meta.permissions().mode() & 0o077 != 0 {
+        return None;
+    }
+    let packet = State::read(&checkpoint, 24 * 1024)?;
+    let packet: Value = serde_json::from_str(&packet).ok()?;
+    settled_packet(&packet, id, &raw, run["state"] == "completed")
+}
+
+fn settled_packet(packet: &Value, id: &str, raw: &str, completed: bool) -> Option<()> {
+    let phase = packet.get("phase")?.as_str()?;
+    let binding = packet.get("binding")?;
+    let work = packet.get("work")?;
+    let idle = if completed {
+        phase == "done"
+    } else {
+        matches!(phase, "scoped" | "acting" | "verifying" | "reviewing")
+    };
+    (idle
+        && packet["schema_version"].as_u64()? == 1
+        && packet["storage_class"] == "project_local_never_sync"
+        && packet["run_id"] == id
+        && binding["kind"] == "preflight_snapshot"
+        && binding["filename"] == "preflight.json"
+        && binding["file_sha256"] == format!("{:x}", Sha256::digest(raw.as_bytes()))
+        && packet.get("checkpoint")?.get("mutation_pending")?.is_null()
+        && work.get("blockers")?.as_array()?.is_empty()
+        && work.get("remaining_work")?.as_array()?.is_empty())
+    .then_some(())
 }
 
 fn missing(path: &Path) -> Option<bool> {
@@ -201,5 +299,43 @@ fn legacy_quiet(root: &Path, session: &str) -> Option<bool> {
             return Some(true);
         }
     }
-    Some(false) // Shared finish.json remains Python-owned compatibility.
+    let shared = root.join(".moru/finish.json");
+    if let Some(stamp) = timestamp(&shared)?.filter(|stamp| *stamp >= edited) {
+        let finish: Value = serde_json::from_str(&State::read(&shared, 65536)?).ok()?;
+        return Some(
+            finish["runtime_session"]["session_id"] == session
+                && timestamp(&shared)? == Some(stamp),
+        );
+    }
+    Some(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stop_requires_a_bound_empty_checkpoint() {
+        let mut packet = serde_json::json!({
+            "run_id": "synthetic", "phase": "done", "schema_version": 1,
+            "storage_class": "project_local_never_sync",
+            "binding": {"kind": "preflight_snapshot", "filename": "preflight.json",
+                        "file_sha256": format!("{:x}", Sha256::digest(b"input"))},
+            "checkpoint": {"mutation_pending": null},
+            "work": {"blockers": [], "remaining_work": []}
+        });
+        let ready = |packet: &Value| settled_packet(packet, "synthetic", "input", true).is_some();
+        assert!(ready(&packet));
+        assert!(settled_packet(&packet, "synthetic", "changed", true).is_none());
+        for field in ["blockers", "remaining_work"] {
+            let mut pending = packet.clone();
+            pending["work"][field] = serde_json::json!(["pending"]);
+            assert!(!ready(&pending));
+        }
+        packet["phase"] = Value::from("acting");
+        assert!(!ready(&packet));
+        assert!(settled_packet(&packet, "synthetic", "input", false).is_some());
+        packet["checkpoint"]["mutation_pending"] = serde_json::json!({});
+        assert!(settled_packet(&packet, "synthetic", "input", false).is_none());
+    }
 }

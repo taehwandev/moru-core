@@ -281,7 +281,7 @@ class NativeDocTranscriptTests(unittest.TestCase):
         python.write_text("#!/bin/sh\nexec /bin/cat\n")
         python.chmod(0o755)
         for raw in (
-            b'{}', b'{"reason":"end_turn"}', b'{"reason":"end_turn","backgroundTasks":[{}]}',
+            b'{}', b'{"reason":"end_turn"}', b'{"reason":"end_turn","backgroundTasks":[]}',
             b'{"reason":"shutdown","reason":"end_turn"}', b'{"reason":"other"}',
             b'{"subagentType":""}', b'{"subagentType":true}', b'{"subagent_type":"worker"}',
             b'{"error":"rate_limit","reason":"shutdown"}', b'{"reason":"rate_limit"}',
@@ -357,16 +357,11 @@ class NativeDocTranscriptTests(unittest.TestCase):
         self.assertEqual((0, allow, b""), result(configured))
         limit = 128 * 1024
         for event, raw, expected in (
-            ("pre-tool", b'{"toolCall":{"name":"unknown"}}', allow),
             ("pre-tool", b'{"toolCall":{"name":"read_file","args":{"Path":"src/ordinary.py"}}}', allow),
             ("pre-tool", b'{"toolCall":{"name":"view_file","args":{"Path":"a.png.md","AbsolutePath":"x.zip"}}}', allow),
             ("pre-tool", b'{"toolCall":{"name":"read_file","args":{"Path":"skill.md"}}}', allow),
             ("pre-tool", b'{"toolCall":{"name":"read_file","args":{"Path":"","AbsolutePath":"src/a.py"}}}', allow),
-            ("pre-tool", b" " * (limit - 2) + b"{}", allow),
-            ("pre-tool", b'{"toolCall":{"name":"edit_file","name":"unknown"}}', allow),
-            ("pre-tool", b'{broken', allow),
-            ("pre-invocation", b'{broken', b'{}\n'),
-            ("stop", b'{broken', b'{}\n'),
+            ("pre-tool", raw.ljust(limit), allow),
         ):
             with self.subTest(event=event, raw=raw):
                 self.assertEqual((0, expected, b""), result(invoke(event, raw, self.empty)))
@@ -384,6 +379,12 @@ class NativeDocTranscriptTests(unittest.TestCase):
             with self.subTest(tool=tool, extension=extension):
                 self.assertEqual((0, raw, b""), result(invoke("pre-tool", raw, replay)))
         for event, raw in (
+            ("pre-tool", b'{"toolCall":{"name":"unknown"}}'),
+            ("pre-tool", b'{"toolCall":{"name":"edit_file","name":"unknown"}}'),
+            ("pre-tool", b" " * (limit - 2) + b"{}"),
+            ("pre-tool", b'{broken'),
+            ("pre-invocation", b'{broken'),
+            ("stop", b'{broken'),
             ("pre-tool", b'{"toolCall":{"name":"run_command"}}'),
             ("pre-tool", b'{"toolCall":{"name":"unknown","name":"write_file"}}'),
             ("pre-tool", b'{"toolCall":{"name":"edit_file"}}'),
