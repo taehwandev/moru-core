@@ -7,6 +7,7 @@ from pathlib import Path
 import shlex
 import shutil
 import stat
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -76,11 +77,17 @@ class NativeStopTests(unittest.TestCase):
         warm(self.launcher, self.base, run.project, runtime)
         return run
 
-    def test_stop_only_skips_inactive_history_under_lock(self):
+    def prepare_task_locks(self):
+        # Warming an empty reference store need not create a checkout mailbox.
         directory = self.project / ".moru/agent-mailbox/task-continuation"
-        directory.mkdir(exist_ok=True)
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory.parent / ".mailbox.lock").touch()
+        (directory / ".tasks.lock").touch()
+        return directory
+
+    def test_stop_only_skips_inactive_history_under_lock(self):
+        directory = self.prepare_task_locks()
         lock = directory / ".tasks.lock"
-        lock.touch()
         key = "a" * 32
         path = directory / (key + ".json")
         for runtime in ("claude", "codex"):
@@ -122,8 +129,7 @@ class NativeStopTests(unittest.TestCase):
         for runtime in ("claude", "codex"):
             identity = {"runtime": runtime, "session_id": "synthetic-stop"}
             tasks = TaskContinuation(self.project, identity)
-            tasks.root.mkdir(exist_ok=True)
-            (tasks.root / ".tasks.lock").touch()
+            self.prepare_task_locks()
             payload = {"session_id": identity["session_id"], "cwd": str(self.project)}
             mailbox(self.launcher, self.base, self.project, runtime, payload=payload, backend="python")
             atomic_write_json(tasks.budget, {"message_id": key})
@@ -146,8 +152,7 @@ class NativeStopTests(unittest.TestCase):
 
         identity = {"runtime": "claude", "session_id": "synthetic-stop"}
         tasks = TaskContinuation(self.project, identity)
-        tasks.root.mkdir(exist_ok=True)
-        (tasks.root / ".tasks.lock").touch()
+        self.prepare_task_locks()
         key = "b" * 32
         record = {"identity": identity, "status": "continued", "binding": {},
                   "packet": {"message_id": key, "recipient": "claude", "kind": "task"}}
@@ -241,6 +246,136 @@ class NativeStopTests(unittest.TestCase):
             self.assertEqual((0, b"", b""), result(self.hook(runtime, PATH=str(self.bin))))
             evidence.write_text(json.dumps({"runtime_session": {"runtime": runtime, "session_id": "synthetic-stop"}}))
             self.fallback(runtime)
+
+    def completed(self, runtime, *, remaining=False):
+        from agent_run_registry import transition_run
+
+        run = self.fixture(runtime, remaining=remaining)
+        transition_run(run.project, run.evidence, "completed")
+        write_continuation_checkpoint(project=run.project, rules=run.project, run_id=run.run["run_id"],
+            binding_path=run.evidence, kind="lifecycle", phase="done", finalize_completed=True)
+        return run
+
+    def assert_native_stop(self, runtime, project, *peers):
+        payload = {"cwd": str(project), "session_id": "bound-session", "hook_event_name": "Stop"}
+        roots = [project, *peers]
+        before = [snapshot(self.base, path) for path in roots]
+        for options in ({"PATH": str(self.bin)}, {"backend": "python"}, {}):
+            done = self.hook(runtime, project, payload=payload, **options)
+            self.assertEqual((0, b"", b""), result(done))
+            self.assertEqual(before, [snapshot(self.base, path) for path in roots])
+
+    def linked_project(self, run):
+        from agent_run_registry import register_run, transition_run
+
+        path = run.project.parent / "linked"
+        subprocess.run(["git", "-C", str(run.project), "worktree", "add", "-q", "--detach", str(path)],
+                       capture_output=True, check=True, timeout=8)
+        evidence = path / ".moru/preflight.json"
+        register_run(path, evidence, run.route, run.intake)
+        transition_run(path, evidence, "completed")
+        # Warm only this checkout's mailbox. Both roots share the reference store.
+        self.assertEqual((0, b"", b""), result(self.hook(run.session["runtime"], path, backend="python")))
+        return path
+
+    def test_finished_and_edited_exact_session_do_not_launch_python(self):
+        for runtime in ("claude", "codex"):
+            run = self.completed(runtime)
+            self.assert_native_stop(runtime, run.project)
+            markers(run.project, "bound-session")
+            self.assert_native_stop(runtime, run.project)
+            (run.project / ".moru/claude-pretool-gate/bound-session.finished").unlink()
+            shared = run.project / ".moru/finish.json"
+            shared.write_text(json.dumps({"runtime_session": run.session}))
+            self.assert_native_stop(runtime, run.project)
+            if runtime == "claude":
+                shared.write_text(json.dumps({"runtime_session": {"session_id": "other"}}))
+                payload = {"cwd": str(run.project), "session_id": "bound-session"}
+                self.assertEqual("block", json.loads(self.fallback(runtime, run.project, payload=payload).stdout)["decision"])
+
+    def test_active_peer_is_not_a_local_claim_but_its_lock_still_matters(self):
+        for runtime in ("claude", "codex"):
+            run = self.fixture(runtime, remaining=False)
+            linked = self.linked_project(run)
+            self.assert_native_stop(runtime, linked, run.project)
+            self.assertEqual("running", run.state())
+            payload = {"cwd": str(linked), "session_id": "bound-session"}
+            with (run.project / ".moru/.run-registry.json.lock").open() as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                self.assertEqual(127, self.hook(runtime, linked, PATH=str(self.bin), payload=payload).returncode)
+            # Removing this peer from the scan would hide its publication debt.
+            backlink = next((run.project / ".git/worktrees").glob("*/gitdir"))
+            backlink.write_text("relative/.git\n")
+            self.fallback(runtime, linked, payload=payload)
+
+    def test_missing_receipt_does_not_clear_declared_publication(self):
+        from agent_run_registry import transition_run
+
+        for runtime in ("claude", "codex"):
+            directory = self.base / runtime
+            directory.mkdir()
+            run = Run(str(directory), runtime, packet=True, writable=True, command="commit",
+                      effect="git_write", authority="envelope")
+            warm(self.launcher, self.base, run.project, runtime)
+            write_continuation_checkpoint(project=run.project, rules=run.project, run_id=run.run["run_id"],
+                binding_path=run.evidence, kind="initial", phase="acting",
+                work={"objective": "Commit synthetic changes", "remaining_work": [
+                    {"checkpoint": "publication.commit", "action": "Commit reviewed changes"}]})
+            transition_run(run.project, run.evidence, "completed")
+            write_continuation_checkpoint(project=run.project, rules=run.project, run_id=run.run["run_id"],
+                binding_path=run.evidence, kind="lifecycle", phase="done", finalize_completed=True)
+            payload = {"cwd": str(run.project), "session_id": "bound-session"}
+            done = self.fallback(runtime, run.project, payload=payload)
+            self.assertIn("publication.commit", json.loads(done.stdout)["reason"])
+
+    def test_peer_and_local_publication_debt_replay_before_any_output(self):
+        import hashlib
+
+        for runtime in ("claude", "codex"):
+            run = self.completed(runtime)
+            linked = self.linked_project(run)
+            self.assert_native_stop(runtime, run.project, linked)
+            self.assert_native_stop(runtime, linked, run.project)
+            receipt = run.evidence.with_name("pending-publication.json")
+            receipt.write_text(json.dumps({"schema_version": 1, "run_id": run.run["run_id"],
+                "evidence_sha256": hashlib.sha256(run.evidence.read_bytes()).hexdigest(), "base_head": "a"*40,
+                "items": [{"checkpoint": "publication.push", "state": "pending"}]}))
+            for root in (linked, run.project):
+                payload = {"cwd": str(root), "session_id": "bound-session"}
+                before = snapshot(self.base, run.project)
+                done = self.fallback(runtime, root, payload=payload)
+                self.assertIn("publication.push", json.loads(done.stdout)["reason"])
+                self.assertEqual(before, snapshot(self.base, run.project))
+
+    def test_approval_incomplete_delivery_and_uncertain_state_replay(self):
+        for runtime in ("claude", "codex"):
+            run = self.completed(runtime)
+            payload = {"cwd": str(run.project), "session_id": "bound-session"}
+            for key in ("approval_pending", "waiting_for_approval"):
+                self.fallback(runtime, run.project, payload={**payload, key: True})
+            self.fallback(runtime, run.project, payload=dict(payload, stop_reason="approval_pending"))
+            self.fallback(runtime, run.project, payload=payload, MORU_SUB_RUN_EVIDENCE="synthetic")
+            review = self.base / "state/codex-operator-review"
+            review.mkdir()
+            record = review / "pending.json"
+            record.write_text(json.dumps({"session_id": "bound-session", "status": "pending", "expires_at": 4102444800}))
+            self.fallback(runtime, run.project, payload=payload)
+            record.write_text(json.dumps({"session_id": "bound-session", "status": "consumed"}))
+            self.assert_native_stop(runtime, run.project)
+            record.write_text(json.dumps({"session_id": "other", "status": "pending", "expires_at": 4102444800}))
+            self.assert_native_stop(runtime, run.project)
+            record.unlink()
+            review.rmdir()
+            packet = run.evidence.with_name("continuation.json")
+            packet.chmod(0o644)
+            self.fallback(runtime, run.project, payload=payload)
+            packet.chmod(0o600)
+            original = json.loads(packet.read_bytes())
+            for content in ("{", json.dumps(dict(original, run_id="a"*32)), json.dumps(dict(original, phase="blocked"))):
+                packet.write_text(content)
+                self.fallback(runtime, run.project, payload=payload)
+            unfinished = self.completed(runtime, remaining=True)
+            self.fallback(runtime, unfinished.project, payload=dict(payload, cwd=str(unfinished.project)))
 
     def test_empty_mailbox_still_observes_claude_leader_quota(self):
         import time
