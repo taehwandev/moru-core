@@ -23,7 +23,9 @@ from support.native_probe_transport import NativeProbe
 from support.path_inventory import ordered_paths
 from support.stage_timing import stage
 from agent_review_integration_reuse import reuse_committed_review
-from agent_review_scope_inputs import scoped_review_binding, scoped_review_digest
+from agent_review_scope_inputs import (
+    scoped_review_binding, snapshot_inventory, snapshot_scope_binding, verify_snapshot_index,
+)
 
 
 # A file whose last change is this close to the moment it was hashed is "racy"
@@ -444,37 +446,29 @@ def _capture(reuse: ReviewReuse) -> dict[str, Any] | None:
             names = reuse.git(reuse.project, 'diff', '--name-only', '-z', '--no-renames', base, head, '--')
         else:
             names = reuse.git(reuse.project, 'diff', '--name-only', '-z', '--no-renames', 'HEAD', '--', *selected)
-        names += reuse.git(reuse.project, 'ls-files', '--others', '--exclude-standard', '-z', '--', *selected)
-        changed = sorted(set(os.fsdecode(p) for p in names.split(b'\0') if p))
-        files = _file_records(reuse.project, changed)
         staged = set(reuse.git(reuse.project, 'diff', '--cached', '--name-only', '-z', '--no-renames', 'HEAD', '--', *selected).split(b'\0'))
-        index = reuse.git(reuse.project, 'ls-files', '--stage', '-z')
-        indexed = set()
-        for entry in index.split(b'\0'):
-            if not entry:
-                continue
-            metadata, name = entry.split(b'\t', 1)
-            indexed.add(name)
-            mode, oid, stage = metadata.decode().split()
-            if stage != '0':
-                raise ValueError('unmerged review index')
-            if name not in staged:
-                continue
-            record = files.get(os.fsdecode(name))
-            if not record or record['mode'] != mode or record['blob'] != oid:
-                raise ValueError('partially staged review bytes')
-        if any(files.get(os.fsdecode(name)) is not None for name in staged - indexed if name):
-            raise ValueError('staged deletion differs from working bytes')
-        rules_names = reuse.git(reuse.rules, 'ls-files', '--cached', '--others', '--exclude-standard', '-z')
+        tracked, untracked, index = snapshot_inventory(reuse.git, reuse.project, selected)
+        changed = sorted(untracked.union(os.fsdecode(p) for p in names.split(b'\0') if p))
+        files = _file_records(reuse.project, changed)
+        if scoped:  # A conflict outside the pathspec must still block reuse.
+            index = reuse.git(reuse.project, 'ls-files', '--stage', '-z').split(b'\0')
+        indexed = verify_snapshot_index(index, staged, files)
+        if reuse.project == reuse.rules and not scoped:
+            rules_paths = list(untracked) + [os.fsdecode(name) for name in indexed]
+        else:
+            raw = reuse.git(reuse.rules, 'ls-files', '--cached', '--others', '--exclude-standard', '-z')
+            rules_paths = [os.fsdecode(p) for p in raw.split(b'\0') if p]
         memo = getattr(reuse, 'hash_memo', None)
-        rules_files = _file_records(reuse.rules, [os.fsdecode(p) for p in rules_names.split(b'\0') if p],
-                                    follow_rules=True, memo=memo)
+        rules_files = _file_records(reuse.rules, rules_paths, follow_rules=True, memo=memo)
         checker = Path(__file__).resolve().parent
         sources = ordered_paths(checker, "*.py", recursive=True)
         checker_files = _file_records(checker, [p.relative_to(checker).as_posix() for p in sources], memo=memo)
-        binding = {'head': head, 'rules_head': reuse.git(reuse.rules, 'rev-parse', '--verify', 'HEAD').decode().strip()}
+        rules_head = head if reuse.project == reuse.rules else reuse.git(
+            reuse.rules, 'rev-parse', '--verify', 'HEAD').decode().strip()
+        binding = {'head': head, 'rules_head': rules_head}
         if scoped:
-            binding = {'scope_inputs': scoped_review_digest(reuse.project, selected)}
+            inputs = snapshot_scope_binding(reuse.project, selected, changed, tracked)
+            binding = {'scope_inputs': reuse.digest(inputs)}
         return {
             **({'base': base} if kind == 'commit-range' else {}),
             'project': str(reuse.project), **binding, 'files': files,

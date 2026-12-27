@@ -1,4 +1,5 @@
 import json
+import subprocess
 import unittest
 from unittest.mock import patch
 
@@ -92,3 +93,69 @@ class WorkReviewReuseTests(unittest.TestCase):
         current.structure_review_evidence = ''
         inherit_publication_defaults(current)
         self.assertEqual('', current.structure_review_evidence)
+
+
+class ReviewObservationTests(unittest.TestCase):
+    setUp = fixture.ReviewReuseTests.setUp
+    git = fixture.ReviewReuseTests.git
+    args = fixture.ReviewReuseTests.args
+    cache = fixture.ReviewReuseTests.cache
+
+    def capture(self, selected):
+        import agent_review_reuse as reuse
+        import agent_review_scope_inputs as scope
+        from support.bounded_git import run_git
+        from support.native_probe_transport import NativeProbe
+
+        commands = []
+
+        def record(command, **kwargs):
+            commands.append(command[1:])
+            return run_git(command, **kwargs)
+
+        self.source.review_scope = 'pathspec' if selected else 'working-tree'
+        with NativeProbe.python_only(), patch.object(reuse, 'run_git', record), patch.object(scope, 'run_git', record):
+            snapshot = self.cache(paths=selected)
+        return snapshot, commands
+
+    def test_one_listing_for_index_and_untracked_preserves_byte_framing(self):
+        name = 'H 100644 fake 0\tfile\n?'
+        (self.project / name).write_text('new\n')
+        self.git('add', 'source.py')
+        snapshot, commands = self.capture([])
+        self.assertEqual({'source.py', 'extra.py', name}, set(snapshot.before['files']))
+        self.assertEqual(4, len(commands), commands)
+        self.assertEqual(1, sum(cmd[0] == 'ls-files' for cmd in commands))
+        (self.project / 'source.py').write_text('changed after staging\n')
+        self.assertIsNone(self.capture([])[0].before)
+
+    def test_one_scoped_capture_still_compares_a_new_observation(self):
+        from agent_review_scope_inputs import scoped_review_digest
+        paths = ['*.py']
+        snapshot, commands = self.capture(paths)
+        self.assertEqual(8, len(commands), commands)
+        self.assertEqual(1, sum('--verify' in cmd for cmd in commands))
+        self.assertEqual(1, sum('--name-only' in cmd and '--cached' not in cmd for cmd in commands))
+        self.assertEqual(scoped_review_digest(snapshot.project, paths), snapshot.before['scope_inputs'])
+        self.assertEqual({'source.py', 'extra.py'}, set(snapshot.before['files']))
+        (self.project / 'extra.py').write_text('edited during validation\n')
+        failures = []
+        snapshot.complete(self.checks, failures)
+        self.assertTrue(failures)
+        self.assertIn('scope_inputs', self.checks['review_snapshot_stability']['changed_fields'])
+
+    def test_unmerged_outside_pathspec_still_blocks_reuse(self):
+        oid = self.git('rev-parse', 'HEAD:rule.md').decode().strip()
+        rows = ['0 ' + '0' * len(oid) + '\trule.md\n']
+        rows.extend(f'100644 {oid} {stage}\trule.md\n' for stage in (1, 2, 3))
+        subprocess.run(['git', 'update-index', '--index-info'], cwd=self.project,
+                       input=''.join(rows).encode(), check=True)
+        for paths in ([], ['source.py']):
+            self.assertIsNone(self.capture(paths)[0].before)
+
+    def test_bad_inventory_cannot_supply_an_index(self):
+        from agent_review_scope_inputs import snapshot_inventory, verify_snapshot_index
+        for raw in (b'? unfinished', b'Z name\0', b'? \0', b'H no-tab\0', b'H entry\t\0', b'\0'):
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                _, _, index = snapshot_inventory(lambda *args: raw, self.project, [])
+                verify_snapshot_index(index, set(), {})
