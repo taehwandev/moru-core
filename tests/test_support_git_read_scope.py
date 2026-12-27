@@ -88,7 +88,7 @@ class ScopePrimitiveTests(unittest.TestCase):
             self.assertEqual("outer", stable_read("k", lambda: "late"))
 
 
-class GitStateScopeTests(unittest.TestCase):
+class GitFixture(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -104,6 +104,78 @@ class GitStateScopeTests(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
+
+class FinishRecordedStateTests(GitFixture):
+    def test_status_supplies_only_the_opening_head(self):
+        recorded = capsule_state.git_state(self.project)
+        verify = ["rev-parse", "--verify", "HEAD"]
+        with git_read_scope(status_head=True):
+            self.counter.calls.clear()
+            self.assertEqual(recorded, capsule_state.git_state(self.project, recorded))
+            self.assertEqual([verify], self.counter.calls)
+            with git_read_scope():
+                self.counter.calls.clear()
+                self.assertEqual(recorded, capsule_state.git_state(self.project, recorded))
+                self.assertEqual([verify, verify], self.counter.calls)
+            invalidate_worktree_reads()
+            (self.project / "a.txt").write_text("later edit\n")
+            current = capsule_state.git_state(self.project, recorded)
+        self.assertNotEqual(recorded, current)
+        self.assertEqual(capsule_state.git_state(self.project), current)
+
+    def test_missing_invalid_or_repeated_oid_restarts_the_original_read(self):
+        recorded = capsule_state.git_state(self.project)
+        valid = b"# branch.oid " + recorded["head"].encode()
+        original = fingerprint.visit_git_null_records
+        for headers in ([], [b"# branch.oid (initial)"], [b"# branch.oid " + b"x" * 40], [valid, valid]):
+            def read(path, args, visit):
+                if "--branch" in args:
+                    for header in headers:
+                        visit(header)
+                else:
+                    original(path, args, visit)
+
+            with self.subTest(headers=headers), git_read_scope(status_head=True):
+                self.counter.calls.clear()
+                with patch.object(fingerprint, "visit_git_null_records", read):
+                    self.assertEqual(recorded, capsule_state.git_state(self.project, recorded))
+                self.assertEqual([["rev-parse", "--verify", "HEAD"]] * 2, self.counter.calls)
+
+    def test_moving_head_never_reuses_the_old_record_or_populates_the_memo(self):
+        recorded = capsule_state.git_state(self.project)
+        original = capsule_state.capture_head_and_signature
+
+        def advance(*args):
+            opening = original(*args)
+            git(self.project, "-c", "user.name=T", "-c", "user.email=t@example.invalid",
+                "commit", "-qm", "move HEAD", "--allow-empty")
+            return opening
+
+        with git_read_scope(status_head=True):
+            with patch.object(capsule_state, "capture_head_and_signature", side_effect=advance) as read:
+                with self.assertRaisesRegex(RuntimeError, "git HEAD changed"):
+                    capsule_state.git_state(self.project, recorded)
+                self.assertEqual(capsule_state.MAX_GIT_STATE_ATTEMPTS, read.call_count)
+            self.assertIsNone(capsule_state.observed_git_state(self.project))
+            current = capsule_state.git_state(self.project, recorded)
+        self.assertNotEqual(recorded["head"], current["head"])
+        self.assertEqual(current, capsule_state.git_state(self.project))
+
+    def test_out_of_scope_edit_invalidates_and_signature_is_never_a_strong_capture(self):
+        scoped = ["a.txt"]
+        live = capsule_state.git_state(self.project, paths=scoped)
+        recorded = dict(live, worktree_fingerprint="f" * 64)
+        with git_read_scope(status_head=True):
+            self.assertEqual(recorded, capsule_state.git_state(self.project, recorded, paths=scoped))
+            self.assertEqual(live, capsule_state.git_state(self.project, paths=scoped))
+            invalidate_worktree_reads()
+            (self.project / "other.txt").write_text("outside\n")
+            current = capsule_state.git_state(self.project, recorded, paths=scoped)
+        self.assertNotEqual(current["worktree_signature"], live["worktree_signature"])
+        self.assertEqual(current, capsule_state.git_state(self.project, paths=scoped))
+
+
+class GitStateScopeTests(GitFixture):
     def test_repeat_reads_in_one_epoch_start_no_git(self):
         with git_read_scope():
             first = capsule_state.git_states_for_paths(self.project, self.project)
