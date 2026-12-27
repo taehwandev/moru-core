@@ -87,9 +87,15 @@ _WORKTREE_RECEIPTS: dict[str, tuple[frozenset[str], frozenset[str], frozenset[st
 def _cleanup_start(args: list[str]) -> bool:
     """Recognize only the leader's stdin cleanup request. The server verifies each registered checkout."""
     options: dict[str, str] = {}
+    no_ticket = False
     tokens = iter(args)
     for token in tokens:
         option, equals, value = token.partition("=")
+        if option == "--no-madang-ticket":
+            if equals or no_ticket:
+                return False
+            no_ticket = True
+            continue
         if not equals:
             value = next(tokens, "")
         if option == "--approved-discard":
@@ -106,6 +112,7 @@ def _cleanup_start(args: list[str]) -> bool:
         and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]*", options.pop("--for", "")) is not None
         and options.pop("--command", "cleanup") == "cleanup"
         and options.pop("--isolation", "worktree") == "worktree"
+        and options.pop("--model", "gpt-6.3-astra") == "gpt-6.3-astra"
         and options == {"--runtime": "codex", "--brief-file": "-",
                         "--requested-effect": "destructive", "--approved-effect": "destructive"}
     )

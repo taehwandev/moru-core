@@ -249,11 +249,21 @@ class TargetProtectionTests(unittest.TestCase):
         brief = " --brief-file - <<'END'\ncleanup\nEND"
         one = start + "hq-subreq-one"
         many = one + " --approved-discard hq-subreq-two"
-        for command in (one + brief, many + brief, many + " --command cleanup --isolation worktree" + brief):
+        local = (f"{prefix} start --for leadreq-test --runtime codex --model gpt-6.3-astra "
+                 f"--target {shlex.quote(str(other))} --no-madang-ticket --requested-effect destructive "
+                 "--approved-effect destructive --approved-discard hq-subreq-one --approved-discard hq-subreq-two")
+        for command in (one + brief, many + brief, many + " --command cleanup --isolation worktree" + brief,
+                        local + brief, local.replace("--model gpt-6.3-astra ", "") + brief,
+                        local.replace("--no-madang-ticket ", "") + brief):
             with self.subTest(command=command):
                 self.assertEqual(("hq_lead_control", target.resolve()), gate.hq_lead_effect(command))
                 self.assertEqual("allow", verdict(command, target))
         invalid = [
+            local.replace("gpt-6.3-astra", "gpt-6.2-sol"), local + " --model gpt-6.3-astra",
+            local + " --no-madang-ticket", local.replace("--no-madang-ticket", "--no-madang-ticket=false"),
+            local.replace("--no-madang-ticket", "--madang-ticket"),
+            local.replace("--approved-effect destructive", "--approved-effect git_write"),
+            local.replace("hq-subreq-two", "../hq-subreq-two"),
             *(start + name for name in ("/tmp/task", "../hq-subreq-a", "hq-subreq-a/b", "main",
                                         "hq-subreq-*", "hq-subreq-$NAME", "hq-subreq-$(id)", "'hq-subreq-*'")),
             one + " --approved-discard ../other", one + " --command feature", one + " --terminal",
