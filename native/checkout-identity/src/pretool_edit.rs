@@ -1,4 +1,4 @@
-//! owner: isolated edits and Codex updates; allowed imports: local guards, std, serde;
+//! owner: isolated edits and Codex patches; allowed imports: local guards, std, serde;
 //! forbidden imports: subprocesses; callers/tests: PretoolProcess, test_native_pretool_edits;
 //! verification: generated launcher parity and failing Python on PATH.
 #[path = "pretool_edit_delivery.rs"]
@@ -40,10 +40,13 @@ pub(super) fn quiet(launcher: &OsStr, alias: &OsStr, payload: &Value) -> Option<
     }
     let tool = payload.get("tool_name")?.as_str()?;
     let patch = matches!(tool, "apply_patch" | "ApplyPatch");
-    let names = if patch {
-        patch::updates(payload)?
+    let (names, add) = if patch {
+        match patch::Targets::parse(payload)? {
+            patch::Targets::Updates(names) => (names, false),
+            patch::Targets::Add(name) => (vec![name], true),
+        }
     } else {
-        vec![edit_name(payload)?]
+        (vec![edit_name(payload)?], false)
     };
     let targets = names
         .into_iter()
@@ -80,13 +83,17 @@ pub(super) fn quiet(launcher: &OsStr, alias: &OsStr, payload: &Value) -> Option<
     if isolated(root)? != required {
         return None;
     }
-    let new = ordinary(root, target, tool == "Write")?;
+    let new = ordinary(root, target, add || tool == "Write")?;
+    if add && !new {
+        return None;
+    }
     for path in rest {
         ordinary(root, path, false)?;
     }
     let core = core_profile(root)?;
     let writes = if required {
-        records::Record::activity(root, &global, session, target, new && !core)?
+        // Only Write consumes Python's new-file budget.
+        records::Record::activity(root, &global, session, target, new && !add && !core)?
     } else {
         Vec::new()
     };

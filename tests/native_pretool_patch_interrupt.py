@@ -33,6 +33,10 @@ class InterruptPatch(gate.PatchFixture):
             out.write(b"{}\n")
         self.interrupt(4, gate.event(c))  # Offset replacement and marker truncate only.
 
+    def test_addition(self):
+        self.interrupt(10, gate.event(self.case, gate.ADD))
+        self.assertFalse((self.case.project / "src/new.py").exists())
+
     def test_second_link_fails_before_any_effect_then_recovers(self):
         c = self.case
         request = gate.event(c, gate.PAIR)

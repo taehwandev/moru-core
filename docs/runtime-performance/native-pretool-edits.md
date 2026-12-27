@@ -50,8 +50,10 @@ streams empty. The gate never applies a patch.
   no missing or blocking items and fresh evidence. No lifecycle transition is
   implicit in this check.
 * For Codex `apply_patch` and `ApplyPatch`, `pretool_edit_patch.rs` requires
-  PreToolUse and one to eight relative Update File sections in at most
-  512 KiB, LF only. Each section must have changed hunks. Reject duplicate
+  PreToolUse and at most 512 KiB, LF only. Accept one to eight relative
+  Update File sections, each with changed hunks, or a single Add File.
+  Require a relative add with one or more plus lines, no embedded headers,
+  an existing safe parent and a positively absent leaf under lock. Reject duplicate
   names even with ASCII case changes. Validate every path before hashing
   sources. Under both registry locks check each existing regular file, its
   ancestors and link count before preparing one set of activity records.
@@ -84,7 +86,8 @@ streams empty. The gate never applies a patch.
    UTF-8 plus LF to global `claude-session-projects/<session>` if absent.
    These use ordinary umask. Each write is best effort. Never replay after
    the first attempt. Release registry then project. Codex writes no packet,
-   baseline, registry or file budget for an update.
+   baseline, registry or file budget for either form. The gate never creates
+   the added file. A Codex Add File is outside Python's Write-only budget.
 
 ## Claude transaction inside the Python gate
 
@@ -198,3 +201,9 @@ These runs include contention on the build host.
 | --- | ---: | ---: | ---: | ---: |
 | 2 | 330.219 | 62.279 | 121.687 | 27.982 |
 | 8 | 432.389 | 62.067 | 126.625 | 28.384 |
+
+For a single add against `10868cbf` in the same synthetic session, the
+24 interleaved release pairs took 163.566 and 40.066 ms wall, 117.139 and
+29.181 ms CPU. The reference replays, while the new release completes
+with a failing interpreter. Check the ten first-use interruption points
+and verify that the requested file stays absent even after recovery.

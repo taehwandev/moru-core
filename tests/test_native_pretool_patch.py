@@ -16,6 +16,7 @@ from test_agent_continuation_checkpoint import initialize_git
 
 BODY = "*** Begin Patch\n*** Update File: src/model.rs\n@@\n-before\n+after\n*** End Patch\n"
 PAIR = BODY.replace("*** End Patch", "*** Update File: src/second.py\n@@\n-before\n+after\n*** End Patch")
+ADD = "*** Begin Patch\n*** Add File: src/new.py\n+after\n*** End Patch\n"
 
 
 def event(case, body=BODY, *, tool="apply_patch", key="input"):
@@ -182,6 +183,50 @@ class SeveralPatchUpdates(PatchFixture):
         c.check_path(event(c, PAIR), MORU_SCOPE_FIREWALL="1")
         os.link(target, c.base / "other")
         c.check_path(event(c, PAIR))
+
+
+class SinglePatchAddition(PatchFixture):
+    def test_missing_leaf_and_repeat_at_write_budget(self):
+        c = self.case
+        before = self.packet.read_bytes(), c.registry.read_bytes()
+        budget = "".join(f"{c.project}/src/file{i}.py\n" for i in range(20))
+        for tool in ("apply_patch", "ApplyPatch"):
+            for key in ("input", "patch", "command", None):
+                with self.subTest(tool=tool, key=key):
+                    body = ADD.replace("+after", "+after\n+\n+한글").rstrip()
+                    c.effects(event(c, body, tool=tool, key=key))
+                    self.assertEqual(before, (self.packet.read_bytes(), c.registry.read_bytes()))
+                    self.assertFalse(self.sidecar.exists() or (c.project / "src/new.py").exists())
+                    if tool == "apply_patch":
+                        self.assertFalse(c.budget.exists())
+                    else:
+                        self.assertEqual(budget, c.budget.read_text())
+            c.budget.write_text(budget)
+
+    def test_unsupported_paths_and_sections(self):
+        c = self.case
+        (c.project / "src/broken.py").symlink_to(c.base / "missing.py")
+        (c.project / "linked").symlink_to(c.source.parent, target_is_directory=True)
+        for name in ("src/model.rs", "src/broken.py", "linked/other.py", "src/key.py", "src/../other.py",
+                     "missing/new.py", "src//new.py", "../new.py", "/tmp/new.py", ".moru/new.py", ""):
+            c.check_path(event(c, ADD.replace("src/new.py", name)))
+        for change in ("", "@@\n+after", "-removed", " context", "+*** Delete File: sibling.py",
+                       "+x\n*** Add File: other.rs\n+new", "+x\n*** Update File: src/model.rs\n@@\n+new",
+                       "+x\n*** Move to: here.py", "+x\r+after", "+x\x85*** Delete File: x.py",
+                       "+x\u2028*** Update File: y.py", "+x\0y", "+" + "x" * (512 * 1024)):
+            with self.subTest(length=len(change)):
+                c.check_path(event(c, ADD.replace("+after", change)))
+        c.check_path(dict(event(c, ADD), tool_input={"command": ADD, "input": ADD}))
+        c.check_path(event(c, ADD), MORU_SCOPE_FIREWALL="1")
+        (c.source.parent / ".git").mkdir()
+        c.check_path(event(c, ADD))
+
+    def test_denied_and_malformed(self):
+        c = self.case
+        c.head.write_text("ref: refs/heads/main\n")
+        for body in (ADD, ADD.replace("src/new.py", ""), ADD.replace("*** End Patch", "*** Bad")):
+            c.parity(event(c, body), deny=True)
+        self.assertFalse(self.sidecar.exists() or c.edited.exists() or c.budget.exists() or c.index.exists())
 
 
 class CodexPatchParity(PatchFixture):
