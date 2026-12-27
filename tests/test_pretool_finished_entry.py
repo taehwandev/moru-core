@@ -22,6 +22,40 @@ _decision_of = fixtures._decision_of
 _reason = fixtures._reason
 
 
+class MissingEntryObservationTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        base = Path(temp.name)
+        self.project = fixtures._opt_in_project(base)
+        env = patch.dict(os.environ, {STATE_HOME_ENV: str(base / "state")}, clear=True)
+        env.start()
+        self.addCleanup(env.stop)
+
+    def decide(self, command):
+        return fixtures._decide({
+            "tool_name": "Bash", "session_id": "new-session",
+            "cwd": str(self.project), "tool_input": {"command": command},
+        })[1]
+
+    def test_missing_finish_is_observed_once_per_denial_and_never_across_calls(self):
+        for runtime in ("codex", "claude"):
+            with self.subTest(runtime=runtime), patch.dict(os.environ, MORU_PRETOOL_RUNTIME=runtime):
+                with patch.object(gate, "finished_session_evidence", return_value=None) as read:
+                    for expected in (1, 2):
+                        output = self.decide("python3 -c 'print(23)'")
+                        if runtime == "codex":
+                            self.assertEqual("deny", _decision_of(output))
+                        self.assertEqual(expected, read.call_count)
+
+    def test_publication_still_observes_current_finish_and_requires_proof(self):
+        with patch.dict(os.environ, MORU_PRETOOL_RUNTIME="codex"), patch.object(
+            gate, "finished_session_evidence", return_value=None
+        ) as read:
+            self.assertEqual("deny", _decision_of(self.decide("git commit -m synthetic")))
+            self.assertGreaterEqual(read.call_count, 2)
+
+
 class FinishedEntryRefusalTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
