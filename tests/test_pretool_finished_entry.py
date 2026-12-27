@@ -55,6 +55,43 @@ class MissingEntryObservationTests(unittest.TestCase):
             self.assertEqual("deny", _decision_of(self.decide("git commit -m synthetic")))
             self.assertGreaterEqual(read.call_count, 2)
 
+    def test_matching_finish_is_read_at_denial_and_checked_for_freshness(self):
+        for runtime in ("codex", "claude"):
+            with self.subTest(runtime=runtime), patch.dict(os.environ, MORU_PRETOOL_RUNTIME=runtime):
+                proof = self.project / "preflight.json"
+                observations = []
+
+                def observe(root, session):
+                    observations.append("finish")
+                    return proof
+
+                def paused(root, session):
+                    observations.append("pause")
+                    return None
+
+                with patch.object(gate, "finished_session_evidence", observe), patch.object(
+                    gate, "paused_session_evidence", paused
+                ), patch.object(gate, "finished_evidence_is_fresh", return_value=True) as fresh:
+                    output = self.decide("python3 -c 'print(23)'")
+                self.assertEqual(1, observations.count("finish"))
+                self.assertGreaterEqual(observations.index("finish"), 2)
+                fresh.assert_called_once_with(proof)
+                if runtime == "codex":
+                    self.assertEqual("deny", _decision_of(output))
+
+    def test_newer_finish_still_blocks_resume_for_unknown_command(self):
+        paused = self.project / "paused.json"
+        finished = self.project / "preflight.json"
+        with patch.dict(os.environ, MORU_PRETOOL_RUNTIME="codex"), patch.object(
+            gate, "paused_session_evidence", return_value=paused
+        ), patch.object(gate, "finished_session_evidence", return_value=finished), patch.object(
+            gate, "evidence_mtime", side_effect=lambda p: 20 if p.name == "publication.json" else 10
+        ), patch.object(gate, "finished_evidence_is_fresh", return_value=True), patch.object(
+            gate, "resume_paused_run"
+        ) as resume:
+            self.assertEqual("deny", _decision_of(self.decide("python3 -c 'print(23)'")))
+            resume.assert_not_called()
+
 
 class FinishedEntryRefusalTests(unittest.TestCase):
     def setUp(self):

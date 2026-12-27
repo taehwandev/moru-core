@@ -982,18 +982,9 @@ def _sibling_run_sentence(root: Path, session_id: str) -> str:
     return sibling_run_sentence(root, sibling) if sibling is not None else ""
 
 
-class _EntryObservation(NamedTuple):
-    allowed: bool
-    # Only for explaining an unknown command. Publication and mutation checks
-    # always make their own live observations.
-    missing_finish: bool = False
-
-
-def workflow_entry_allows(root: Path, session_id: str) -> bool:
-    return _workflow_entry(root, session_id).allowed
-
-
-def _workflow_entry(root: Path, session_id: str) -> _EntryObservation:
+def workflow_entry_allows(
+    root: Path, session_id: str, *, check_finish_on_denial: bool = False,
+) -> bool:
     """Gate 1: the workflow ``start`` hook must have run this session.
 
     The gate only reads, except that it reclaims this session's own paused run
@@ -1012,15 +1003,19 @@ def _workflow_entry(root: Path, session_id: str) -> _EntryObservation:
     if not session_id:
         # Nothing to attribute the evidence to. Falling back to freshness here
         # would reopen the original bypass on any payload missing a session.
-        return _EntryObservation(False)
+        return False
     evidence = session_evidence(root, session_id)
     if evidence is None:
         paused = paused_session_evidence(root, session_id)
-        finished = finished_session_evidence(root, session_id)
-        if _finish_supersedes(paused, finished) or not resume_paused_run(root, session_id):
-            return _EntryObservation(False, missing_finish=paused is None and finished is None)
+        # An unknown command gets a live finish check at the refusal below.
+        # Only a paused run needs that proof earlier, before possible resume.
+        if paused is not None or not check_finish_on_denial:
+            if _finish_supersedes(paused, finished_session_evidence(root, session_id)):
+                return False
+        if not resume_paused_run(root, session_id):
+            return False
         evidence = session_evidence(root, session_id)
-    return _EntryObservation(evidence is not None and evidence_is_fresh(evidence))
+    return evidence is not None and evidence_is_fresh(evidence)
 
 
 def _settle_paused_runs_before_publication(
@@ -1821,8 +1816,7 @@ def _isolated_checkout_verdict(
     # anywhere else.
     finish_authorized = False
     for governed in governed_roots or [root]:
-        entry = _workflow_entry(governed, session_id)
-        if entry.allowed:
+        if workflow_entry_allows(governed, session_id, check_finish_on_denial=bool(unknown_reason)):
             # Not behind `syntax_is_simple`: a chain is the shape a
             # publication most often takes, and requiring a lone command let
             # `git push && echo done` through.
@@ -1867,7 +1861,7 @@ def _isolated_checkout_verdict(
             return deny(finished_publication_denial(
                 governed, session_id, bash_command(payload), effective_cwd or cwd),
                 "publication_after_finish_mismatch")
-        after_finish = bool(unknown_reason) and not entry.missing_finish and finished_evidence_is_fresh(
+        after_finish = bool(unknown_reason) and finished_evidence_is_fresh(
             finished_session_evidence(governed, session_id)
         )
         if unknown_reason and runtime_name() != "codex":
