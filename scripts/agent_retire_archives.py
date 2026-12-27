@@ -191,6 +191,9 @@ def retire_archives(project, *, minimum_age=86400, discard=(), discard_all=False
     items = list(state.glob("recovery-*"))
     if archives.is_dir() and not archives.is_symlink() and archives.resolve() == archives:
         items += archives.iterdir()
+    # An idle HQ tick has nothing to prove against the integration branch.
+    if not items:
+        return []
     base = default_integration_ref(root)
     rows = []
     for item in sorted(items):
