@@ -51,9 +51,8 @@ def checkout_removal_denial(tokens: list[str], cwd: Path, *, session: dict | Non
             return reason
         for target in _removed_paths(segment, here):
             for checkout in _checkouts_at(target):
-                if checkout_busy(checkout):
-                    return f"Checkout {checkout} is in use or process inspection is unavailable."
-                if (segment[0] == 'git' and not throwaway_checkout(checkout)
+                busy = checkout_busy(checkout)
+                if (not busy and segment[0] == 'git' and not throwaway_checkout(checkout)
                         and _merged_into_main(checkout, session=session, run_cwd=run_cwd) is True):
                     continue
                 # A temp checkout of a project kept elsewhere is disposable by
@@ -68,6 +67,9 @@ def checkout_removal_denial(tokens: list[str], cwd: Path, *, session: dict | Non
                         "not mean the checkout is finished: commit or discard the changes "
                         "and finish or cancel the run there first, or leave it in place."
                     )
+                # Refused either way. Name the work above first: it says what to do.
+                if busy:
+                    return f"Checkout {checkout} is in use or process inspection is unavailable."
                 if (Path(segment[0]).name == "git"
                         and not throwaway_checkout(checkout)
                         and _merged_into_main(checkout, session=session, run_cwd=run_cwd) is not True):

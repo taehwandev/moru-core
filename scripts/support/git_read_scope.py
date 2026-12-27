@@ -39,21 +39,28 @@ from typing import Any, Callable, Hashable, Iterator
 _STABLE = "stable"
 _WORKTREE = "worktree"
 _MISSING = object()
+_STATUS_HEAD = object()
 
 _scope: dict[str, dict[Hashable, Any]] | None = None
 
 
 @contextmanager
-def git_read_scope(enabled: bool = True) -> Iterator[None]:
+def git_read_scope(enabled: bool = True, *, status_head: bool = False) -> Iterator[None]:
     """Open a fresh memo for one hook run; a nested scope starts empty too."""
 
     global _scope
     outer = _scope
-    _scope = {_STABLE: {}, _WORKTREE: {}} if enabled else None
+    _scope = {_STABLE: {_STATUS_HEAD: status_head}, _WORKTREE: {}} if enabled else None
     try:
         yield
     finally:
         _scope = outer
+
+
+def use_status_head() -> bool:
+    """Only finish opts in to reading a recorded state's opening HEAD with status."""
+
+    return _scope is not None and _scope[_STABLE][_STATUS_HEAD]
 
 
 def invalidate_worktree_reads() -> None:
