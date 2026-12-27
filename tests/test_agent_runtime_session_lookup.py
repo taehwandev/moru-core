@@ -212,7 +212,7 @@ class CanonicalClaimTests(unittest.TestCase):
     def candidates(self):
         return runtime._registered_evidence_candidates(self.project, {self.key: self.claim})
 
-    def test_one_path_check_and_one_binding_check_per_claim(self):
+    def test_direct_key_uses_the_path_just_verified(self):
         calls = []
         resolve = Path.resolve
 
@@ -222,8 +222,30 @@ class CanonicalClaimTests(unittest.TestCase):
 
         with patch.object(Path, "resolve", record):
             self.assertEqual((self.path,), self.candidates())
-        self.assertLessEqual(calls.count(self.path), 2)
-        self.assertLessEqual(calls.count(self.project), 1)
+        self.assertEqual([self.path], calls)
+
+    def test_wrong_key_still_requires_discovery(self):
+        self.key = evidence_binding_key(self.project, self.path.with_name("other.json"))
+        self.assertIsNone(self.candidates())
+
+    def test_matching_payload_redirected_after_discovery_cannot_bind(self):
+        other = self.project / "other.json"
+        other.write_text(json.dumps({"runtime_session": {"runtime": "cli", "session_id": "own"}}))
+        discover = runtime._registered_evidence_candidates
+
+        def redirect(project, bindings):
+            found = discover(project, bindings)
+            self.assertEqual((self.path,), found)
+            self.path.unlink()
+            self.path.symlink_to(other)
+            return found
+
+        with patch.object(runtime, "_registered_evidence_candidates", redirect), patch.object(
+            runtime, "registered_evidence_candidates", return_value=None
+        ):
+            self.assertEqual((), runtime._compatible_session_matches(
+                self.project, {self.key: self.claim}, "cli", "own", False, None
+            ))
 
     def test_redirected_state_with_matching_external_key_requires_discovery(self):
         state = self.project / ".moru"
