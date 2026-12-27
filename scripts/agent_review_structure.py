@@ -38,7 +38,9 @@ from agent_review_structure_policy import (
     is_excluded_asset_or_build_script,
     resolve_repo_structure_policy,
 )
-from agent_structure_rule_config import STRUCTURE_CODE_EXTENSIONS
+from agent_structure_rule_config import (
+    REVIEW_ADDED_LINE_LIMIT, REVIEW_FUNCTION_LINE_LIMIT, REVIEW_SOURCE_FILE_LINE_LIMIT, STRUCTURE_CODE_EXTENSIONS,
+)
 from agent_structure_rules import structure_rule_review
 from agent_workspace_policy import is_non_git_workspace, is_writing_workspace
 from support.native_probe_transport import NativeProbe
@@ -49,10 +51,7 @@ _PreviewBaselines = Callable[[Path, list[Path], dict[str, dict[str, Any]]], dict
 _PreviewDiscovery = Callable[[Path], "dict[str, dict[str, Any]] | None"]
 _MOVE_COPY_OBSERVATIONS = {"diff_deleted_paths", "ls_files_copy_candidates"}
 
-REVIEW_SOURCE_FILE_LINE_LIMIT = 500
 REVIEW_FILE_REVIEW_WARNING_LIMIT = 300
-REVIEW_ADDED_LINE_LIMIT = 300
-REVIEW_FUNCTION_LINE_LIMIT = 120
 # The file/block gates above catch a unit that grew too large. They do nothing
 # about the opposite failure: a small task spread across many new files, layers,
 # and abstractions ("dozens of files for a few lines of behavior"). Count new

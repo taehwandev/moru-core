@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import uuid
 from pathlib import Path
 from typing import Any
 
@@ -35,122 +34,16 @@ from agent_gate_record_template import (
 from agent_finish_gate_policy import MULTI_AGENT_GATE, validate_gate_records
 from agent_finish_check_steps import validate_recorded_grill_me_evidence
 from agent_finish_documentation import required_doc_target_failures
-from agent_hook_runtime import finish_with_result
+from agent_hook_continuation import preflight_evidence_path
+from agent_hook_runtime import canonical_status, finish_with_result
 from agent_review_structure_preview import structure_review_preview
 from agent_route_state import required_docs_for_route
 from agent_skill_catalog import skill_ids_from_doc_paths
-from agent_run_registry import SETTLED_RUN_STATES
-from agent_runtime_session import (
-    resolve_owned_runtime_evidence,
-    resolve_runtime_evidence,
-    runtime_session,
-)
 from agent_gate_reuse import GateEvidenceReuse
-from support.global_state import project_state_dir_target
 from support.native_probe_transport import NativeProbe
 
 
 HOOK_OWNED_GATES = frozenset({"review hook"})
-
-
-def preflight_evidence_path(args: argparse.Namespace) -> Path:
-    """Resolve the evidence path this hook reads and writes.
-
-    This function does not name the timing sink, though it knows the run
-    directory. Anything that resolves an evidence path would then be naming
-    one, and the test suite resolves plenty against this very repository: it
-    wrote its own process lifetime into live runs as 22-27 second hooks that
-    were never invoked. The hook CLI names the sink once, for itself.
-    """
-
-    if args.evidence:
-        return args.evidence
-    run_id = str(getattr(args, "resume_run_id", "") or "").strip()
-    if (
-        run_id
-        and getattr(args, "hook", "") not in {"start", "resume"}
-        and len(run_id) == 32
-        and all(ch in "0123456789abcdef" for ch in run_id)
-    ):
-        candidate = (
-            project_state_dir_target(args.project) / "runs" / run_id / "preflight.json"
-        )
-        if candidate.is_file() and not candidate.is_symlink():
-            args.evidence = candidate
-            return candidate
-    session = runtime_session()
-    if session and getattr(args, "hook", "") != "start":
-        active = resolve_runtime_evidence(args.project, session)
-        if active is not None:
-            args.evidence = active
-            return active
-        # After a failed finish the run is `failed`, outside the active set,
-        # and the fallback below is a legacy preflight from some other task:
-        # recording the missing gate there and retrying finish failed again
-        # on a route the agent never ran. The failed run is the one to repair.
-        failed = resolve_runtime_evidence(
-            args.project, session, frozenset({"failed"}), latest_of_several=True
-        )
-        completed = resolve_runtime_evidence(
-            args.project, session, frozenset({"completed"}), latest_of_several=True
-        )
-        if failed is not None and (
-            completed is None or _last_moved(failed) > _last_moved(completed)
-        ):
-            args.evidence = failed
-            return failed
-        # The legacy file below belongs to whichever task last wrote it. A
-        # session whose own run here already settled -- finished, or cancelled
-        # when its work moved to a linked worktree -- is answered about that
-        # run instead. Observed live: a finish read a three-month-old legacy
-        # preflight, compared its AGENTS.md hash with today's file and failed
-        # on a file nobody had changed. `cancel` settles runs, so a settled one
-        # is never its subject: it keeps reporting that none is settleable.
-        settled = None if getattr(args, "hook", "") == "cancel" else resolve_runtime_evidence(
-            args.project, session, SETTLED_RUN_STATES, latest_of_several=True
-        )
-        if settled is not None:
-            args.evidence = settled
-            return settled
-    elif getattr(args, "hook", "") != "start":
-        active = resolve_owned_runtime_evidence(args.project)
-        if active is not None:
-            args.evidence = active
-            return active
-        failed = resolve_owned_runtime_evidence(
-            args.project, frozenset({"failed"}), latest_of_several=True
-        )
-        completed = resolve_owned_runtime_evidence(
-            args.project, frozenset({"completed"}), latest_of_several=True
-        )
-        if failed is not None and (
-            completed is None or _last_moved(failed) > _last_moved(completed)
-        ):
-            args.evidence = failed
-            return failed
-        settled = None if getattr(args, "hook", "") == "cancel" else resolve_owned_runtime_evidence(
-            args.project, SETTLED_RUN_STATES, latest_of_several=True
-        )
-        if settled is not None:
-            args.evidence = settled
-            return settled
-    if getattr(args, "hook", "") == "start":
-        generated = (
-            project_state_dir_target(args.project) / "runs" / uuid.uuid4().hex / "preflight.json"
-        )
-        args.evidence = generated
-        args.generated_start_evidence = True
-        return generated
-    return project_state_dir_target(args.project) / "preflight.json"
-
-
-def _last_moved(evidence: Path) -> float:
-    """When anything in this run's directory last changed (0 if unreadable)."""
-
-    try:
-        return max(path.stat().st_mtime for path in evidence.parent.iterdir())
-    except (OSError, ValueError):
-        return 0.0
 
 
 def gate_hook(args: argparse.Namespace) -> int:
@@ -531,10 +424,6 @@ def _parse_gate_records(raw: str) -> list[dict[str, Any]]:
     if isinstance(payload, list):
         return [_normalize_gate_record_locally(item) for item in payload]
     return [_normalize_gate_record_locally(payload)]
-
-
-def canonical_status(value: str) -> str:
-    return "SUCCESS" if value.lower() in {"pass", "passed", "ok"} else value
 
 
 def _normalize_gate_record(payload: Any) -> dict[str, Any]:
