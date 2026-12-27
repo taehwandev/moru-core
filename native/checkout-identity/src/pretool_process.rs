@@ -53,7 +53,7 @@ impl PretoolProcess {
             return false;
         };
         if !possible_reader(command) {
-            return false;
+            return edit::active_bash::quiet(launcher, &args[0], payload, command).is_some();
         }
         let Some(cwd) = payload.get("cwd").and_then(Value::as_str) else {
             return false;
