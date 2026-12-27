@@ -4,9 +4,9 @@
 //! verification: full launcher parity, failing python3 and raw replay of unproven targets.
 use serde_json::Value;
 
-pub(super) enum Targets<'a> {
-    Updates(Vec<&'a str>),
-    Add(&'a str),
+pub(super) struct Targets<'a> {
+    pub(super) names: Vec<&'a str>,
+    pub(super) added: Option<usize>,
 }
 
 impl<'a> Targets<'a> {
@@ -34,29 +34,36 @@ impl<'a> Targets<'a> {
             return None;
         }
         let body = body.strip_suffix('\n').unwrap_or(body);
-        let body = body
-            .strip_prefix("*** Begin Patch\n")?
+        let sections = body
+            .strip_prefix("*** Begin Patch\n*** ")?
             .strip_suffix("\n*** End Patch")?;
-        if let Some(add) = body.strip_prefix("*** Add File: ") {
-            let (name, lines) = add.split_once('\n')?;
-            if name.starts_with('/') || lines.contains("*** ") {
-                return None;
-            }
-            return lines
-                .split('\n')
-                .all(|line| line.starts_with('+'))
-                .then_some(Self::Add(name));
-        }
-        let sections = body.strip_prefix("*** Update File: ")?;
         let mut names: Vec<&str> = Vec::new();
-        for section in sections.split("\n*** Update File: ") {
-            let name = update_name(section)?;
+        let mut added = None;
+        for section in sections.split("\n*** ") {
+            let name = if let Some(add) = section.strip_prefix("Add File: ") {
+                let (name, lines) = add.split_once('\n')?;
+                if added.is_some()
+                    || name.starts_with('/')
+                    || lines.contains("*** ")
+                    || !lines.split('\n').all(|line| line.starts_with('+'))
+                {
+                    return None;
+                }
+                added = Some(names.len());
+                name
+            } else {
+                update_name(section.strip_prefix("Update File: ")?)?
+            };
             if names.len() == 8 || names.iter().any(|other| name.eq_ignore_ascii_case(other)) {
                 return None;
             }
             names.push(name);
         }
-        Some(Self::Updates(names))
+        // The two-section add/update case keeps its existing replay contract.
+        if added.is_some() && names.len() == 2 {
+            return None;
+        }
+        Some(Self { names, added })
     }
 }
 

@@ -39,9 +39,18 @@ class InterruptPatch(gate.PatchFixture):
 
     def test_second_link_fails_before_any_effect_then_recovers(self):
         c = self.case
-        request = gate.event(c, gate.PAIR)
         second = c.project / "src/second.py"
         second.write_text("before\n")
+        self.fail_second_then_restore(gate.event(c, gate.PAIR), second)
+
+    def test_add_then_bad_update_recovers(self):
+        c = self.case
+        (c.project / "src/second.py").write_text("before\n")
+        self.fail_second_then_restore(gate.event(c, gate.MIXED), c.source)
+        self.assertFalse((c.project / "src/new.py").exists())
+
+    def fail_second_then_restore(self, request, second):
+        c = self.case
         link = c.base / "alias"
         os.link(second, link)
         c.check_path(request)

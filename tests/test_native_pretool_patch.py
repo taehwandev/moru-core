@@ -17,6 +17,7 @@ from test_agent_continuation_checkpoint import initialize_git
 BODY = "*** Begin Patch\n*** Update File: src/model.rs\n@@\n-before\n+after\n*** End Patch\n"
 PAIR = BODY.replace("*** End Patch", "*** Update File: src/second.py\n@@\n-before\n+after\n*** End Patch")
 ADD = "*** Begin Patch\n*** Add File: src/new.py\n+after\n*** End Patch\n"
+MIXED = ADD.replace("*** End Patch\n", PAIR.removeprefix("*** Begin Patch\n"))
 
 
 def event(case, body=BODY, *, tool="apply_patch", key="input"):
@@ -227,6 +228,55 @@ class SinglePatchAddition(PatchFixture):
         for body in (ADD, ADD.replace("src/new.py", ""), ADD.replace("*** End Patch", "*** Bad")):
             c.parity(event(c, body), deny=True)
         self.assertFalse(self.sidecar.exists() or c.edited.exists() or c.budget.exists() or c.index.exists())
+
+
+class MixedPatchGate(PatchFixture):
+    def setUp(self):
+        super().setUp()
+        self.second = self.case.project / "src/second.py"
+        self.second.write_text("before\n")
+        self.added = self.case.project / "src/new.py"
+        section = ADD.removeprefix("*** Begin Patch\n").removesuffix("*** End Patch\n")
+        self.orders = (MIXED, PAIR.replace("*** Update File: src/second", section + "*** Update File: src/second"),
+                       PAIR.replace("*** End Patch", section + "*** End Patch"))
+
+    def test_each_add_position_one_activity(self):
+        c = self.case
+        before = self.packet.read_bytes(), c.registry.read_bytes()
+        for pos, body in enumerate(self.orders):
+            for key in ("input", "patch", "command", None):
+                with self.subTest(pos=pos, key=key):
+                    c.effects(event(c, body, tool="ApplyPatch" if key else "apply_patch", key=key))
+                    self.assertEqual(before, (self.packet.read_bytes(), c.registry.read_bytes()))
+                    self.assertFalse(self.sidecar.exists() or c.budget.exists() or self.added.exists())
+                    self.assertEqual(f"{c.project}\n", c.index.read_text())
+
+    def test_failed_absence_and_late_link_replay(self):
+        c = self.case
+        self.added.write_text("already here\n")
+        for body in self.orders:
+            c.check_path(event(c, body))
+        self.added.unlink()
+        self.second.unlink()
+        for body in self.orders:
+            c.check_path(event(c, body))
+        self.second.symlink_to(c.source)
+        for body in self.orders:
+            c.check_path(event(c, body))
+        self.assertFalse(c.words.exists() or c.edited.exists() or self.added.exists())
+
+    def test_uncertain_sections_replay(self):
+        c = self.case
+        for name in ("src/model.rs", "src/SECOND.py", "src/token.rs", "../new.py", "absent/new.py"):
+            c.check_path(event(c, MIXED.replace("src/new.py", name)))
+        for change in ("+after\n*** Add File: src/extra.py\n+new", "+*** Update File: x.py",
+                       "+new\n*** Delete File: x.py", "+new\n*** Move to: x.py", " text", "+a\u2028+new"):
+            c.check_path(event(c, MIXED.replace("+after", change, 1)))
+        c.check_path(event(c, MIXED), MORU_SCOPE_FIREWALL="1")
+        c.head.write_text("ref: refs/heads/main\n")
+        for body in (*self.orders, MIXED.replace("src/second.py", "")):
+            c.parity(event(c, body), deny=True)
+        self.assertFalse(c.edited.exists() or c.budget.exists() or self.added.exists())
 
 
 class CodexPatchParity(PatchFixture):
