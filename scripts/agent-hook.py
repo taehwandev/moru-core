@@ -3361,7 +3361,7 @@ def _dispatch_hook(parser: argparse.ArgumentParser, args: argparse.Namespace) ->
         # Review and finish re-read the same worktree state many times; one scope
         # per invocation lets those reads share answers. Each hook drops worktree
         # answers after the checks it runs, so its post-check reads stay fresh.
-        with git_read_scope(enabled=args.hook in ("review", "finish")):
+        with git_read_scope(enabled=args.hook in ("review", "finish"), status_head=args.hook == "finish"):
             return _dispatch_lifecycle_hook(args)
 
 

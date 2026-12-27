@@ -1,4 +1,4 @@
-"""Generated pretool callbacks using a queued debug launcher and isolated state."""
+"""Generated pretool callbacks using a queued debug or release launcher and isolated state."""
 from __future__ import annotations
 
 import fcntl
@@ -36,12 +36,15 @@ class NativePretoolEdits(unittest.TestCase):
         self.launcher, self.project = prepare(self.base)
         binary = self.launcher.with_name("moru-hook-native")
         target = Path(os.environ.get("CARGO_TARGET_DIR", PROJECT / ".moru/cargo"))
-        debug = target / "debug/moru-native-launcher"
-        if debug.is_file():
+        for profile in ("debug", "release"):
+            candidate = target / profile / "moru-native-launcher"
+            if not candidate.is_file():
+                continue
             self.launcher.write_text(_launcher_script_text(native=True))
             if binary.exists():
                 binary.rename(self.base / "unused-launcher")
-            binary.symlink_to(debug.resolve())
+            binary.symlink_to(candidate.resolve())
+            break
         if not binary.is_file():
             self.skipTest("build the pretool_replay integration test first")
         trap = self.base / "python3"

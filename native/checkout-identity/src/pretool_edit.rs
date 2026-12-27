@@ -1,8 +1,10 @@
-//! owner: isolated Edit/Write approval; allowed imports: local guards, std, serde;
+//! owner: isolated edits and Codex updates; allowed imports: local guards, std, serde;
 //! forbidden imports: subprocesses; callers/tests: PretoolProcess, test_native_pretool_edits;
 //! verification: generated launcher parity and failing Python on PATH.
 #[path = "pretool_edit_delivery.rs"]
 mod delivery;
+#[path = "pretool_edit_patch.rs"]
+mod patch;
 #[path = "pretool_edit_records.rs"]
 mod records;
 #[path = "pretool_edit_run.rs"]
@@ -36,12 +38,19 @@ pub(super) fn quiet(launcher: &OsStr, alias: &OsStr, payload: &Value) -> Option<
     {
         return None;
     }
-    let target = target_path(root, payload)?;
+    let tool = payload.get("tool_name")?.as_str()?;
+    let patch = matches!(tool, "apply_patch" | "ApplyPatch");
+    let name = if patch {
+        patch::update(payload)?
+    } else {
+        edit_name(payload)?
+    };
+    let target = target_path(root, name)?;
     // Reject unsupported checkouts before hashing sources. Recheck under lock.
     // All admitted Claude runs use run-local evidence. Their pre-mutation
     // checkpoint can itself deny the request, before the activity marker.
     let required = isolated(root)?;
-    if required && runtime != "codex" {
+    if (required && runtime != "codex") || (patch && !required) {
         return None;
     }
     CallbackGuard::root(launcher, "pretool-edit")?;
@@ -63,11 +72,11 @@ pub(super) fn quiet(launcher: &OsStr, alias: &OsStr, payload: &Value) -> Option<
     let staged = global.join("skill-learning/staged");
     State::safe_path(Path::new("/"), &staged)?;
     State::empty(&staged)?;
-    let dir = run::admitted(root, runtime, session)?;
+    let dir = run::admitted(root, runtime, session, patch)?;
     if isolated(root)? != required {
         return None;
     }
-    let new = ordinary(root, &target, payload["tool_name"] == "Write")?;
+    let new = ordinary(root, &target, tool == "Write")?;
     let core = core_profile(root)?;
     let writes = if required {
         records::Record::activity(root, &global, session, &target, new && !core)?
@@ -90,7 +99,7 @@ fn identifier(text: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
-fn target_path(root: &Path, payload: &Value) -> Option<PathBuf> {
+fn edit_name(payload: &Value) -> Option<&str> {
     let input = payload.get("tool_input")?.as_object()?;
     match payload.get("tool_name")?.as_str()? {
         "Write" if input.len() == 2 => {
@@ -107,7 +116,11 @@ fn target_path(root: &Path, payload: &Value) -> Option<PathBuf> {
         }
         _ => return None,
     }
-    let target = root.join(input.get("file_path")?.as_str()?);
+    input.get("file_path")?.as_str()
+}
+
+fn target_path(root: &Path, name: &str) -> Option<PathBuf> {
+    let target = root.join(name);
     let relative = target.strip_prefix(root).ok()?;
     let name = relative.to_str()?.to_ascii_lowercase();
     let extensions = [
