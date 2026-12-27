@@ -202,5 +202,97 @@ class PreviewBatchInputTests(unittest.TestCase):
             self.assertEqual({}, preview._decode_head_batch(paths, raw + other))
 
 
+class GatePreviewDiscoveryTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        _git(self.root, "init", "-q")
+        _git(self.root, "config", "user.email", "t@example.com")
+        _git(self.root, "config", "user.name", "t")
+        self.source = self.root / "two words.py"
+        self.source.write_text("def old(): pass\n")
+        (self.root / ".gitignore").write_text("ignored*\n")
+        ignored = self.root / "ignored-but-tracked.py"
+        ignored.write_text("value = 1\n")
+        _git(self.root, "add", "-f", ".")
+        _git(self.root, "commit", "-qm", "fixture")
+        self.source.write_text("def new():\n" + "    pass\n" * 130)
+        (self.root / "ignored.py").write_text("value = 2\n")
+
+    def test_single_diff_and_listing_do_not_hide_a_new_violation(self):
+        commands = []
+        init = subprocess.Popen.__init__
+
+        def collect(process, argv, *args, **kwargs):
+            if argv[0] == "git":
+                commands.append(argv)
+            init(process, argv, *args, **kwargs)
+
+        with LifecycleProbe.scope("gate"), patch.object(subprocess.Popen, "__init__", collect):
+            lines = structure_review_preview(self.root)
+        self.assertTrue(any("will fail" in line and self.source.name in line for line in lines), lines)
+        self.assertEqual(1, sum(c[1] == "diff" for c in commands), commands)
+        self.assertEqual(1, sum(c[1] == "ls-files" for c in commands), commands)
+        self.assertTrue(any("HEAD^{tree}" in c and "HEAD" in c for c in commands), commands)
+
+    def test_compare_discovery_including_ignored_tracked_and_untracked_moves(self):
+        (self.root / "new").mkdir()
+        self.source.rename(self.root / "new" / self.source.name)
+        (self.root / "added.py").write_text("value = 3\n")
+        _git(self.root, "add", "added.py")
+        with LifecycleProbe.scope("gate-batch"):
+            observed = preview._preview_discovery(self.root)
+            self.assertIsNotNone(observed)
+            expected = preview.structure_review(self.root, 500, 120, preview.run_command)
+            actual = preview.structure_review(self.root, 500, 120, preview.run_command,
+                                              preview_discovery=preview._preview_discovery)
+        for key in observed:
+            self.assertEqual(expected["discovery"]["commands"][key]["stdout"], observed[key]["stdout"], key)
+        self.assertEqual(expected.pop("discovery")["path_metadata"], actual.pop("discovery")["path_metadata"])
+        self.assertEqual(expected, actual)
+
+    def test_partial_or_failed_observations_retry_individual_commands(self):
+        original = preview.run_git
+        for bad_command in ("rev-parse", "diff", "ls-files"):
+            for rc in (0, 1):
+                def broken(argv, **kwargs):
+                    if argv[1] == bad_command:
+                        return subprocess.CompletedProcess(argv, rc, "malformed", "")
+                    return original(argv, **kwargs)
+
+                with LifecycleProbe.scope("gate"), patch.object(preview, "run_git", broken):
+                    self.assertIsNone(preview._preview_discovery(self.root))
+                    lines = structure_review_preview(self.root)
+                self.assertTrue(any("will fail" in line and self.source.name in line for line in lines), lines)
+
+    def test_no_combined_discovery_for_rename_empty_baseline_or_nonroot(self):
+        self.assertIsNone(preview._preview_discovery(self.root / "missing"))
+        self.source.write_text("def old(): pass\n")
+        _git(self.root, "mv", self.source.name, "renamed.py")
+        self.assertIsNone(preview._preview_discovery(self.root))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            _git(root, "init", "-q")
+            self.assertIsNone(preview._preview_discovery(root))
+            _git(root, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--allow-empty", "-qm", "root")
+            self.assertIsNone(preview._preview_discovery(root))
+
+    def test_ambiguous_diff_never_supplies_a_partial_listing(self):
+        raw = ":100644 100644 1234567 0000000 M\0a\tb.py\0"
+        counts = "1\t2\ta\tb.py\0"
+        self.assertEqual(("M\0a\tb.py\0", counts, ""), preview._split_preview_diff(raw + counts))
+        for data in (raw, raw + counts[:-1], raw + "1\t2\tother.py\0", raw + "x\t2\ta\tb.py\0",
+                     raw.replace(" M", " U") + counts, raw.replace(" M", " R100") + counts):
+            with self.assertRaises(ValueError):
+                preview._split_preview_diff(data)
+
+    def test_skip_worktree_and_tracing_stay_on_individual_reads(self):
+        with patch.dict(os.environ, GIT_TRACE="0"):
+            self.assertIsNone(preview._preview_discovery(self.root))
+        _git(self.root, "update-index", "--skip-worktree", "ignored-but-tracked.py")
+        self.assertIsNone(preview._preview_discovery(self.root))
+
+
 if __name__ == "__main__":
     unittest.main()
