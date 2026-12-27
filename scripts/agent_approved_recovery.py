@@ -36,8 +36,6 @@ _GIT_REDIRECTS = {"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"
 _LITERAL = re.compile(r"""[\w./@+: '"-]+""")
 _ARCHIVE_LITERAL = re.compile(r"""[\w./@+:= '"-]+""")
 _ARCHIVE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
-_BUSY = ("index.lock", "MERGE_HEAD", "REBASE_HEAD", "rebase-merge", "rebase-apply",
-         "CHERRY_PICK_HEAD", "REVERT_HEAD", "sequencer")
 _ERRORS = (OSError, ValueError, RuntimeError, KeyError, TypeError, AttributeError, IndexError,
            subprocess.SubprocessError)
 
@@ -335,14 +333,10 @@ def _idle_sibling(actor, work) -> bool:
         return False
     if work == actor:
         return False
-    gitdir = Path(_git(work, "rev-parse", "--absolute-git-dir"))
-    if any(os.path.lexists(gitdir / name) for name in _BUSY):
-        return False
     return not _in_use(work)
 
 
 def _in_use(work) -> bool:
-    from agent_aux_worktrees import _cwd_paths
     from agent_repository_checkouts import STALE_RUN_STATES, hq_checkout_removal_hazard, unsettled_run_states
     from agent_run_owner import owner_is_gone
     from agent_state_read import registry_path
@@ -355,21 +349,12 @@ def _in_use(work) -> bool:
             if row["state"] in STALE_RUN_STATES and not all(
                     owner_is_gone(row.get(key)) for key in ("owner", "claim_owner")):
                 return True
-    return any(path.is_relative_to(work) for path in _cwd_paths()) or _open_files(work)
+    return _open_files(work)
 
 
 def _open_files(work) -> bool:
-    """Whether another process holds any file open here; an unreadable listing counts as held."""
-    result = subprocess.run(["lsof", "-nP", "-Fpn"], capture_output=True, text=True, errors="replace", timeout=20)
-    if result.returncode or result.stderr.strip() or not result.stdout:
-        return True
-    pid = 0
-    for line in result.stdout.splitlines():
-        if line[:1] == "p":
-            pid = int(line[1:])
-        elif pid != os.getpid() and (line == f"n{work}" or line.startswith(f"n{work}/")):
-            return True
-    return False
+    from agent_checkout_usage import checkout_busy
+    return checkout_busy(work)
 
 
 def _integration_refs(root) -> list[str]:
