@@ -2383,6 +2383,7 @@ class SubRunTests(unittest.TestCase):
         request = json.loads(next((self.hq / "sub-requests").glob("subreq-*.json")).read_text())
         self.assertEqual("auto", request["runtime"])
         self.assertEqual("review", request["taskKind"])
+        self.assertEqual("readonly", request["isolation"])
         self.assertNotIn("model", request)
         self.assertNotIn("ownerOverride", request)
         self.assertEqual({"totalTokens": 25_000_000, "modelCalls": 500}, request["usageBudget"])
@@ -2558,6 +2559,26 @@ class SubRunTests(unittest.TestCase):
         self.assertEqual(0, code)
         recorded = sorted(json.loads(p.read_text())["isolation"] for p in folder.glob("subreq-*.json"))
         self.assertEqual(["readonly", "shared", "worktree"], recorded)
+
+    def test_operations_keep_authority_without_a_checkout(self):
+        for options, isolation, route in (
+            (dict(task_kind="ops"), "shared", "test"),
+            (dict(task_kind="explore"), "readonly", None),
+            (dict(task_kind="review", command="feature"), "worktree", "feature"),
+            (dict(command="test", requested_effect="local_write"), "shared", "test"),
+            (dict(requested_effect="destructive", approved_effect="destructive"), "shared", "cleanup"),
+            (dict(command="analysis"), "readonly", "analysis"),
+            (dict(task_kind="ops", command="bugfix"), "worktree", "bugfix"),
+            (dict(task_kind="ops", requested_effect="git_write", approved_effect="git_write"), "worktree", None),
+        ):
+            with self.subTest(options=options):
+                record = sub.request_sub_run(self.project, "codex", "Check the target", environ={}, emit=dict, **options)
+                self.assertEqual((isolation, route), (record["isolation"], record.get("moruCommand")))
+                if "requested_effect" in options:
+                    self.assertEqual(record["requestedEffect"], options["requested_effect"])
+        with self.assertRaisesRegex(ValueError, "requires explicit"):
+            sub.request_sub_run(self.project, "codex", "Clear cache", task_kind="ops",
+                                requested_effect="destructive", environ={}, emit=dict)
 
     def test_read_effect_overrides_default_worktree(self):
         result = sub.request_sub_run(self.project, "codex", "inspect", environ={}, wait_seconds=0,

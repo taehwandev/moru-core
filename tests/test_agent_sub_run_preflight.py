@@ -228,6 +228,11 @@ class SubRunPreflightTests(unittest.TestCase):
         self.assertTrue(other.endswith("\n\nWrite."))
 
     def test_worker_header_reuses_target_only_for_same_directory(self):
+        ops = dict(targetRepo="/repo", workDir="/repo", coreRunId="abc", evidencePath="/evidence",
+                   sessionId="xyz", approvedEffect="local_write", route="test")
+        self.assertIn("Do not create a worktree", preflight.format_worker_prompt("Stop server", ops))
+        self.assertNotIn("Do not create a worktree", preflight.format_worker_prompt(
+            "Implement", dict(ops, workDir="/repo/.moru/worktrees/job", route="feature")))
         handoff = dict(targetRepo="/repo", workDir="/repo", coreRunId="abc",
                        evidencePath="/evidence/preflight.json", sessionId="xyz",
                        rebind=True, approvedEffect="read")
