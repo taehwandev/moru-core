@@ -63,6 +63,9 @@ class AgyStopTests(unittest.TestCase):
                              content='Task id "sid/task-2" finished with result: ok'),
                         dict(step_index=4, type="PLANNER_RESPONSE"))
         self.case.replay(*self.args)
+        self.expect_continuation()
+
+    def expect_continuation(self):
         results = []
         for backend in ("python", "auto"):
             result = self.case.invoke(*self.args, backend=backend)
@@ -85,3 +88,34 @@ class AgyStopTests(unittest.TestCase):
                 self.assertEqual(before, self.case.snapshot())
                 self.assertEqual(expected, self.case.invoke(*self.args[:2], raw))
                 self.assertEqual(before, self.case.snapshot())
+
+    def test_large_transcript_wait_preserves_the_complete_plan(self):
+        self.transcript(dict(self.plan, tool_calls=[self.command, self.read]), self.task)
+        file = self.case.transcript
+        tail = file.read_bytes()
+        # Start the 4 MiB window in the middle of a UTF-8 character.
+        gap = 4 * 1024 * 1024 - len(tail) - 3
+        file.write_bytes(b"prefix" + "한".encode() + b"x" * gap + b"\n" + tail)
+        self.expect_wait()
+        # A long final planner step hides the signal from a short suffix.
+        with file.open("a") as out:
+            out.write(json.dumps(dict(step_index=3, type="PLANNER_RESPONSE", content="x" * 32768)) + "\n")
+        self.expect_wait()
+        self.case.replay(*self.args, PYTHONWARNINGS="default")
+        # Python discards the first line even when the offset lands exactly
+        # on a record boundary. A result without its plan cannot prove a wait.
+        file.write_bytes(b"\n" + tail.rstrip().ljust(4 * 1024 * 1024 - 1) + b"\n")
+        self.case.replay(*self.args)
+
+    def test_large_transcript_uncertainty_and_settlement_replay(self):
+        daemon = dict(self.command, args={"IsDaemon": True})
+        settled = dict(step_index=3, type="SYSTEM_MESSAGE",
+                       content='Task id "sid/task-2" finished with result: ok')
+        for steps in ((dict(self.plan, tool_calls=[daemon]), self.task),
+                      (self.plan, self.task, dict(self.task, status="DONE")),
+                      (self.plan, self.task, settled)):
+            self.transcript(*steps)
+            file = self.case.transcript
+            file.write_bytes(b"x" * (4 * 1024 * 1024) + b"\n" + file.read_bytes())
+            self.case.replay(*self.args)
+        self.expect_continuation()
