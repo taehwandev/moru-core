@@ -1,7 +1,7 @@
 //! owner: quiet AGY input and existing process mark;
-//! allowed imports: callback state, transcript, terminal registry, identity, SHA-256 and std;
+//! allowed imports: callback state, transcript, locked prompt history, identity, SHA-256 and std;
 //! forbidden imports: guidance delivery, process creation, marker creation or cleanup;
-//! callers/tests: agy_hook_process, test_native_adapter_callbacks;
+//! callers/tests: agy_hook_process, test_native_adapter_callbacks, test_native_agy_invocation;
 //! verification: exact input epoch, registry replay and existing process mark refresh.
 use crate::{
     callback_state::LocalState, doc_transcript::DocTranscript, python_json::Value,
@@ -38,13 +38,13 @@ pub(super) fn complete(
     let home = PathBuf::from(env::var_os("HOME")?);
     let state = home.join(".moru/agy-hook");
     LocalState::safe_path(&home, &state)?;
-    // Absence forces delivery. Presence still requires source validation,
-    // the exact input epoch and the locked registry check before any mark.
-    if (invocation && !state.join(format!("{sid}.input.digest")).is_file()) || !admit() {
-        return None;
-    }
     if invocation {
-        repeated_input(payload, sid, transcript, &state)?;
+        if !state.join(format!("{sid}.input.digest")).is_file() {
+            return None;
+        }
+        repeated_input(payload, sid, transcript, &state, admit)?;
+    } else if !admit() {
+        return None;
     }
     // A real hook refreshes this process's conversation even on a quiet step.
     // Perform that one effect last. A new mark or any expiry belongs to Python.
@@ -56,7 +56,13 @@ pub(super) fn complete(
     Some(())
 }
 
-fn repeated_input(payload: &Value, sid: &str, transcript: &Path, state: &Path) -> Option<()> {
+fn repeated_input(
+    payload: &Value,
+    sid: &str,
+    transcript: &Path,
+    state: &Path,
+    admit: impl FnOnce() -> bool,
+) -> Option<()> {
     let prompt = payload.get("lastUserInput")?.as_str()?;
     if prompt.trim_matches(PythonText::whitespace).is_empty() {
         return None;
@@ -65,6 +71,14 @@ fn repeated_input(payload: &Value, sid: &str, transcript: &Path, state: &Path) -
         Some(paths) => paths.as_array()?.as_slice(),
         None => &[],
     };
+    // A matching active run needs Python on every model step. Reject it
+    // before hashing sources and scanning the transcript. This first look
+    // can never admit a callback: repeat it after both expensive checks.
+    if workspaces.len() > 16 {
+        return None;
+    }
+    check_workspaces(workspaces, sid)?;
+    admit().then_some(())?;
     let cwd = match workspaces.first() {
         Some(first) => first.as_str()?.to_owned(),
         None => env::current_dir()
@@ -86,20 +100,24 @@ fn repeated_input(payload: &Value, sid: &str, transcript: &Path, state: &Path) -
     let digest = Sha256::digest(format!("{cwd}\0{epoch}\0{prompt}").as_bytes());
     let expected = format!("{digest:x}");
     let seen = LocalState::read(&state.join(format!("{sid}.input.digest")), 4096)?;
-    if !seen.lines().any(|line| line == expected) || workspaces.len() > 16 {
+    if !seen.lines().any(|line| line == expected) {
         return None;
     }
+    check_workspaces(workspaces, sid)
+}
+
+fn check_workspaces(workspaces: &[Value], sid: &str) -> Option<()> {
     for workspace in workspaces {
         let path = workspace.as_str()?;
-        if path.contains(['\r', '\n', '\0']) {
+        if path.contains(['\r', '\n', '\0']) || path.contains("***") {
             return None;
         }
-        no_required_docs(Path::new(path))?;
+        no_required_docs(Path::new(path), sid)?;
     }
     Some(())
 }
 
-fn no_required_docs(path: &Path) -> Option<()> {
+fn no_required_docs(path: &Path, sid: &str) -> Option<()> {
     let projects = DocTranscript::nearest_registry_project(path)?;
     if let Some(first) = projects.as_array()?.first() {
         let root = Path::new(first.as_str()?);
@@ -108,9 +126,22 @@ fn no_required_docs(path: &Path) -> Option<()> {
             return None;
         }
         LocalState::safe_path(root, &state)?;
-        let _project = LocalState::lock(&state.join(".state.lock.lock"))?;
-        let _registry = LocalState::lock(&state.join(".run-registry.json.lock"))?;
-        StopState::candidate(root, None, false)?;
+        {
+            let _project = LocalState::lock(&state.join(".state.lock.lock"))?;
+            let _registry = LocalState::lock(&state.join(".run-registry.json.lock"))?;
+            if StopState::candidate(root, None, false).is_some() {
+                return Some(());
+            }
+        }
+        // Like the prompt reader, prove that every possible owner is a
+        // different session. It takes its own fresh pair of locks and
+        // validates the evidence keys, paths and generations under them.
+        // An empty checkout without locks is not a proof for AGY.
+        if env::var_os("MORU_WORKER_EVIDENCE").is_some()
+            || StopState::prompt_history(root, sid, false)?.is_empty()
+        {
+            return None;
+        }
     }
     Some(())
 }
@@ -159,6 +190,41 @@ fn refresh_existing(state: &Path, id: &str, sid: &str) -> Option<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_reject_before_source_validation_and_check_again_afterwards() {
+        let root = env::temp_dir().join(format!("agy-prompt-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let state = root.join(".moru");
+        fs::create_dir(&state).unwrap();
+        for name in [".state.lock.lock", ".run-registry.json.lock"] {
+            fs::File::create(state.join(name)).unwrap();
+        }
+        let registry = state.join("run-registry.json");
+        let active = r#"{"schema_version":1,"runs":[{"state":"running"}]}"#;
+        let quiet = r#"{"schema_version":1,"runs":[]}"#;
+        let payload = serde_json::json!({"lastUserInput":"step","workspacePaths":[root]});
+        let payload = crate::python_json::PythonJson::parse(&payload.to_string()).unwrap();
+        let digest = Sha256::digest(format!("{}\0{}\0step", root.display(), 0));
+        fs::write(state.join("sid.input.digest"), format!("{digest:x}")).unwrap();
+        let check = |admit: &dyn Fn() -> bool| {
+            repeated_input(&payload, "sid", Path::new(""), &state, admit)
+        };
+        fs::write(&registry, active).unwrap();
+        assert_eq!(check(&|| panic!("hashed sources for active work")), None);
+        fs::write(&registry, quiet).unwrap();
+        assert_eq!(check(&|| false), None);
+        assert_eq!(check(&|| true), Some(()));
+        assert_eq!(
+            check(&|| {
+                fs::write(&registry, active).unwrap();
+                true
+            }),
+            None
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn retired_processes_do_not_hide_live_or_expired_marks() {
