@@ -36,6 +36,9 @@ impl PretoolProcess {
     fn plain(launcher: &OsString, args: &[OsString], payload: &Value) -> bool {
         match payload.get("tool_name").and_then(Value::as_str) {
             Some("Edit" | "Write") => return edit::quiet(launcher, &args[0], payload).is_some(),
+            Some("apply_patch" | "ApplyPatch") if args[0] == "codex-pretool-gate" => {
+                return edit::quiet(launcher, &args[0], payload).is_some()
+            }
             Some("spawn_agent" | "followup_task") if args[0] == "codex-pretool-gate" => {
                 return quiet_delegation(launcher, payload)
             }
