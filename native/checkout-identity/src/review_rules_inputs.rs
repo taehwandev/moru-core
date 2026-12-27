@@ -1,5 +1,5 @@
 //! owner: conservative content binding for a separate shared review-rules checkout.
-//! allowed imports: capsule worktree signature, std filesystem/collections, SHA-256 and JSON.
+//! allowed imports: capsule worktree signature, std, Darwin descriptor queries, SHA-256 and JSON.
 //! forbidden imports: Git mutations, lifecycle authority, policy overrides and network.
 //! callers/tests: agent_review_rules_inputs and review rules digest parity fixtures.
 //! verification: dual SHA-256 digests, TOCTOU lstat stability and symlink/budget rejection.
@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeSet, HashSet},
     fs,
-    io::ErrorKind,
+    io::{ErrorKind, Read},
     os::unix::fs::MetadataExt,
     path::{Component, Path, PathBuf},
 };
@@ -78,12 +78,13 @@ impl ReviewRulesInputs {
             }
         }
         let mut budget = MAX_RULES_BYTES;
+        let mut buffer = Vec::new();
         for name in &paths {
             let included = !Self::admission_or_test(name);
             if !included && protected.is_none() {
                 continue;
             }
-            let Some((value, executable)) = Self::hash_file(&rules_resolved, name, &mut budget) else {
+            let Some((value, executable)) = Self::hash_file(&rules_resolved, name, &mut budget, &mut buffer) else {
                 return Some(Self::none_result());
             };
             let mut entry = Vec::with_capacity(name.len() + 1 + value.len());
@@ -109,8 +110,12 @@ impl ReviewRulesInputs {
             "protected": protected.map(|hasher| format!("{:x}", hasher.finalize())),
         }))
     }
+}
 
-    fn hash_file(rules: &Path, name: &str, budget: &mut i64) -> Option<(Vec<u8>, bool)> {
+impl ReviewRulesInputs {
+    fn hash_file(
+        rules: &Path, name: &str, budget: &mut i64, buffer: &mut Vec<u8>,
+    ) -> Option<(Vec<u8>, bool)> {
         let rel = Path::new(name);
         if rel.is_absolute() || rel.components().any(|part| matches!(part, Component::ParentDir)) {
             return None;
@@ -120,20 +125,31 @@ impl ReviewRulesInputs {
             Err(err) if err.kind() == ErrorKind::NotFound => Some((b"deleted\0".to_vec(), false)),
             Err(_) => None,
             Ok(info) => {
-                let parent = path.parent()?;
-                if !info.file_type().is_file() || parent.canonicalize().ok().as_deref() != Some(parent) {
+                if !info.file_type().is_file() {
                     return None;
                 }
                 *budget -= i64::try_from(info.size()).ok()?;
                 if *budget < 0 {
                     return None;
                 }
-                let bytes = fs::read(&path).ok()?;
-                let after = fs::symlink_metadata(&path).ok()?;
-                if Self::stat_key(&info) != Self::stat_key(&after) {
+                let mut file = Self::open_regular(&path)?;
+                if Self::stat_key(&info) != Self::stat_key(&file.metadata().ok()?) {
                     return None;
                 }
-                let content = Sha256::digest(&bytes);
+                let len = usize::try_from(info.size()).ok()?;
+                if buffer.len() <= len {
+                    buffer.resize(len + 1, 0);
+                }
+                // One extra byte detects growth. Never digest a short read or a stale tail.
+                if file.read(&mut buffer[..=len]).ok()? != len {
+                    return None;
+                }
+                let after = fs::symlink_metadata(&path).ok()?;
+                // Python's stat_result tuple also compares whole-second access times.
+                if Self::stat_key(&info) != Self::stat_key(&after) || info.atime() != after.atime() {
+                    return None;
+                }
+                let content = Sha256::digest(&buffer[..len]);
                 let mut encoded = format!("{}\0", info.mode() & 0o7777).into_bytes();
                 encoded.extend_from_slice(content.as_slice());
                 Some((encoded, (info.mode() & 0o111) != 0))
@@ -141,6 +157,41 @@ impl ReviewRulesInputs {
         }
     }
 
+    fn open_regular(path: &Path) -> Option<fs::File> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let parent = path.parent()?;
+        let mut options = fs::File::options();
+        options.read(true);
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::{fd::AsRawFd, unix::ffi::OsStrExt};
+            // Refuse links at every component, including the leaf. Check the
+            // kernel's spelling as well, even on a case-insensitive volume.
+            let opened = options.custom_flags(libc::O_NOFOLLOW_ANY | libc::O_NONBLOCK).open(path);
+            match opened {
+                Ok(file) => {
+                    let mut full = [0u8; libc::PATH_MAX as usize];
+                    // SAFETY: file owns the live descriptor and F_GETPATH writes
+                    // at most PATH_MAX bytes to the supplied writable buffer.
+                    let rc = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETPATH, full.as_mut_ptr()) };
+                    if rc == 0 && full.split(|b| *b == 0).next() == Some(path.as_os_str().as_bytes()) {
+                        return Some(file);
+                    }
+                    // A hard link may report a different name.
+                    return (parent.canonicalize().ok()? == parent).then_some(file);
+                }
+                Err(err) if matches!(err.raw_os_error(), Some(libc::EINVAL | libc::ENOTSUP)) => {}
+                Err(_) => return None,
+            }
+        }
+        if parent.canonicalize().ok()? != parent {
+            return None;
+        }
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path).ok()
+    }
+}
+
+impl ReviewRulesInputs {
     fn none_result() -> Value {
         json!({"digest": Value::Null, "protected": Value::Null})
     }
@@ -231,6 +282,46 @@ impl ReviewRulesInputs {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn reads_each_file_even_after_mtime_restore_and_refuses_links() {
+        let dir = std::env::temp_dir().canonicalize().unwrap()
+            .join(format!("review-input-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("entry");
+        let mut buffer = vec![42; 512];
+        let mut read = |name: &str, mut budget: i64| {
+            ReviewRulesInputs::hash_file(&dir, name, &mut budget, &mut buffer)
+        };
+        fs::write(&path, b"first").unwrap();
+        let modified = path.metadata().unwrap().modified().unwrap();
+        let first = read("entry", 5).unwrap();
+        fs::write(&path, b"other").unwrap();
+        fs::File::options().write(true).open(&path).unwrap().set_modified(modified).unwrap();
+        let second = read("entry", 5).unwrap();
+        assert_ne!(first, second);
+        assert!(second.0.ends_with(&Sha256::digest(b"other")));
+        assert!(read("entry", 4).is_none());
+        let times = fs::FileTimes::new().set_accessed(std::time::UNIX_EPOCH);
+        fs::File::options().write(true).open(&path).unwrap().set_times(times).unwrap();
+        let before = path.metadata().unwrap().atime();
+        let observed = read("entry", 5);
+        // Some filesystems never update access times on read.
+        if path.metadata().unwrap().atime() != before {
+            assert!(observed.is_none());
+        } else {
+            assert_eq!(observed.unwrap(), second);
+        }
+        fs::write(&path, b"").unwrap();
+        assert!(read("entry", 0).unwrap().0.ends_with(&Sha256::digest(b"")));
+        symlink(&path, dir.join("link")).unwrap();
+        symlink(&dir, dir.join("parent")).unwrap();
+        assert!(read("link", 5).is_none());
+        assert!(read("parent/entry", 5).is_none());
+        assert!(read("../entry", 5).is_none());
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn classifies_optional_documents_and_admission_paths() {
