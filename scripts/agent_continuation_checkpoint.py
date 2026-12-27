@@ -9,6 +9,7 @@ each lifecycle transition, and -- best effort only -- at Stop.
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -26,6 +27,7 @@ from agent_continuation_packet import (
 from agent_continuation_store import (
     IgnoreSnapshot,
     boundary_failures,
+    checkpoint_ignore_scope,
     continuation_path,
     read_continuation_packet,
     write_continuation_packet,
@@ -95,6 +97,7 @@ def _write_continuation_checkpoint(
     mutation: dict[str, Any] | None = None,
     last_completed: str | None = None,
     finalize_completed: bool = False,
+    share_locked_ignore: bool = False,
 ) -> dict[str, Any]:
     """Rewrite the whole packet for one checkpoint and return it.
 
@@ -195,17 +198,10 @@ def _write_continuation_checkpoint(
         project, run_id, kind, base, pending, mutation, porcelain=observed.closing if observed else None
     )
     _write_owned_checkpoint(
-        project,
-        run_id,
-        record,
-        packet,
-        baseline=baseline,
-        editing=editing,
-        expected_packet_generation=None
-        if kind == "initial"
-        else int(base.get("generation") or 0),
-        finalize_completed=finalize_completed,
-        reconcile=kind == "reconcile",
+        project, run_id, record, packet, baseline=baseline, editing=editing,
+        expected_packet_generation=None if kind == "initial" else int(base.get("generation") or 0),
+        finalize_completed=finalize_completed, reconcile=kind == "reconcile",
+        share_locked_ignore=share_locked_ignore and kind == "lifecycle",
     )
     return packet
 
@@ -476,11 +472,15 @@ def _write_owned_checkpoint(
     finalize_completed: bool,
     editing: bool = False,
     reconcile: bool = False,
+    share_locked_ignore: bool = False,
 ) -> None:
     """Compare owner/generation and replace the packet under one registry lock."""
 
     path = registry_path(project)
-    with project_state_lock(project), state_lock(path):
+    # Verify's predecessor and candidate have the same local path. Start
+    # reuse only under both locks. Opening the directory still clears it.
+    scope = checkpoint_ignore_scope() if share_locked_ignore else nullcontext()
+    with project_state_lock(project), state_lock(path), scope:
         payload = read_registry_state(path)
         current = next((run for run in payload["runs"] if run.get("run_id") == run_id), None)
         if current is None:
