@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -47,6 +48,9 @@ SETTLED_RUN_STATES = frozenset({"completed", "cancelled"})
 STALE_RUN_STATES = frozenset({"interrupted", "blocked", "failed"})
 _REAL_SUBPROCESS_RUN = subprocess.run
 _GIT_ENV_OVERRIDES = ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE")
+_HQ_TERMINAL = frozenset({"done", "failed", "stopped", "superseded", "cancelled"})
+_HQ_RUN_ID = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._:-]{0,127}")
+_MAX_HQ_CHAIN = 20
 
 
 def _fast_worktree_roots(project: Path) -> list[Path] | None:
@@ -209,13 +213,101 @@ def unsettled_run_states(checkout: Path) -> list[str]:
     return sorted(states)
 
 
+def _read_hq_continuation_record(path: Path) -> dict:
+    if path.parent.is_symlink() or path.is_symlink() or not path.is_file():
+        return {}
+    try:
+        if path.stat().st_size > 256 * 1024:
+            return {}
+        row = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    return row if isinstance(row, dict) else {}
+
+
+def _hq_processed_receipts(folder: Path) -> list[dict]:
+    receipts = []
+    for path in folder.glob("subreq-*.processed.json"):
+        row = _read_hq_continuation_record(path)
+        if row and row.get("reqId") == path.name.removesuffix(".processed.json"):
+            receipts.append(row)
+    return receipts
+
+
+def _hq_finished_continuation(work: Path, status: Path, row: dict, receipts: list[dict]) -> bool:
+    """Prove a paused attempt handed off this checkout to a verified completion."""
+    history = status.parent.parent
+    project = str(work.parents[2])
+    run_id = status.parent.name
+    inbox = row.get("inboxId")
+    if history.is_symlink() or history.parent.is_symlink() or _read_hq_continuation_record(status) != row:
+        return False
+    seen: set[str] = set()
+    while len(seen) < _MAX_HQ_CHAIN:
+        if (run_id in seen or row.get("runId") != run_id or row.get("workDir") != str(work)
+                or row.get("targetRepo") != project or row.get("inboxId") != inbox
+                or row.get("hqTaskId") != work.name.removeprefix("hq-")):
+            return False
+        previous = row.get("previousRunId")
+        # Require a single accepted request for the run, with no competing successor for the same link.
+        matching = [receipt for receipt in receipts if receipt.get("runId") == run_id
+                    or (previous and receipt.get("previousRunId") == previous)]
+        if len(matching) != 1:
+            return False
+        receipt = matching[0]
+        requester = receipt.get("requestingProject")
+        # Older same-project receipts omit targetRepo and name the default in requestingProject.
+        target = receipt.get("targetRepo")
+        if target is None:
+            target = requester
+        if (receipt.get("runId") != run_id or receipt.get("previousRunId") != previous
+                or receipt.get("workDir") != str(work) or target != project
+                or requester not in (None, project) or receipt.get("inboxId") != inbox):
+            return False
+        state = row.get("state")
+        if state != "paused" and state not in _HQ_TERMINAL:
+            return False
+        finished = datetime.fromisoformat(row.get("finishedAt", "").replace("Z", "+00:00"))
+        if finished.tzinfo is None:
+            return False
+        next_id = row.get("continuedBy")
+        if next_id in (None, ""):
+            finish = row.get("coreFinish")
+            return (state == "done" and row.get("closeout") == "finished"
+                    and isinstance(finish, dict) and finish.get("verified") is True)
+        if not isinstance(next_id, str) or not _HQ_RUN_ID.fullmatch(next_id):
+            return False
+        successor = _read_hq_continuation_record(history / next_id / "status.json")
+        if successor.get("previousRunId") != run_id:
+            return False
+        started = datetime.fromisoformat(successor.get("startedAt", "").replace("Z", "+00:00"))
+        if started.tzinfo is None or finished > started:
+            return False
+        seen.add(run_id)
+        run_id, row = next_id, successor
+    return False
+
+
+def _live_hq_worker(pid: object) -> bool:
+    # ownerPid belongs to the shared dispatcher; only pid identifies this worker.
+    if type(pid) is not int or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    return True
+
+
 def hq_checkout_removal_hazard(checkout: Path) -> str:
     """Protect HQ attempts even before the checkout has a local run registry."""
     work = checkout.resolve()
     if work.parent.name != "worktrees" or work.parent.parent.name != ".moru":
         return ""
     history = work.parent.parent / "hq" / "runs"
-    terminal = {"done", "failed", "stopped", "superseded", "cancelled"}
+    receipts = None
     try:
         for status in history.glob("*/status.json"):
             try:
@@ -227,24 +319,28 @@ def hq_checkout_removal_hazard(checkout: Path) -> str:
             work_dir = row.get("workDir")
             if work_dir != str(work) and (work_dir or work.name != f"hq-{row.get('hqTaskId')}"):
                 continue
-            if row.get("state") not in terminal:
+            state = row.get("state")
+            if state == "paused" and row.get("continuedBy"):
+                if receipts is None:
+                    receipts = _hq_processed_receipts(history.parent / "sub-requests")
+                if not _hq_finished_continuation(work, status, row, receipts):
+                    return "it holds an unsettled HQ run"
+                pid = row.get("pid")
+                if type(pid) is not int or pid <= 0:
+                    return "HQ checkout activity could not be verified"
+                if _live_hq_worker(pid):
+                    return "a live process owns this HQ worktree"
+                continue
+            if state not in _HQ_TERMINAL:
                 return "it holds an unsettled HQ run"
             stamp = row.get("updatedAt") or row.get("finishedAt")
             if stamp:
                 updated = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
                 if datetime.now(timezone.utc) - updated > timedelta(minutes=30):
                     continue
-            # ownerPid belongs to the shared dispatcher; only pid identifies this worker.
-            pid = row.get("pid")
-            if type(pid) is int and pid > 0:
-                try:
-                    os.kill(pid, 0)
-                except ProcessLookupError:
-                    continue
-                except PermissionError:
-                    pass
+            if _live_hq_worker(row.get("pid")):
                 return "a live process owns this HQ worktree"
-    except (OSError, ValueError, TypeError, AttributeError):
+    except (OSError, ValueError, TypeError, AttributeError, OverflowError):
         return "HQ checkout activity could not be verified"
     return ""
 

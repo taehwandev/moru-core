@@ -254,6 +254,8 @@ class TargetProtectionTests(unittest.TestCase):
             f"printf '%s\\n' 'fix (this); # now\nsecond line' | {intake}",
             f"echo 'fix it' | {intake}",
             start + heredoc,
+            *(f"{start} --effort {level}{heredoc}" for level in ("low", "medium", "high", "xhigh")),
+            f"{start} --effort=high{heredoc}",
             f"printf '%s' 'brief' | {start} --approved-effect external_write --requested-effect external_write",
             f"{prefix} start --for leadreq-test --runtime codex --brief-file note",
             f"{prefix} followup --run hqrun-test --brief-file -{heredoc}",
@@ -281,6 +283,11 @@ class TargetProtectionTests(unittest.TestCase):
 
         followup = f"{prefix} followup --run hqrun-test --brief-file -"
         rejected = [moved(command, other) for command in (intake + heredoc, start + heredoc, followup + heredoc)]
+        rejected.extend(f"{start} {extra}{heredoc}" for extra in (
+            "--effort", "--effort=", "--effort max", "--effort=unknown", "--effor high",
+            "--effort high --allow-raw-agents", "--effort high --approved-effect unknown",
+        ))
+        rejected.append(f"{followup} --effort high{heredoc}")
         rejected.extend(f"{followup} --runtime {value}{heredoc}" for value in (
             "unknown", "agy --allow-raw-agents", "codex --target /another", "claude && touch unexpected",
         ))
@@ -351,7 +358,8 @@ class TargetProtectionTests(unittest.TestCase):
                 hq.unlink()
             else:
                 hq.write_text(replacement)
-            for command in (intake + heredoc, start + heredoc, followup + heredoc, f"echo a | {intake}"):
+            for command in (intake + heredoc, start + heredoc, f"{start} --effort high{heredoc}",
+                            followup + heredoc, f"echo a | {intake}"):
                 with self.subTest(command=command, owner=replacement):
                     self.assertIsNone(gate.hq_lead_effect(command))
                     # A pipe outside the proof is left to the runtime's own permission flow.

@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import agent_sub_run as sub  # noqa: E402
 import test_agent_sub_run as base  # noqa: E402
+from agent_repository_checkouts import checkout_removal_hazard, hq_checkout_removal_hazard  # noqa: E402
 
 
 class SubRunDeadlockTests(unittest.TestCase):
@@ -67,6 +68,100 @@ class SubRunDeadlockTests(unittest.TestCase):
                     self.assertFalse(sub.retire_finished_checkout(self.project, run)["worktreeRemoved"])
                 self.assertTrue(work.is_dir())
                 self.assertTrue(other.is_dir())
+
+    def paused_continuation(self, work):
+        identity = {"workDir": str(work), "targetRepo": str(self.project), "inboxId": "leadreq-h"}
+        branch = "hq/subreq-9"
+        root = {**identity, "hqTaskId": "subreq-9", "runId": "hqrun-9", "state": "paused",
+                "continuedBy": "hqrun-10", "finishedAt": "2026-01-01T01:00:00Z", "pid": 100}
+        middle = {**root, "runId": "hqrun-10", "state": "done", "previousRunId": "hqrun-9",
+                  "startedAt": "2026-01-01T02:00:00Z", "finishedAt": "2026-01-01T03:00:00Z",
+                  "continuedBy": "hqrun-11", "closeout": "not_finished"}
+        end = {**middle, "runId": "hqrun-11", "previousRunId": "hqrun-10", "continuedBy": None,
+               "startedAt": "2026-01-01T04:00:00Z", "finishedAt": "2026-01-01T05:00:00Z",
+               "closeout": "finished", "coreFinish": {"verified": True}}
+        for row in (root, middle, end):
+            num = row["runId"].rsplit("-", 1)[1]
+            self.write_json(f"sub-requests/subreq-{num}.processed.json", {
+                **identity, "reqId": f"subreq-{num}", "runId": row["runId"], "branch": branch,
+                "previousRunId": row.get("previousRunId"),
+            })
+            self.write_json(f"runs/{row['runId']}/status.json", row)
+        return root, middle, end
+
+    def test_retire_inspection_accepts_a_verified_continuation_without_rewriting_history(self):
+        work = self.retire_setup()
+        self.paused_continuation(work)
+        receipt_path = "sub-requests/subreq-9.processed.json"
+        receipt = json.loads((self.hq / receipt_path).read_text())
+        del receipt["targetRepo"]
+        self.write_json(receipt_path, {**receipt, "requestingProject": str(self.project)})
+        records = list((self.hq / "runs").glob("*/status.json")) + list((self.hq / "sub-requests").glob("*.json"))
+        before = {path: path.read_bytes() for path in records}
+        with patch("agent_repository_checkouts.os.kill", side_effect=ProcessLookupError):
+            self.assertEqual("", hq_checkout_removal_hazard(work))
+            for run_id in ("hqrun-9", "hqrun-11"):
+                result = sub.retire_finished_checkout(self.project, run_id, inspect_only=True)
+                self.assertEqual("retirement deferred", result["kept"])
+                self.assertFalse(result["worktreeRemoved"])
+        self.assertEqual(before, {path: path.read_bytes() for path in records})
+        self.assertTrue(work.is_dir())
+
+    def test_unproven_paused_continuation_keeps_the_checkout(self):
+        work = self.retire_setup()
+        end_path = "runs/hqrun-11/status.json"
+        receipt_path = "sub-requests/subreq-11.processed.json"
+        cases = (
+            (end_path, {"state": "running"}), (end_path, {"state": "new_unknown_state"}),
+            (end_path, {"state": "failed"}), (end_path, {"closeout": "not_finished"}),
+            (end_path, {"coreFinish": {"verified": False}}), (end_path, {"continuedBy": "hqrun-9"}),
+            (end_path, {"continuedBy": "missing"}), (end_path, {"runId": "mismatched"}),
+            (end_path, {"previousRunId": "unrelated"}), (end_path, {"inboxId": "leadreq-other"}),
+            (end_path, {"startedAt": "2026-01-01T01:00:00Z"}),
+            (end_path, {"workDir": str(work.with_name("other"))}), (end_path, None),
+            (receipt_path, {"workDir": str(work.with_name("other"))}),
+            (receipt_path, {"targetRepo": None}),
+            (receipt_path, {"targetRepo": str(self.project / "other"), "requestingProject": str(self.project)}),
+            (receipt_path, {"requestingProject": str(self.project / "other")}), (receipt_path, None),
+        )
+        for relative, change in cases:
+            with self.subTest(record=relative, change=change):
+                self.paused_continuation(work)
+                path = self.hq / relative
+                if change is None:
+                    path.unlink()
+                else:
+                    self.write_json(relative, {**json.loads(path.read_text()), **change})
+                with patch("agent_repository_checkouts.os.kill", side_effect=ProcessLookupError):
+                    self.assertEqual("it holds an unsettled HQ run", hq_checkout_removal_hazard(work))
+                    self.assertFalse(sub.retire_finished_checkout(self.project, "hqrun-9",
+                                                                  inspect_only=True)["worktreeRemoved"])
+
+    def test_competing_accepted_followup_keeps_the_checkout(self):
+        work = self.retire_setup()
+        self.paused_continuation(work)
+        receipt = json.loads((self.hq / "sub-requests/subreq-11.processed.json").read_text())
+        self.write_json("sub-requests/subreq-12.processed.json",
+                        {**receipt, "reqId": "subreq-12", "runId": "hqrun-12"})
+        with patch("agent_repository_checkouts.os.kill", side_effect=ProcessLookupError):
+            self.assertEqual("it holds an unsettled HQ run", hq_checkout_removal_hazard(work))
+
+    def test_verified_paused_continuation_preserves_other_checkout_hazards(self):
+        work = self.retire_setup()
+        self.paused_continuation(work)
+        with patch("agent_repository_checkouts.os.kill", return_value=None):
+            self.assertIn("live process", hq_checkout_removal_hazard(work))
+        with patch("agent_repository_checkouts.os.kill", side_effect=ProcessLookupError):
+            (work / "scratch.txt").write_text("in progress")
+            self.assertIn("uncommitted or untracked changes", checkout_removal_hazard(work))
+            self.git(work, "add", "scratch.txt")
+            self.git(work, "-c", "user.email=t@e", "-c", "user.name=t", "commit", "-qm", "worker")
+            result = sub.retire_finished_checkout(self.project, "hqrun-11", inspect_only=True)
+            self.assertEqual(sub.UNMERGED_CHECKOUT, result["kept"])
+            self.git(self.project, "merge", "--ff-only", "hq/subreq-9")
+            (work / ".moru/run-registry.json").write_text('{"runs": [{"state": "running"}]}')
+            result = sub.retire_finished_checkout(self.project, "hqrun-11", inspect_only=True)
+            self.assertIn("unsettled Moru run (running)", result["kept"])
 
     def test_an_earlier_run_that_does_not_link_forward_is_not_part_of_the_chain(self):
         self.retire_setup()
