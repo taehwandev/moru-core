@@ -959,12 +959,17 @@ def _registered_evidence_candidates(
                 return None
             with os.scandir(directory):
                 pass
-            candidate = _run_evidence_candidate(project, run)
-            if candidate is None or candidate.is_symlink():
+            # The caller resolved the project and we just checked the run id.
+            # A literal basename resolving to this exact path proves the
+            # run-local shape without rebuilding and resolving both parents.
+            if not _safe_evidence_name(run):
+                return None
+            candidate = directory / str(run["evidence_name"])
+            if not candidate.is_file() or candidate.is_symlink() or candidate.resolve() != candidate:
                 return None
             if evidence_binding_key(project, candidate) != key:
                 return None
-            candidates.append(candidate.resolve())
+            candidates.append(candidate)
     except OSError:
         return None
     # Recursive discovery sorts directories; settled timestamp ties keep that

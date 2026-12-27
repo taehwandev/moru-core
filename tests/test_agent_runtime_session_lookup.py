@@ -198,5 +198,47 @@ class RegisteredEvidenceLookupTests(unittest.TestCase):
             self.assertEqual(worker, runtime.resolve_runtime_evidence(self.project, self.session))
 
 
+class CanonicalClaimTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.project = Path(temp.name).resolve()
+        self.path = self.project / ".moru/runs" / ("a" * 32) / "preflight.json"
+        self.path.parent.mkdir(parents=True)
+        self.path.write_text("{}")
+        self.claim = {"run_id": self.path.parent.name, "evidence_name": self.path.name}
+        self.key = evidence_binding_key(self.project, self.path)
+
+    def candidates(self):
+        return runtime._registered_evidence_candidates(self.project, {self.key: self.claim})
+
+    def test_one_path_check_and_one_binding_check_per_claim(self):
+        calls = []
+        resolve = Path.resolve
+
+        def record(path, *args, **kwargs):
+            calls.append(path)
+            return resolve(path, *args, **kwargs)
+
+        with patch.object(Path, "resolve", record):
+            self.assertEqual((self.path,), self.candidates())
+        self.assertLessEqual(calls.count(self.path), 2)
+        self.assertLessEqual(calls.count(self.project), 1)
+
+    def test_redirected_state_with_matching_external_key_requires_discovery(self):
+        state = self.project / ".moru"
+        storage = self.project / "elsewhere"
+        state.rename(storage)
+        state.symlink_to(storage, target_is_directory=True)
+        self.key = evidence_binding_key(self.project, self.path)
+        self.assertIsNone(self.candidates())
+
+    def test_non_basenames_cannot_supply_a_direct_claim_even_with_the_right_key(self):
+        for name in ("", "./preflight.json", str(self.path), "../" + self.path.parent.name + "/preflight.json"):
+            with self.subTest(name=name):
+                self.claim["evidence_name"] = name
+                self.assertIsNone(self.candidates())
+
+
 if __name__ == "__main__":
     unittest.main()
