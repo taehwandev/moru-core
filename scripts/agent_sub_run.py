@@ -80,6 +80,7 @@ _EFFECT_RANK = {name: idx for idx, name in enumerate(EFFECTS)}
 DONE_STATES = ("done", "failed")
 MAX_SUMMARY_CHARS = 4000
 UNMERGED_CHECKOUT = "branch has commits not merged into the project HEAD"
+_UNPROVEN_CHANGES = "local changes or ignored files lack safe retirement proof"
 SYSTEM_WAIT_REASONS = frozenset({"madang_pending", "madang_receipt_write_failed"})
 
 
@@ -1091,9 +1092,8 @@ def _checkout_leftovers(work: Path, *, renames: bool = True) -> list[str]:
     return checkout_leftovers(work, git)
 
 
-def _leftovers_published(work: Path, ref: str | None, leftovers: list[str]) -> bool:
+def _leftovers_match(work: Path, ref: str | None, leftovers: list[str]) -> bool:
     """True when every change left in the checkout already has that content on the integration branch."""
-    from agent_aux_worktrees import _cwd_paths
     from agent_checkout_judgment import checkout_content_matches
 
     # Ignored paths, unreadable metadata, hidden index entries and submodules are outside the content comparison.
@@ -1103,7 +1103,23 @@ def _leftovers_published(work: Path, ref: str | None, leftovers: list[str]) -> b
         return False
     if any(entry.startswith(b"160000 ") for entry in _git(work, "ls-files", "--stage", "-z").split(b"\0")):
         return False
-    return checkout_content_matches(work, ref) and not any(cwd.is_relative_to(work) for cwd in _cwd_paths())
+    return checkout_content_matches(work, ref)
+
+
+def _leftovers_published(work: Path, ref: str | None, leftovers: list[str]) -> bool:
+    from agent_aux_worktrees import _cwd_paths
+
+    return _leftovers_match(work, ref, leftovers) and not any(cwd.is_relative_to(work) for cwd in _cwd_paths())
+
+
+def _still_unpublished(work: Path, ref: str | None, status: dict[str, Any]) -> bool:
+    """Use a previous refusal only to choose which check to run first."""
+    prior = status.get("checkoutRetirement")
+    if (not isinstance(prior, dict) or prior.get("worktreeRemoved") is not False
+            or prior.get("kept") != _UNPROVEN_CHANGES):
+        return False
+    leftovers = _checkout_leftovers(work, renames=False)
+    return bool(leftovers) and not _leftovers_match(work, ref, leftovers)
 
 
 def _retire_landed_checkout(root: Path, work: Path, branch: str, base: str, patch: bytes,
@@ -1458,7 +1474,8 @@ def retire_finished_checkout(project: Path, run_id: str, *, inspect_only: bool =
         release = branch.startswith("release/")
         if release and not local_release_is_integrated(target_root, branch, head):
             return kept("release branch is remote-backed or lacks verified integration")
-        if not retirement_evidence(target_root, head, default_integration_ref(target_root), branch):
+        ref = default_integration_ref(target_root)
+        if not retirement_evidence(target_root, head, ref, branch):
             return kept(UNMERGED_CHECKOUT)
         from agent_repository_checkouts import checkout_removal_hazard
         reason = checkout_removal_hazard(work_dir, count_changes=False)
@@ -1476,10 +1493,15 @@ def retire_finished_checkout(project: Path, run_id: str, *, inspect_only: bool =
         from agent_aux_worktrees import nested_retention_reason
         if nested := nested_retention_reason(work_dir):
             return kept(nested)
-        removed = _retire_landed_checkout(target_root, work_dir, branch, head, b"", receipt_current=receipt_current)
+        # All specific refusals and nested cleanup take precedence. Only a fresh
+        # mismatch can bypass the second integration and activity checks.
+        keep = (not release and work_dir.parent == target_root / ".moru/worktrees"
+                and _still_unpublished(work_dir, ref, status))
+        removed = not keep and _retire_landed_checkout(
+            target_root, work_dir, branch, head, b"", receipt_current=receipt_current)
         _sweep_archives(target_root)
         if not removed and work_dir.is_dir() and _checkout_leftovers(work_dir):
-            return kept("local changes or ignored files lack safe retirement proof")
+            return kept(_UNPROVEN_CHANGES)
         return {"runId": run_id, "worktreeRemoved": removed, **({} if removed else {"kept": "dirty, locked or holds unmerged work"})}
     except _OutsideLeaderProject:
         return kept("checkout verification failed: outside the leader project. "
