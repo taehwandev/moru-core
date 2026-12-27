@@ -230,6 +230,12 @@ impl<'a> Submission<'a> {
         }
         if claude {
             claude_candidate(project, session, data)?;
+            // Only reject here. Skip large histories to avoid reading them twice.
+            // Finish still checks all claims under lock after source verification.
+            let registry = project.join(".moru/run-registry.json");
+            if fs::symlink_metadata(registry).is_ok_and(|m| m.is_file() && m.len() <= 4096) {
+                drop(StopState::prompt_history(project, session, !answer)?);
+            }
         }
         Some(Submission {
             project,
@@ -243,29 +249,23 @@ impl<'a> Submission<'a> {
     }
 
     pub(super) fn finish(self, core: &Path) -> Option<i32> {
-        let Submission {
-            project,
-            session,
-            claude,
-            data,
-            prompt,
-            preserve,
-            answer,
-        } = self;
+        let project = self.project;
+        let session = self.session;
+        let prompt = self.prompt;
         let state = state_root()?;
         prompt_index(project, &state, session)?;
-        let _locks = StopState::prompt_history(project, session, claude && !answer)?;
-        let notice = if claude {
-            no_rejection(data, session)?;
+        let _locks = StopState::prompt_history(project, session, self.claude && !self.answer)?;
+        let notice = if self.claude {
+            no_rejection(self.data, session)?;
             let digest = route_seen(core, project, session)?;
-            answer.then(|| format!(
+            self.answer.then(|| format!(
                 "Moru workflow route `triage`: read-only answer_first (unchanged; digest {}). No lifecycle needed unless editing.\n",
                 &digest[..12]
             ))
         } else {
             None
         };
-        if prompt.is_empty() || preserve {
+        if prompt.is_empty() || self.preserve {
             return Some(0);
         }
         let directory = state.join("session-requests");
@@ -286,7 +286,7 @@ impl<'a> Submission<'a> {
         // record_request uses no lock. The unified entry records first in the
         // advisory and again in deliver. Never replay after the first creation.
         record(&path, &temp, &quoted)?;
-        if claude {
+        if self.claude {
             let _ = record(&path, &temp, &quoted);
         }
         if let Some(line) = notice {
