@@ -79,13 +79,67 @@ def _native_scope_binding(
     return None
 
 
+_DIFF_OPTIONS = ("--binary", "--no-ext-diff", "--no-textconv", "--no-renames")
+
+
+def snapshot_inventory(git, project: Path, paths: list[str]) -> tuple[set[str], set[str], list[bytes]]:
+    """Read untracked names with either scoped tracked names or the whole index.
+
+    Keep stage records intact until the working bytes have been read. Only
+    the index check needs to split them, even when rules share the project.
+    """
+    mode = "--cached" if paths else "--stage"
+    raw = git(project, "ls-files", "-t", mode, "--others", "--exclude-standard", "-z", "--", *paths)
+    entries = raw.split(b"\0")
+    if entries.pop():
+        raise ValueError("truncated review inventory")
+    tracked, untracked, index = set(), set(), []
+    for entry in entries:
+        tag, _, value = entry.partition(b" ")
+        if not value:
+            raise ValueError("missing review inventory name")
+        if tag == b"?":
+            untracked.add(os.fsdecode(value))
+            continue
+        if tag not in (b"H", b"S", b"M"):
+            raise ValueError("unknown review inventory tag")
+        if paths:
+            tracked.add(os.fsdecode(value))
+        else:
+            index.append(value)
+    return tracked, untracked, index
+
+
+def verify_snapshot_index(index: list[bytes], staged: set[bytes], files: dict) -> set[bytes]:
+    """Check all stages, then require every staged entry to match working bytes."""
+    indexed = set()
+    for entry in index:
+        if not entry:
+            continue
+        metadata, name = entry.split(b'\t', 1)
+        if not name:
+            raise ValueError("missing review index name")
+        indexed.add(name)
+        mode, oid, stage = metadata.decode().split()
+        if stage != '0':
+            raise ValueError('unmerged review index')
+        if name not in staged:
+            continue
+        record = files.get(os.fsdecode(name))
+        if not record or record['mode'] != mode or record['blob'] != oid:
+            raise ValueError('partially staged review bytes')
+    if any(files.get(os.fsdecode(name)) is not None for name in staged - indexed if name):
+        raise ValueError('staged deletion differs from working bytes')
+    return indexed
+
+
 def scoped_review_binding(project: Path, paths: list[str], *, include_index: bool = False) -> dict:
     if not paths:
         raise ValueError("scoped review requires explicit paths")
     native = _native_scope_binding(project, paths, include_index=include_index)
     if native is not None:
         return native[0]
-    options = ("--binary", "--no-ext-diff", "--no-textconv", "--no-renames")
+    options = _DIFF_OPTIONS
     head = run_git(["git", "rev-parse", "--verify", "--quiet", "HEAD"], cwd=project,
                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if head.returncode not in (0, 1):
@@ -103,22 +157,31 @@ def scoped_review_binding(project: Path, paths: list[str], *, include_index: boo
     else:
         changed = _names(_git(project, "diff", "--name-only", "-z", "--no-renames", "HEAD", "--", *paths))
         diff = _git(project, "diff", *options, "HEAD", "--", *paths)
-    untracked = _names(_git(project, "ls-files", "--others", "--exclude-standard", "-z", "--", *paths))
-    files = sorted(set(changed + _names(_git(
-        project, "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", *paths))))
+    tracked, untracked, _ = snapshot_inventory(_git, project, paths)
+    return _bind_scope(project, paths, tracked, sorted(untracked.union(changed)), diff, unborn, include_index)
+
+
+def snapshot_scope_binding(project: Path, paths: list[str], changed: list[str], tracked: set[str]) -> dict:
+    """For one ReviewReuse observation with HEAD already verified and both name sets read."""
+    diff = _git(project, "diff", *_DIFF_OPTIONS, "HEAD", "--", *paths)
+    return _bind_scope(project, paths, tracked, changed, diff, unborn=False, include_index=False)
+
+
+def _bind_scope(project, paths, tracked, changed_paths, diff, unborn, include_index):
+    files = sorted(tracked.union(changed_paths))
     branch = _git(project, "symbolic-ref", "--short", "HEAD").decode().strip() if unborn else _git(project, "rev-parse", "--abbrev-ref", "HEAD").decode().strip()
     binding = {
         "branch": branch,
         "input_paths": files,
         "files_sha256": EvidenceInputs.capture(project, files) if files else hashlib.sha256(b"").hexdigest(),
         "diff_sha256": hashlib.sha256(diff).hexdigest(),
-        "changed_paths": sorted(set(changed + untracked)),
+        "changed_paths": changed_paths,
     }
     if branch == "HEAD":
         binding["head"] = _git(project, "rev-parse", "HEAD").decode().strip()
     if include_index:
         binding["index_sha256"] = hashlib.sha256(_git(
-            project, "diff", "--cached", *options, *(() if unborn else ("HEAD",)), "--", *paths)).hexdigest()
+            project, "diff", "--cached", *_DIFF_OPTIONS, *(() if unborn else ("HEAD",)), "--", *paths)).hexdigest()
     return binding
 
 

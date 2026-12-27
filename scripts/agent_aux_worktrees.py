@@ -4,6 +4,14 @@ Allowed imports: stdlib and read-only checkout/state readers.
 Forbidden imports: scheduler mutation and provider execution.
 Callers: HQ dispatcher; verification: test_agent_aux_worktrees.
 """
+from agent_aux_poll import git_output as _git, poll_listing
+
+if __name__ == '__main__':
+    _listing = poll_listing()
+    if _listing == '':
+        print('[]')
+        raise SystemExit(0)
+
 import argparse
 import json
 import os
@@ -20,13 +28,6 @@ from support.global_state import project_state_dir_target
 from support.native_probe_transport import NativeProbe
 
 _PREVIEW_THRESHOLD = 512
-
-
-def _git(root, *args):
-    return subprocess.check_output(
-        ['git', '--no-optional-locks', '-C', str(root), *args],
-        text=True, stderr=subprocess.PIPE, timeout=10,
-    ).strip()
 
 
 def _marker(work):
@@ -191,12 +192,17 @@ def _removal_guard(project, work, block, identity, owner):
 
 
 def reclaim(project, minimum_age=7200, *, dry_run=False, only=None, require_local_owner=False):
-    project = Path(project).resolve()
+    return _reclaim(project, minimum_age, dry_run, only, require_local_owner, None)
+
+
+def _reclaim(path, minimum_age, dry_run, only, require_local_owner, listing):
+    project = Path(path).resolve()
     root = project / '.moru' / 'worktrees'
     rows = []
     if not root.is_dir() or root.resolve() != root:
         return rows
-    listing = _git(project, 'worktree', 'list', '--porcelain', '-z')
+    if listing is None or str(project) != path:
+        listing = _git(project, 'worktree', 'list', '--porcelain', '-z')
     for block in listing.split('\0\0'):
         fields = block.split('\0')
         if not fields[0].startswith('worktree '):
@@ -283,7 +289,7 @@ if __name__ == '__main__':
         record_owner(work, owner, args.run_id)
         print(work)
     else:
-        print(json.dumps(reclaim(args.project, args.minimum_age, dry_run=args.dry_run, only=args.only)))
+        print(json.dumps(_reclaim(args.project, args.minimum_age, args.dry_run, args.only, False, _listing)))
         if not args.dry_run and args.only is None:
             # The HQ tick reads the worktree rows above; archive retirement adds no output.
             try:

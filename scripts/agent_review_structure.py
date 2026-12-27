@@ -46,6 +46,7 @@ from support.native_probe_transport import NativeProbe
 
 CommandRunner = Callable[[list[str], Path], dict[str, Any]]
 _PreviewBaselines = Callable[[Path, list[Path], dict[str, dict[str, Any]]], dict[Path, str]]
+_PreviewDiscovery = Callable[[Path], "dict[str, dict[str, Any]] | None"]
 _MOVE_COPY_OBSERVATIONS = {"diff_deleted_paths", "ls_files_copy_candidates"}
 
 REVIEW_SOURCE_FILE_LINE_LIMIT = 500
@@ -307,6 +308,7 @@ def structure_review(
     review_commits: tuple[str, str] | None = None,
     *,
     preview_baselines: _PreviewBaselines | None = None,
+    preview_discovery: _PreviewDiscovery | None = None,
 ) -> dict[str, Any]:
     source_root = source_project or project
     policy, policy_failures = _resolve_repo_structure_policy(
@@ -316,8 +318,8 @@ def structure_review(
     )
     discovery, paths = changed_source_paths(
         project, run_command, review_paths,
-        review_commits=review_commits,
-        source_project=source_root,
+        review_commits=review_commits, source_project=source_root,
+        preview_discovery=preview_discovery,
         include_net_deletions=True,
         exclude_paths=policy["exclude_paths"],
         exclude_blender_scripts=policy["exclude_blender_scripts"],
@@ -728,6 +730,7 @@ def changed_source_paths(
     include_net_deletions: bool = False,
     exclude_paths: list[str] | tuple[str, ...] = (),
     exclude_blender_scripts: bool = False,
+    preview_discovery: _PreviewDiscovery | None = None,
 ) -> tuple[dict[str, Any], list[Path]]:
     commands: dict[str, Any] = {}
     names: set[str] = set()
@@ -763,7 +766,11 @@ def changed_source_paths(
             exclude_blender_scripts=exclude_blender_scripts,
         )
 
-    acquired = _native_diff(project, run_command, _pathspec_args(review_paths), untracked=True, inspect_head=True)
+    preview = (preview_discovery(project) if preview_discovery and not review_paths
+               and run_command is review_runtime_command else None)
+    acquired = (preview, None) if preview else _native_diff(
+        project, run_command, _pathspec_args(review_paths), untracked=True, inspect_head=True,
+    )
     if acquired is None:
         observations = {}
         head = run_command(["git", "rev-parse", "--verify", "HEAD"], project)

@@ -344,7 +344,7 @@ def runtime_control_kind(tokens: list[str]) -> str | None:
         if label_kind:
             return label_kind
     # -B only disables bytecode writes; never strip -c, -m or arbitrary options.
-    if tokens and _python_interpreter(tokens[0]):
+    if tokens[1:2] == ["-B"] and _python_interpreter(tokens[0]):
         while len(tokens) > 1 and tokens[1] == "-B":
             tokens = [tokens[0], *tokens[2:]]
     # Output options may write arbitrary paths. Reject both assignment syntax
@@ -365,10 +365,14 @@ def runtime_control_kind(tokens: list[str]) -> str | None:
         "project-discover.py", "agent-entry.py",
     )
     trusted_cli_names = ("agent-structure-check.py", "agent-os-status.py", "workflow.py")
+    here = Path(__file__).resolve()
+    # Compare the resolved target, including for symlink aliases. A matching
+    # name only selects which full trust check to run.
     if (
-        (executable_path in {Path(__file__).resolve().with_name(name) for name in shebang_names}
+        (executable_path.name in shebang_names and executable_path.parent == here.parent
          and executable_path.is_file())
-        or any(_is_trusted_moru_script(executable_path, name) for name in trusted_cli_names)
+        or (executable_path.name in trusted_cli_names
+            and _is_trusted_moru_script(executable_path, executable_path.name))
     ):
         tokens = [sys.executable, *tokens]
     # Two tokens is enough for the installer, which takes no subcommand. The
@@ -389,12 +393,11 @@ def runtime_control_kind(tokens: list[str]) -> str | None:
         script = script.resolve()
     except (OSError, ValueError):
         return None
-    here = Path(__file__).resolve()
     if script in {here.with_name("project-discover.py"), here.with_name("agent-entry.py")}:
         return discovery_command_kind(script.stem, tokens[2:])
     if script == here.with_name("codex_operator_review.py"):
         return RUNTIME_CONTROL_KIND if not writes_output else "mutating"
-    context_kind = _local_context_script_kind(script, tokens[2:], writes_output)
+    context_kind = _local_context_script_kind(script, tokens[2:], writes_output, here)
     if context_kind is not None:
         return context_kind
     # The installer is how a runtime is set up, repaired, and re-pointed at its
@@ -413,7 +416,7 @@ def runtime_control_kind(tokens: list[str]) -> str | None:
     # different paths. Anchoring only to this file left that command classified
     # as an ordinary mutation and denied -- the recovery path closed again, by
     # the fix meant to open it.
-    if _is_trusted_moru_script(script, "setup-agent-hooks.py"):
+    if script.name == "setup-agent-hooks.py" and _is_trusted_moru_script(script, script.name):
         return "bootstrap"
     expected = here.with_name("agent-hook.py")
     if script != expected or len(tokens) <= 2:
@@ -429,28 +432,27 @@ def runtime_control_kind(tokens: list[str]) -> str | None:
     return RUNTIME_CONTROL_KIND if tokens[2] in RUNTIME_CONTROL_HOOKS else None
 
 
-def _local_context_script_kind(script: Path, arguments: list[str], writes_output: bool) -> str | None:
+def _local_context_script_kind(script: Path, arguments: list[str], writes_output: bool, here: Path) -> str | None:
     """Canonical local utilities keep their individual, bounded effect contracts."""
-    here = Path(__file__).resolve()
     if script in {here.with_name("live_device.py"), here.with_name("path_claims.py")}:
         return live_context_kind(script.name, arguments)
     if script == here.with_name("agent-mailbox.py"):
         return "mutating" if writes_output else _mailbox_intake_kind(arguments)
     if script == here.with_name("agent_project_memory.py"):
         return "mutating" if writes_output else local_context_kind("project-memory", arguments)
-    if _is_trusted_moru_script(script, "agent-structure-check.py"):
+    if script.name == "agent-structure-check.py" and _is_trusted_moru_script(script, script.name):
         if not writes_output and allowlisted_cli_args(
             arguments, flags=STRUCTURE_CHECK_FLAGS, valued=STRUCTURE_CHECK_VALUED
         ):
             return "read_only"
         return "mutating"
-    if _is_trusted_moru_script(script, "agent-os-status.py"):
+    if script.name == "agent-os-status.py" and _is_trusted_moru_script(script, script.name):
         if not writes_output and allowlisted_cli_args(
             arguments, flags=OS_STATUS_FLAGS, valued=OS_STATUS_VALUED
         ):
             return "read_only"
         return "mutating"
-    if _is_trusted_moru_script(script, "workflow.py"):
+    if script.name == "workflow.py" and _is_trusted_moru_script(script, script.name):
         if not writes_output and workflow_read_only_args(arguments):
             return "read_only"
     return None

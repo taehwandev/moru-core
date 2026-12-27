@@ -11,8 +11,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-// The bridge reads HOME independently of MORU_STATE_HOME. Stop and legacy
-// delivery only prove non-membership. Prompt delivery also checks siblings.
+// The bridge reads HOME independently of MORU_STATE_HOME. Legacy delivery
+// only proves non-membership. Prompt and targeted Stop also check siblings.
 pub(super) fn siblings(project: &Path, prompt: bool) -> Option<Vec<PathBuf>> {
     if env::var_os("MORU_PROJECTS_JSON").is_some_and(|v| !v.is_empty()) {
         return None;
