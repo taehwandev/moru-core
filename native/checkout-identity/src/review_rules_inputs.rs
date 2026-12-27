@@ -24,6 +24,12 @@ const ADMISSION_ONLY: [&str; 5] = [
 
 pub(super) struct ReviewRulesInputs;
 
+#[derive(Debug, PartialEq)]
+enum IndexRow<'a> {
+    Untracked(&'a str),
+    Tracked { name: &'a str, entry: &'a str },
+}
+
 impl ReviewRulesInputs {
     pub(super) fn digests(payload: &Value) -> Option<Value> {
         let project = Path::new(payload.get("project")?.as_str()?);
@@ -51,20 +57,7 @@ impl ReviewRulesInputs {
             }
             _ => (Self::head(&rules_resolved)?, Self::worktree_signature(&rules_resolved)?),
         };
-        let (ls_out, ls_rc) = WorktreeSignature::git(
-            &rules_resolved,
-            &["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-            GIT_BOUND,
-        )?;
-        if ls_rc != 0 {
-            return Some(Self::none_result());
-        }
-        let paths: BTreeSet<String> = String::from_utf8(ls_out)
-            .ok()?
-            .split('\0')
-            .filter(|name| !name.is_empty())
-            .map(str::to_owned)
-            .collect();
+        let mut paths = BTreeSet::new();
         let mut digest = Sha256::new();
         digest.update(b"review-rules-inputs-v1\0");
         let mut protected = (!required_docs.is_empty()).then(|| {
@@ -73,9 +66,20 @@ impl ReviewRulesInputs {
             hasher
         });
         if let Some(prot) = protected.as_mut() {
-            if !Self::bind_git_entries(&rules_resolved, &before, &required_docs, &mut digest, prot)? {
+            if !Self::bind_git_entries(
+                &rules_resolved, &before, &required_docs, &mut digest, prot, &mut paths,
+            )? {
                 return Some(Self::none_result());
             }
+        } else {
+            let (stdout, rc) = WorktreeSignature::git(
+                &rules_resolved, &["ls-files", "-z", "--cached", "--others", "--exclude-standard"], GIT_BOUND,
+            )?;
+            if rc != 0 {
+                return Some(Self::none_result());
+            }
+            let listing = String::from_utf8(stdout).ok()?;
+            paths.extend(listing.split('\0').filter(|name| !name.is_empty()).map(str::to_owned));
         }
         let mut budget = MAX_RULES_BYTES;
         let mut buffer = Vec::new();
@@ -218,23 +222,61 @@ impl ReviewRulesInputs {
         }))?;
         Some(result.get("signature")?.as_str()?.to_owned())
     }
+}
+
+impl ReviewRulesInputs {
+    // A filename can itself look like a stage record. Only Git's -t tag
+    // distinguishes an untracked path, even when it contains tabs or LF.
+    fn index_row(row: &str) -> Option<IndexRow<'_>> {
+        let (tag, entry) = row.split_once(' ')?;
+        if tag == "?" {
+            return (!entry.is_empty()).then_some(IndexRow::Untracked(entry));
+        }
+        let (metadata, name) = entry.split_once('\t')?;
+        let (mode, rest) = metadata.split_once(' ')?;
+        let (oid, stage) = rest.split_once(' ')?;
+        if name.is_empty() || mode.len() != 6 || !mode.bytes().all(|b| matches!(b, b'0'..=b'7'))
+            || !matches!(oid.len(), 40 | 64) || !oid.bytes().all(|b| b.is_ascii_hexdigit())
+            || !matches!((tag, stage), ("H" | "S", "0") | ("M", "1" | "2" | "3"))
+        {
+            return None;
+        }
+        Some(IndexRow::Tracked { name, entry })
+    }
 
     fn bind_git_entries(
         rules: &Path, head: &str, required_docs: &HashSet<&str>,
-        digest: &mut Sha256, protected: &mut Sha256,
+        digest: &mut Sha256, protected: &mut Sha256, paths: &mut BTreeSet<String>,
     ) -> Option<bool> {
-        for args in [vec!["ls-tree", "-rz", head], vec!["ls-files", "--stage", "-z"]] {
+        let tree = ["ls-tree", "-rz", head];
+        let listing = ["ls-files", "--stage", "--others", "--exclude-standard", "-t", "-z"];
+        for args in [tree.as_slice(), listing.as_slice()] {
             let label = [args[0].as_bytes(), b"\0"].concat();
             digest.update(&label);
             protected.update(&label);
-            let (stdout, rc) = WorktreeSignature::git(rules, &args, GIT_BOUND)?;
-            if rc != 0 {
+            let (stdout, rc) = WorktreeSignature::git(rules, args, GIT_BOUND)?;
+            if rc != 0 && args[0] == "ls-tree" {
                 return Some(false);
             }
-            for entry in String::from_utf8(stdout).ok()?.split('\0').filter(|s| !s.is_empty()) {
-                let Some((metadata, name)) = entry.split_once('\t') else {
-                    return Some(false);
+            if rc != 0 || (!stdout.is_empty() && !stdout.ends_with(b"\0")) {
+                return None;
+            }
+            for row in std::str::from_utf8(&stdout).ok()?.split_terminator('\0') {
+                let entry = if args[0] == "ls-files" {
+                    match Self::index_row(row)? {
+                        IndexRow::Untracked(name) => {
+                            paths.insert(name.to_owned());
+                            continue;
+                        }
+                        IndexRow::Tracked { name, entry } => {
+                            paths.insert(name.to_owned());
+                            entry
+                        }
+                    }
+                } else {
+                    row
                 };
+                let (metadata, name) = entry.split_once('\t')?;
                 if !Self::admission_or_test(name) {
                     digest.update(entry.as_bytes());
                     digest.update(b"\0");
@@ -247,7 +289,9 @@ impl ReviewRulesInputs {
         }
         Some(true)
     }
+}
 
+impl ReviewRulesInputs {
     fn admission_or_test(name: &str) -> bool {
         ADMISSION_ONLY.contains(&name) || name.starts_with("tests/")
     }
@@ -321,6 +365,27 @@ mod tests {
         assert!(read("parent/entry", 5).is_none());
         assert!(read("../entry", 5).is_none());
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn inventory_preserves_index_bytes_and_rejects_uncertain_tags() {
+        let name = "H 100644 fake 0\tpath\n?";
+        assert_eq!(ReviewRulesInputs::index_row(&format!("? {name}")), Some(IndexRow::Untracked(name)));
+        for (tag, stage) in [("H", "0"), ("S", "0"), ("M", "1"), ("M", "2"), ("M", "3")] {
+            let entry = format!("100644 {} {stage}\t{name}", "a".repeat(40));
+            assert_eq!(
+                ReviewRulesInputs::index_row(&format!("{tag} {entry}")),
+                Some(IndexRow::Tracked { name, entry: &entry })
+            );
+        }
+        let oid = "a".repeat(64);
+        for row in [
+            "?", "? ", "H unknown", "H 100644 abc 0\tx", &format!("X 100644 {oid} 0\tx"),
+            &format!("M 100644 {oid} 0\tx"), &format!("H 100644 {oid} 2\tx"),
+            &format!("H 100644 {oid} 0\t"), &format!("H 10064X {oid} 0\tx"),
+        ] {
+            assert_eq!(ReviewRulesInputs::index_row(row), None);
+        }
     }
 
     #[test]
