@@ -17,6 +17,54 @@ import agent_sub_run_preflight as creation
 import claude_hq_lead_command as gate
 
 
+class CheckoutPathTests(unittest.TestCase):
+    def test_separate_queries_for_multiline_names(self):
+        for work, common in ((Path("/task\nname"), Path("/repo/.git")),
+                             (Path("/task"), Path("/repo\nname/.git"))):
+            for output, expected in (((str(common), str(work)), True),
+                                     ((str(common), "/foreign"), False),
+                                     (("/foreign", str(work)), False)):
+                with self.subTest(work=work, common=common, output=output), \
+                        patch.object(linked, "_git", side_effect=output) as git:
+                    self.assertEqual(expected, linked._matches_paths(work, common))
+                    self.assertEqual(git.call_args_list[0].args, (
+                        work, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+                    if output[0] == str(common):
+                        self.assertEqual(git.call_args_list[1].args, (work, "rev-parse", "--show-toplevel"))
+
+    def test_malformed_and_foreign_path_answers_are_rejected(self):
+        work, common = Path("/task"), Path("/repo/.git")
+        for answer in ("", "/task", "/repo/.git\n/task", "/task\n/foreign", "/foreign\n/repo/.git",
+                       "/task\n/repo/.git\n", "/task\n/repo/.git\nextra", "/task\r\n/repo/.git"):
+            with self.subTest(answer=answer), patch.object(linked, "_git", return_value=answer) as git:
+                self.assertFalse(linked._matches_paths(work, common))
+                git.assert_called_once()
+        with patch.object(linked, "_git", side_effect=subprocess.CalledProcessError(1, "git")) as git:
+            with self.assertRaises(subprocess.CalledProcessError):
+                linked._matches_paths(work, common)
+            git.assert_called_once()
+
+    def test_real_worktree_uses_one_fresh_path_query_per_inspection(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            work = root / ".moru/worktrees/space and 글"
+            linked._git(root, "init", "-b", "main")
+            linked._git(root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+                        "commit", "--allow-empty", "-m", "base")
+            linked._git(root, "worktree", "add", "-b", "hq/test", str(work), "HEAD")
+            head = linked._git(root, "rev-parse", "HEAD")
+            with patch.object(linked, "_git", wraps=linked._git) as git:
+                for _ in range(2):
+                    self.assertEqual(("hq/test", head), linked.registered_task(root, work))
+            paths = [call.args for call in git.call_args_list
+                     if call.args[0] == work and ("--show-toplevel" in call.args or "--git-common-dir" in call.args)]
+            self.assertEqual([(work, "rev-parse", "--show-toplevel", "--path-format=absolute",
+                               "--git-common-dir")] * 2, paths)
+            linked._git(root, "worktree", "lock", str(work))
+            with self.assertRaises(ValueError):
+                linked.registered_task(root, work)
+
+
 class RegisteredCheckoutTests(unittest.TestCase):
     def git(self, *args, cwd=None):
         return subprocess.run(["git", *args], cwd=cwd or self.root, text=True,
