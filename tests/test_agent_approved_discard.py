@@ -71,6 +71,20 @@ class _Drafts(base._Repository):
 
 
 class ApprovedDiscardTests(_Drafts):
+    def test_directory_watcher_does_not_change_discard_authority(self):
+        code = ("import os,sys; fds=[os.open(p,os.O_RDONLY) for p in sys.argv[1:]]; "
+                "print(len(fds),flush=True); input()")
+        with subprocess.Popen([sys.executable, "-c", code, self.other, self.spare],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE) as watcher:
+            try:
+                self.assertEqual(b"2", watcher.stdout.readline().strip())
+                self.refused(f'git worktree remove --force "{self.spare}"')
+                self.run_admitted(self.remove)
+                self.assertIsNone(watcher.poll())
+                self.assertTrue((self.spare / "notes").exists())
+            finally:
+                watcher.communicate(b"\n")
+
     def test_removes_the_dirty_worktree_then_its_branch(self):
         self.assertIn(self.remove, self.run_info["prompt"])
         self.assertEqual("", self.sentence("git branch -D owner/fix/other"), "its worktree still exists")
