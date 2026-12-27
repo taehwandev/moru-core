@@ -161,8 +161,7 @@ class ReviewReuse:
 
 
 def _publication_candidate(
-    reuse_type: type[ReviewReuse],
-    evidence: Path,
+    reuse_type: type[ReviewReuse], evidence: Path, *, defaults_only: bool = False,
 ) -> dict[str, Any] | None:
     try:
         preflight = reuse_type.read(evidence)
@@ -187,12 +186,13 @@ def _publication_candidate(
         }
         if not isinstance(limits, dict) or set(limits) != expected_limits:
             return None
+        review_input = dict((cached.get('checks') or {}).get('review_input') or {})
+        # Unverified fields can rule out inheritance, never authorize it.
+        if defaults_only and limits['max_changed_paths'] == 25 and not review_input.get('structure_review_evidence'):
+            return None
         args = SimpleNamespace(
-            project=project,
-            rules=rules,
-            evidence=evidence,
-            review_scope=snapshot.get('scope', 'working-tree'),
-            **limits,
+            project=project, rules=rules, evidence=evidence,
+            review_scope=snapshot.get('scope', 'working-tree'), **limits,
         )
         reuse = reuse_type(args, paths, {'kind': 'working-tree'})
         if reuse.load(require_fully_staged=False) is None or reuse.before is None:
@@ -201,7 +201,7 @@ def _publication_candidate(
             'scope': reuse.before['scope'],
             'changed_paths': sorted(reuse.before['files']),
             'limits': dict(limits),
-            'review_input': dict((cached.get('checks') or {}).get('review_input') or {}),
+            'review_input': review_input,
         }
     except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):
         return None
@@ -212,7 +212,7 @@ def inherit_publication_defaults(args: Any) -> None:
     evidence = getattr(args, 'evidence', None)
     if not isinstance(evidence, Path):
         return
-    candidate = ReviewReuse.publication_candidate(evidence)
+    candidate = _publication_candidate(ReviewReuse, evidence, defaults_only=True)
     if not isinstance(candidate, dict):
         return
     limits = candidate.get('limits') or {}
