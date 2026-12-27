@@ -245,6 +245,17 @@ def worktree_signature(path: Path, *, paths: Sequence[str] | None = None) -> str
     return signature.hexdigest()
 
 
+def capture_head_and_signature(
+    path: Path, paths: Sequence[str] | None = None,
+) -> tuple[str, str] | None:
+    """Return a single status observation only if Git supplied its opening OID."""
+    signature = hashlib.sha256()
+    head = _capture_status(
+        path, None, signature, _new_budget(), paths=paths, with_head=True, require_oid=True,
+    )
+    return (head, signature.hexdigest()) if head is not None else None
+
+
 def _capture_status(
     path: Path,
     fingerprint: Any | None,
@@ -255,14 +266,16 @@ def _capture_status(
     paths: Sequence[str] | None = None,
     with_head: bool = False,
     porcelain: bytes | None = None,
+    require_oid: bool = False,
 ) -> str | None:
     head = None
+    oid_headers = 0
     expecting_original_path = False
     original_path_is_deleted = False
     entries: list[tuple[bytes, bytes, bool, bytes]] = []
 
     def visit(record: bytes) -> None:
-        nonlocal expecting_original_path, original_path_is_deleted, head
+        nonlocal expecting_original_path, original_path_is_deleted, head, oid_headers
         if expecting_original_path:
             expecting_original_path = False
             if original_path_is_deleted:
@@ -271,6 +284,7 @@ def _capture_status(
             return
 
         if with_head and record.startswith(b"# branch.oid "):
+            oid_headers += 1
             oid = record[len(b"# branch.oid "):]
             if len(oid) in (40, 64) and all(c in b"0123456789abcdef" for c in oid):
                 head = oid.decode("ascii")
@@ -302,11 +316,24 @@ def _capture_status(
         for record in porcelain.split(b"\0"):
             if record:
                 visit(record)
+    if require_oid and (head is None or oid_headers != 1):
+        return None
     if with_head and head is None:
         # In particular, verify an unborn branch through the existing Git checks.
         head = git_output(path, "rev-parse", "--verify", "HEAD").strip()
 
-    scoped = _normalize_pathspecs(paths)
+    _hash_status_entries(path, entries, fingerprint, signature, budget, _normalize_pathspecs(paths))
+    return head
+
+
+def _hash_status_entries(
+    path: Path,
+    entries: list[tuple[bytes, bytes, bool, bytes]],
+    fingerprint: Any | None,
+    signature: Any,
+    budget: UntrackedBudget,
+    scoped: tuple[str, ...] | None,
+) -> None:
     if (
         len(entries) > budget.max_files
         and all(_status_xy(record) == b"A." for _, _, _, record in entries)
@@ -379,7 +406,6 @@ def _capture_status(
                 b"added-content",
                 str(metadata.st_mode).encode("ascii"),
             )
-    return head
 
 
 def _status_path(record: bytes) -> tuple[bytes, bytes | None, bool]:

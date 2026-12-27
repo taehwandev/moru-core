@@ -2,7 +2,8 @@
 
 Owner: the pre-review structure notice that gate-batch prints while the review
 hook is still outstanding. Allowed imports: structure review, its command
-runner and the local native probe. Forbidden: gate records, review state and any write.
+runner, bounded Git reads and the local native probe. Forbidden: gate records,
+review state and any write.
 Callers/tests: agent_hook_gate_records.gate_batch_hook,
 tests/test_agent_review_structure_preview.py.
 
@@ -16,19 +17,101 @@ assembling the review call. It never blocks and never records anything.
 
 from __future__ import annotations
 
+import locale
+import os
 from pathlib import Path
+import re
+import select
+import subprocess
+import sys
+from typing import Any
 
-from agent_command_runtime import run_command
+from agent_command_runtime import clean_output, run_command
 from agent_review_structure import (
     REVIEW_FUNCTION_LINE_LIMIT,
     REVIEW_SOURCE_FILE_LINE_LIMIT,
     structure_review,
 )
+from support.bounded_git import GIT_READ_TIMEOUT_SECONDS, GitStreamStalled, stream_stall_guard
 from support.git_read_scope import git_read_scope
 from support.native_probe_transport import NativeProbe
 
 PREVIEW_ITEM_LIMIT = 3
 DEFAULT_CHANGED_PATH_LIMIT = 25
+_BATCH_LIMIT = 1024 * 1024
+
+
+def _preview_baselines(
+    project: Path, paths: list[Path], metadata: dict[str, dict[str, Any]],
+) -> dict[Path, str]:
+    """Share one HEAD read across owner, action and block checks in this preview only."""
+    existing = [path for path in paths if metadata.get(str(path), {}).get("status") == "M"]
+    if not 2 <= len(existing) <= DEFAULT_CHANGED_PATH_LIMIT or sys.getfilesystemencoding() != "utf-8":
+        return {}
+    if any(key.startswith("GIT_TRACE") for key in os.environ):
+        return {}
+    queries = []
+    for path in existing:
+        name = path.as_posix()
+        query = f"HEAD:{name}"
+        # git show also parses pathspecs. Keep it for ambiguous revisions,
+        # unusual names and anything that cannot be sent as one line.
+        if (metadata[str(path)].get("previous_path") or path.is_absolute() or ".." in path.parts
+                or not name.isprintable() or os.path.lexists(project / query)):
+            return {}
+        queries.append(os.fsencode(query) + b"\n")
+    request = b"".join(queries)
+    # Send the whole request before reading the first blob. Stay within
+    # one atomic pipe write, even on systems with a small pipe buffer.
+    if len(request) > min(getattr(select, "PIPE_BUF", 512), 4096):
+        return {}
+    try:
+        raw = _read_head_batch(project, request)
+        return _decode_head_batch(existing, raw)
+    except (OSError, ValueError, GitStreamStalled):
+        # An absent entry leaves every consumer on its original git show path.
+        return {}
+
+
+def _read_head_batch(project: Path, request: bytes) -> bytes:
+    args = ("cat-file", "--batch")
+    with subprocess.Popen(
+        ["git", *args], cwd=project, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE, env={**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""},
+    ) as child, stream_stall_guard(child, args, timeout=GIT_READ_TIMEOUT_SECONDS):
+        assert child.stdin and child.stdout and child.stderr
+        try:
+            child.stdin.write(request)
+            child.stdin.close()
+            raw = child.stdout.read(_BATCH_LIMIT + 1)
+            if len(raw) > _BATCH_LIMIT or child.stderr.read(1) or child.wait():
+                return b""
+            return raw
+        finally:
+            if child.poll() is None:
+                child.kill()
+
+
+def _decode_head_batch(paths: list[Path], raw: bytes) -> dict[Path, str]:
+    """Require one complete blob per request, in order, or defer the entire batch."""
+    offset = 0
+    texts = {}
+    encoding = locale.getpreferredencoding(False)
+    for path in paths:
+        end = raw.find(b"\n", offset, offset + 96)
+        if end < 0:
+            return {}
+        match = re.fullmatch(rb"(?:[0-9a-f]{40}|[0-9a-f]{64}) blob ([0-9]+)", raw[offset:end])
+        if not match:
+            return {}
+        start = end + 1
+        end = start + int(match[1])
+        if raw[end:end + 1] != b"\n":
+            return {}
+        text = raw[start:end].decode(encoding).replace("\r\n", "\n").replace("\r", "\n")
+        texts[path] = clean_output(text)
+        offset = end + 1
+    return texts if offset == len(raw) else {}
 
 
 def structure_review_preview(project: Path) -> list[str]:
@@ -40,6 +123,7 @@ def structure_review_preview(project: Path) -> list[str]:
         with git_read_scope():
             structure = structure_review(
                 project, REVIEW_SOURCE_FILE_LINE_LIMIT, REVIEW_FUNCTION_LINE_LIMIT, run_command,
+                preview_baselines=_preview_baselines if NativeProbe.suppressed() else None,
             )
     except (OSError, RuntimeError, ValueError):
         return []

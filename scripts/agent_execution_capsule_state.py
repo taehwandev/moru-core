@@ -13,13 +13,14 @@ from typing import Any, BinaryIO, Callable
 from agent_continuation_outbound import assert_no_continuation_outbound
 from agent_directory_fingerprint import directory_state
 from agent_worktree_fingerprint import (
+    capture_head_and_signature,
     capture_head_and_state,
     capture_worktree_state,
     git_output,
     worktree_signature,
 )
 from agent_workspace_policy import is_non_git_workspace
-from support.git_read_scope import stable_read, worktree_entry
+from support.git_read_scope import stable_read, use_status_head, worktree_entry
 from agent_state_read import read_json_object
 from support.native_probe_transport import NativeProbe
 
@@ -136,14 +137,19 @@ def _capture_git_state(
 ) -> tuple[dict[str, str], bool]:
     """Read Git state; the flag says whether the recorded state was reused."""
 
+    reusable = _is_reusable_git_state(recorded)
     for _attempt in range(MAX_GIT_STATE_ATTEMPTS):
-        head = git_output(path, "rev-parse", "--verify", "HEAD").strip()
-        if (
-            _is_reusable_git_state(recorded)
-            and recorded["head"] == head
-            and recorded["worktree_signature"]
-            == (worktree_signature(path, paths=paths) if paths else worktree_signature(path))
-        ):
+        # Only combine the opening reads. The closing rev-parse must follow
+        # all metadata reads, including when a prior fingerprint matches.
+        opening = capture_head_and_signature(path, paths) if reusable and use_status_head() else None
+        if opening is None:
+            head = git_output(path, "rev-parse", "--verify", "HEAD").strip()
+            signature = None
+            if reusable and recorded["head"] == head:
+                signature = worktree_signature(path, paths=paths) if paths else worktree_signature(path)
+        else:
+            head, signature = opening
+        if reusable and recorded["head"] == head and recorded["worktree_signature"] == signature:
             if git_output(path, "rev-parse", "--verify", "HEAD").strip() == head:
                 return dict(recorded), True
             continue

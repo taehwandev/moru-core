@@ -25,6 +25,11 @@ def evidence_binding_key(project: Path, evidence_path: Path) -> str:
         value = evidence_path.resolve().relative_to(project.resolve()).as_posix()
     except ValueError:
         value = str(evidence_path.resolve())
+    return evidence_key_from_canonical_path(value)
+
+
+def evidence_key_from_canonical_path(value: str) -> str:
+    """Hash an already verified project-relative POSIX path or external absolute path."""
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 

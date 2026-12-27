@@ -26,10 +26,6 @@ from pathlib import Path
 from typing import Any
 
 from agent_execution_capsule_state import atomic_write_json
-from agent_finish_gate_doc_test_validators import (
-    TEST_PASSED_PHRASES,
-    _has_falsifiable_result,
-)
 from support.native_probe_transport import NativeProbe
 
 
@@ -324,9 +320,16 @@ def record_claude_post_tool(payload: dict[str, Any], *, root: Path, evidence: Pa
         )
 
 
+def _has_result_signal(text: str) -> bool:
+    # Only finish interprets claims. PostToolUse records the observed exit.
+    from agent_finish_gate_doc_test_validators import TEST_PASSED_PHRASES, _has_falsifiable_result
+
+    return any(phrase in text for phrase in TEST_PASSED_PHRASES) or _has_falsifiable_result(text)
+
+
 def _is_explained_skip(test_evidence: str) -> bool:
     text = test_evidence.lower()
-    if any(phrase in text for phrase in TEST_PASSED_PHRASES) or _has_falsifiable_result(text):
+    if _has_result_signal(text):
         return False
     if "not applicable" in text:
         return True
@@ -463,7 +466,7 @@ def _native_enforce_plan(
         return None
     path = observed_tests_path(evidence_path)
     text_low = test_evidence.lower() if type(test_evidence) is str else ""
-    has_signal = any(p in text_low for p in TEST_PASSED_PHRASES) or _has_falsifiable_result(text_low)
+    has_signal = _has_result_signal(text_low)
     current_fp = worktree_fingerprint(project) if (has_test_gate and path.is_file()) else ""
     reply = NativeProbe.request("--completion-probe", "observed-test-enforce-plan", {
         "has_test_gate": has_test_gate,

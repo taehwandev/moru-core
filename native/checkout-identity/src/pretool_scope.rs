@@ -1,5 +1,5 @@
 //! Owner: closed Bash read sequences and stdin pipelines.
-//! Allowed: literal/file/Git query helpers and std paths. Forbidden: execution,
+//! Allowed: query and executable checks and std paths. Forbidden: execution,
 //! writes or authority. Callers/tests: PretoolProcess, pretool_bash and
 //! test_native_pretool_queries. Verification: exact replay and no-Python checks.
 use crate::{literal_args::LiteralArgs, pretool_files::FileQuery};
@@ -23,7 +23,7 @@ pub(crate) fn read_sequence(command: &str, cwd: &Path) -> Option<&'static str> {
     let mut first = None;
     let mut previous = "";
     let mut rest = command;
-    for _ in 0..32 {
+    for index in 0..32 {
         let (part, separator, tail) = split_stage(rest)?;
         if separator == "#" && part.trim_matches([' ', '\t']).is_empty() {
             if !matches!(previous, "" | "\n" | "#") || tail.is_empty() {
@@ -31,6 +31,14 @@ pub(crate) fn read_sequence(command: &str, cwd: &Path) -> Option<&'static str> {
             }
             rest = tail;
             continue;
+        }
+        if part.trim_start_matches([' ', '\t']).starts_with("for ") {
+            if first.is_none() || check_origin || previous == "|" || separator != ";" || index > 27
+            {
+                return None;
+            }
+            reader_loop(part, tail, &directory)?;
+            return first;
         }
         let program = if first.is_none() && part.split_ascii_whitespace().next() == Some("cd") {
             // Only && normalizes Python's cwd. After a bare absolute cd
@@ -54,6 +62,72 @@ pub(crate) fn read_sequence(command: &str, cwd: &Path) -> Option<&'static str> {
         }
         previous = separator;
         rest = tail;
+    }
+    None
+}
+
+// A terminal loop after a checked prefix. Never evaluate shell text. Only a
+// whole double-quoted operand may vary, and every resulting stage must pass
+// the same reader, path and shadow checks. No nested control flow or Git.
+fn reader_loop(header: &str, tail: &str, cwd: &Path) -> Option<()> {
+    if header.contains(['\'', '"']) {
+        return None;
+    }
+    let words = LiteralArgs::parse(header)?;
+    let (_, args) = words.split_first()?;
+    let [name, keyword, items @ ..] = args else {
+        return None;
+    };
+    if !matches!(name.as_str(), "f" | "file" | "p" | "d" | "i")
+        || keyword != "in"
+        || !(1..=8).contains(&items.len())
+        || !items
+            .iter()
+            .all(|v| FileQuery::literal_path(v) && !v.contains(' '))
+    {
+        return None;
+    }
+    let variable = format!("\"${name}\"");
+    // Python also sees the unexpanded path before the shell runs.
+    if !std::fs::symlink_metadata(cwd.join(format!("${name}")))
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    {
+        return None;
+    }
+    let mut body = tail.trim_start_matches([' ', '\t']).strip_prefix("do ")?;
+    let mut piped = false;
+    for _ in 0..5 {
+        let (stage, separator, rest) = split_stage(body)?;
+        let program = stage.split_ascii_whitespace().next()?;
+        const BODY: &[&str] = &[
+            "cat", "ls", "rg", "grep", "wc", "head", "tail", "nl", "echo", "date", "sleep",
+            "printf",
+        ];
+        if !BODY.contains(&program) || !matches!(separator, "|" | ";" | "\n") {
+            return None;
+        }
+        if stage.contains('$') {
+            if matches!(program, "printf" | "date" | "sleep")
+                || !stage
+                    .trim_end_matches([' ', '\t'])
+                    .strip_suffix(&variable)?
+                    .ends_with([' ', '\t'])
+                || stage.matches('$').count() != 1
+            {
+                return None;
+            }
+            for item in items {
+                let expanded = stage.replace(&variable, &format!("\"{item}\""));
+                read_stage(&expanded, cwd, piped, false)?;
+            }
+        } else {
+            read_stage(stage, cwd, piped, false)?;
+        }
+        piped = separator == "|";
+        if !piped && rest.trim_matches([' ', '\t']) == "done" {
+            return Some(());
+        }
+        body = rest;
     }
     None
 }
@@ -93,8 +167,23 @@ fn read_stage(part: &str, cwd: &Path, piped: bool, comment: bool) -> Option<&'st
         let Some((name, value)) = prefix.split_once('=') else {
             break;
         };
-        if !matches!(name, "LC_ALL" | "LC_CTYPE" | "LANG" | "NO_COLOR" | "TZ")
-            || value.is_empty()
+        if !matches!(
+            name,
+            "LC_ALL"
+                | "LC_CTYPE"
+                | "LANG"
+                | "NO_COLOR"
+                | "TZ"
+                | "LC_MESSAGES"
+                | "LC_TIME"
+                | "LC_COLLATE"
+                | "LANGUAGE"
+                | "CLICOLOR"
+                | "CLICOLOR_FORCE"
+                | "COLUMNS"
+                | "LINES"
+                | "TERM"
+        ) || value.is_empty()
             || !value
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c))
@@ -103,22 +192,50 @@ fn read_stage(part: &str, cwd: &Path, piped: bool, comment: bool) -> Option<&'st
         }
         part = rest.trim_start_matches([' ', '\t']);
     }
-    // Python drops fd duplication but leaves "2" from 2>/dev/null and
+    // Python drops fd duplication but leaves the fd from 2>/dev/null and
     // keeps single-line comments as argv. Never invent a shorter exact argv.
     let mut extra = comment;
     for _ in 0..2 {
         let Some((head, redirect)) = part.rsplit_once([' ', '\t']) else {
             break;
         };
-        match redirect {
-            "2>&1" | ">/dev/null" => {}
-            "2>/dev/null" => extra = true,
+        if redirect == "2>&1" {
+            part = head.trim_end_matches([' ', '\t']);
+            continue;
+        }
+        let Some(operator) = redirect.strip_suffix("/dev/null") else {
+            break;
+        };
+        let (head, operator) = if operator.is_empty() {
+            let Some(pair) = head.trim_end_matches([' ', '\t']).rsplit_once([' ', '\t']) else {
+                break;
+            };
+            pair
+        } else {
+            (head, operator)
+        };
+        match operator {
+            ">" | ">>" => {}
+            "1>" | "2>" | "1>>" | "2>>" => extra = true,
             _ => break,
         }
         part = head.trim_end_matches([' ', '\t']);
     }
     if part.contains('>') || (extra && ["branch", "uniq", "awk"].iter().any(|s| part.contains(s))) {
         return None;
+    }
+    if part.starts_with('/') {
+        // Only exact installed paths, never a name borrowed by a project file
+        // or symlink. Reuse the normal argument and executable-shadow checks.
+        let path = part.split([' ', '\t']).next()?;
+        let installed = Path::new(path);
+        if !FileQuery::READERS.contains(&path)
+            || installed.canonicalize().ok()? != installed
+            || !crate::worker_executable::executable(installed)?
+        {
+            return None;
+        }
+        part = &part[path.rfind('/')? + 1..];
     }
     let program = if piped {
         let filter = FileQuery::stdin_filter(part)?;

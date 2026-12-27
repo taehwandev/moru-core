@@ -1,0 +1,170 @@
+---
+keyflow_id: sys_native_pretool_edits
+status: review
+type: ai-generated
+---
+
+# Edit callbacks for one active run
+
+## Decision before implementation
+
+Keep both Claude checkpoint transitions in Python. A new pending packet must
+have a published baseline. After publishing that file, the Python store opens
+the private run directory and checks Git ignore again. Moving that check ahead
+of the first write loses an observation. Replaying after it fails would repeat
+effects. The Stop writer interrupts a settled run and cannot implement this
+transaction. Codex patch admission has no checkpoint transition and can reuse
+the edit gate for a proven single target.
+
+## Inputs and refusal boundary
+
+The stable launcher selects the runtime and forwards the original arguments,
+environment, cwd and stdin. `pretool_process.rs` buffers a single JSON event.
+`pretool_guard.rs` checks the launcher pointer, home, interpreter environment,
+module shadows, directory membership and current source bytes on each admission.
+An unsupported request returns the original bytes to Python once before output,
+file creation or truncation. A successful ordinary gate returns 0 with both
+streams empty. The gate never applies a patch.
+
+* Use the exact PreToolUse alias, event, tool name, session, agent identity,
+  cwd, input, transcript path and tool id. Claude targets file_path or
+  notebook_path. Codex accepts a string or one patch, input or command field.
+  Python strips the body and splits all line boundaries. It checks every add,
+  update, delete and move, resolving relative names at cwd and both lexical
+  and actual owners (only the parent for unlink). Unknown syntax, conflicting
+  keys, other separators, multiple targets and ambiguous delivery paths stay
+  in Python. Document delivery also scans embedded file headers.
+* Preserve runtime overrides, hidden worker and HQ leader guards, required
+  document delivery, scratch and host exclusions, optional scope firewall,
+  writable route and execution mode, worktree policy, protected branches,
+  ticket and staged skill exceptions, entry freshness, session rebinding,
+  automatic start, file budget, claims and final evidence lookup. An error,
+  question, denial, advisory, delegated worker, missing lock, contested lock,
+  unfamiliar profile or unproven path goes to Python, including its lesson
+  recording and error handling. Never turn a Python refusal into silent exit.
+* `pretool_edit.rs` checks canonical checkout and target, Git metadata, branch,
+  policy, sensitive names, links, nested projects, overrides and local/global
+  state. `pretool_edit_run.rs` reads the registry and preflight, requiring one
+  running claim with matching project, evidence key, run, runtime, session,
+  generation, command, request and route fingerprints, valid writable envelope,
+  no missing or blocking items and fresh evidence. No lifecycle transition is
+  implicit in this check.
+* For Codex `apply_patch` and `ApplyPatch`, `pretool_edit_patch.rs` requires
+  PreToolUse and a single relative Update File in at most 512 KiB, LF only,
+  with one or more changed hunks. Only an existing regular file in a checkout
+  requiring entry qualifies. The run-local private v1 packet must reference
+  those exact preflight bytes, with no pending edit or sidecar. The packet
+  can only disqualify a request. Authorization comes from the gate above.
+
+## Lock and write order
+
+1. Python resolves each active binding under project `.state.lock.lock` then
+   `.run-registry.json.lock` and releases both after the registry snapshot.
+   Delivery takes the run's `required-docs-delivered.json.lock` separately.
+   First delivery, compaction, pending notes, marker upgrades and uncertain
+   transcripts require Python. The core profile skips delivery.
+2. Rust holds existing project then registry locks exclusively through the
+   guarded edit, rechecks policy and prepares every activity descriptor without
+   creation. `pretool_edit_delivery.rs` takes the existing delivery lock last
+   for standard profiles. It admits only settled markers. A complete quiet
+   transcript tail advances offset in ordered offset, boundaries, answered,
+   words, before JSON (UTF-8, Python default spacing, unescaped Unicode, no
+   newline). Write `compaction-user-words.json.tmp` and rename over
+   `compaction-user-words.json` under that lock. Release delivery before
+   activity. Absent transcript with zero marker offset needs no offset write.
+3. Only a new chargeable Write can append the absolute target plus LF to
+   `claude-pretool-gate/<session>.newfiles` before Claude checkpointing.
+   After admission, `pretool_edit_records.rs` mirrors the main-session
+   workflow-entry effects in order. Create missing parent directories,
+   write zero bytes to `<session>.edited`, then append the checkout path as
+   UTF-8 plus LF to global `claude-session-projects/<session>` if absent.
+   These use ordinary umask. Each write is best effort. Never replay after
+   the first attempt. Release registry then project. Codex writes no packet,
+   baseline, registry or file budget for an update.
+
+## Claude transaction inside the Python gate
+
+* Pre resolves exact run-local evidence again. Missing target or binding and
+  internal state paths block the edit. Outside-project paths, the session's
+  sprawl acknowledgement and delegation plan have no local checkpoint.
+  A missing Write target is create, other edits are update. Hash ASCII
+  `json.dumps([tool_use_id, tool_name, relative_posix_path])` with SHA-256
+  for a nonempty id. PostToolUse and PostToolUseFailure resolve the same
+  target owners and id. An unmatched post leaves the pending bracket intact.
+* Check canonical local path, parent symlinks and Git ignore. Take
+  `.checkpoint-transaction.lock` for the full cycle. Under project then
+  registry locks obtain the run and release that pair. Match the actual
+  process owner (PID and start token). Recheck ignores, open private regular
+  files without following links, validate closed schema, run, generation,
+  text and size bounds. Duplicate pending id returns the predecessor.
+  Unknown post id, unreadable or out-of-run binding and unbound trust fail.
+* Read the sidecar for post, capture opening porcelain v2, project and rules
+  HEAD, immutable diff, dirty bytes, closing status and signature. Retry a
+  moving snapshot within the existing limit. Preserve required-doc digest.
+  `capsule_binding.rs` projects the snapshot digest. Rehash the actual binding
+  file. Recompute first unfinished from ordered gates and latest matching
+  ledger entries. Preserve last completed, initial HEAD and work. Increment
+  generation on each rewrite. Increment the optional mutation count on pre.
+  Use phase acting and UTC ISO updated_at. Pending stores kind, paths, both
+  drift states, UTC started_at and optional hashed ids. Merge siblings with
+  outstanding count and the first baseline. Refuse unsafe supersession.
+* Post compares the original baseline to current changes, merges only changed
+  declared boundaries and clears verification. Reread the private baseline and
+  recapture changed files to reject undeclared effects, bad shapes, limits or
+  generation mismatch. Close only this id. Keep the rest pending.
+* Reacquire project then registry while holding transaction. Recheck active
+  state, owner, resume generation, candidate schema, ignores, predecessor and
+  generation, and sidecar locality. For a pending bracket publish
+  `.mutation-baseline.json` first. Its sorted, ASCII-escaped, two-space
+  indented JSON plus LF holds packet_generation, states and path_boundaries.
+  Keys hash relative path bytes. Values hash porcelain record plus missing,
+  mode, link target or file mode and bytes with NUL delimiters. Boundaries
+  map hashed paths to the deepest declared owner hash. Use a UUID sibling,
+  chmod 0600 and replace. Revalidate packet, encoded length (24 KiB), path
+  and fresh Git ignore after opening the directory. Publish
+  `continuation.json` as sorted compact UTF-8 JSON without LF, exclusive
+  private sibling, flush, fsync, replace and directory fsync. Remove the
+  baseline only after the last close. Registry bytes stay unchanged for
+  both events. Only explicit reconciliation updates registry state and time.
+  Release in reverse order.
+* Only a refusal consisting entirely of `not_git_ignored` and
+  `local_boundary_unavailable` counts as unavailable storage. The adapter
+  blocks other checkpoint refusals and bound pre exceptions. Post observes
+  without blocking. A newer orphan baseline cannot
+  authorize a close. Keep `claude_post_tool.rs` out of edit reconciliation.
+  A future writer needs process-death checks at every effect, including
+  intermediate sibling writes and unlink, with exact recovery comparisons.
+
+## Measurement and interruption checks
+
+The 48-hour local sample contained 1,775 code-mode calls mentioning the patch
+tool, including 840 apparent single updates and 626 of those with eligible
+extensions. These syntax counts cannot establish runtime eligibility. On a
+synthetic busy checkout the Python patch path resolved the session four times.
+Claude pre and post started seven and nine Git processes respectively with a
+shared project and rules root. The reads straddle locks, Git observations and
+publication. They remain in place.
+
+On macOS with Python 3.9.6, compare the stable launcher in auto mode at
+`4efaca77` and with this change. Each row has 24 serial release pairs in
+balanced randomized order with warm bytecode. Measure wall time and child
+user plus system CPU in milliseconds, including process startup. Each repeat
+starts with an existing marker and index, a zero offset and a complete quiet
+transcript. The larger case adds 48,000 bytes to preflight. Each result
+matched forced Python output and state.
+
+| Synthetic rows | Wall before | Wall after | CPU before | CPU after |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 164.073 | 40.163 | 142.152 | 31.465 |
+| 10,000 | 202.108 | 47.043 | 149.236 | 29.651 |
+
+Use the release launcher with `test_native_pretool_patch` and the existing
+edit, patch target and continuation suites. The explicit macOS module
+`native_pretool_patch_interrupt` compiles a temporary C fixture with `cc`
+and loads it only in the private native child. Run it in the build lane with
+`PYTHONPATH=scripts:tests python3 -B -m unittest native_pretool_patch_interrupt`.
+It sends SIGKILL after each of ten first-use and four repeat filesystem
+effects. After each interruption check the packet, registry and absence of a
+baseline, retry through the stable launcher and compare all state with Python.
+The fixture also checks a terminal run past the final effect. This evidence
+covers the private macOS checkout. Installed and Linux behavior remain open.

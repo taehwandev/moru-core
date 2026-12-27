@@ -154,11 +154,11 @@ pub(in super::super) fn quiet(
     }
     // Keep both locks through the last admission check and the two
     // activity records. Bash never pays the file budget or Edit checkpoint.
-    let run_dir = run::admitted(root, runtime, session)?;
+    let run_dir = run::admitted(root, runtime, session, false)?;
     State::empty(&state.join("claims"))?;
     let writes = Record::activity(root, &global, session, &target, false)?;
     local_script(root, relative)?;
-    if !isolated(root)? || run::admitted(root, runtime, session)? != run_dir {
+    if !isolated(root)? || run::admitted(root, runtime, session, false)? != run_dir {
         return None;
     }
     for write in writes {
