@@ -239,7 +239,7 @@ def corpus():
     return sorted(commands)
 
 
-class NativeBashTests(unittest.TestCase):
+class BashFixture(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory(prefix="bash-read-")
         self.addCleanup(temp.cleanup)
@@ -272,6 +272,12 @@ class NativeBashTests(unittest.TestCase):
         self.assertEqual(SILENT, outcome)
         return True
 
+    def gate_state(self):
+        return {p: p.read_bytes() for root in (self.project / ".moru", self.base / "state")
+                for p in root.rglob("*") if p.is_file()}
+
+
+class NativeBashTests(BashFixture):
     def test_common_readers_finish_without_python(self):
         for alias in ALIASES:
             for cmd in READS:
@@ -417,10 +423,6 @@ class NativeBashTests(unittest.TestCase):
         for alias in ALIASES:
             self.assertFalse(self.native(alias, query))
 
-    def gate_state(self):
-        return {p: p.read_bytes() for root in (self.project / ".moru", self.base / "state")
-                for p in root.rglob("*") if p.is_file()}
-
     def test_absent_subtree_does_not_change_active_read_only_run(self):
         from test_claude_pretool_gate import _write_preflight
 
@@ -544,6 +546,181 @@ class NativeBashTests(unittest.TestCase):
         self.assertGreater(visible, 500)
         self.assertGreater(answered, 100)
         print(f"commands={len(commands)} visible={visible} native={answered}", flush=True)
+
+
+class NativeReaderScopeTests(BashFixture):
+    def test_existing_sibling_reads_keep_every_path_and_stage_checked(self):
+        other = self.base / "orchard"
+        other.mkdir()
+        (other / "fruit").write_text("seed\n")
+        (other / ".env").touch()
+        (other / "link").symlink_to("fruit")
+        (self.base / "alias").symlink_to(other)
+        (self.base / "circle").symlink_to("circle")
+        reads = (
+            "git -C ../orchard status -sb", "git -C '../orchard' log -1 --oneline",
+            "git -C ../orchard worktree list --porcelain | head -20",
+            "ls -la ../orchard; cat ../orchard/fruit | head -1",
+            "rg -n seed ../orchard/fruit", "grep seed ../orchard/fruit",
+            "head -2 ../orchard/fruit && tail -2 ../orchard/fruit",
+            "sed -n '1p' ../orchard/fruit", "nl -ba ../orchard/fruit | wc -l",
+            "jq -r '.seed' ../orchard/fruit", "cd src && wc -l ../../orchard/fruit",
+        )
+        refused = (
+            "git -C ../orchard add .", "git -C ../orchard log --output=written",
+            "git -C ../orchard branch new", "git -C ../orchard -c a=b status",
+            "git -C ../orchard/fruit status", "git -C ../alias status", "git -C ../circle status",
+            "git -C ../missing status", "git -C ../orchard/../orchard status",
+            "git diff -- ../orchard/fruit", "git show main:../orchard/fruit",
+            "cat ../orchard/fruit >written", "cat ../orchard/fruit ../orchard/missing",
+            "cat ../missing/fruit", "cat ../alias/fruit", "cat ../orchard/link",
+            "ls ../orchard/.env", "cat ../orchard/*", "rg -n seed ../orchard/*",
+            "rg -n seed ../orchard/fruit --pre=tool", "jq -f ../orchard/fruit",
+            "cat ../orchard/../orchard/fruit", "cat ../orchard/fruit | tee written",
+        )
+        for alias in ALIASES:
+            before = self.gate_state()
+            for cmd in reads:
+                raw = encode(request(self.project, cmd))
+                self.assertEqual(SILENT, self.call(alias, raw, backend="python"), cmd)
+                self.assertTrue(self.native(alias, raw), cmd)
+                self.assertEqual(before, self.gate_state(), cmd)
+                for suffix in ("; touch written", " >written", " || git push"):
+                    self.assertFalse(self.native(alias, encode(request(self.project, cmd + suffix))), cmd)
+            for cmd in refused:
+                raw = b" " + encode(request(self.project, cmd)) + b"\n"
+                self.assertFalse(self.native(alias, raw), cmd)
+            # An ungoverned neighbour can ask or defer depending on provider.
+            raw = encode(request(self.project, "git -C ../orchard log --output=written"))
+            self.assertEqual(self.call(alias, raw, backend="python"), self.call(alias, raw))
+
+        (other / "git").symlink_to(self.launcher)
+        cmd = "git -C ../orchard status -sb"
+        transcript = self.base / "call.jsonl"
+        arguments = json.dumps({"cmd": cmd, "workdir": str(other)})
+        record = {"type": "function_call", "arguments": arguments}
+        transcript.write_text(json.dumps({"payload": record}) + "\n")
+        raw = encode(request(self.project, cmd, transcript_path=str(transcript)))
+        self.assertFalse(self.native(ALIASES[1], raw))
+
+    def test_terminal_reader_loop_checks_each_iteration_and_replays_the_whole_sequence(self):
+        (self.project / "src/leaf").write_text("seed\n")
+        (self.project / "src/twig").write_text("seed\n")
+        (self.project / "cycle").symlink_to("cycle")
+        reads = (
+            'cd src && for f in leaf twig; do echo "$f"; cat "$f" | head -2; done',
+            'pwd; for file in notes src/leaf; do grep seed "$file"; wc -l "$file"; done',
+            'ls && for p in notes src/leaf; do rg --hidden seed "$p"; done',
+            'echo "---"; for d in src .; do ls -la "$d"; done',
+            'pwd; for i in 1 2; do date -u; ls -la; sleep 2; done',
+        )
+        refused = (
+            'ls; for f in notes missing; do cat "$f"; done',
+            'ls; for f in notes cycle; do cat "$f"; done',
+            'ls; for f in notes .env; do cat "$f"; done',
+            'ls; for f in notes -n; do cat "$f"; done',
+            'ls; for f in notes *; do cat "$f"; done',
+            'ls; for f in $(touch written); do cat "$f"; done',
+            'ls; for PATH in src; do ls; done', 'ls; for f in notes; do "$f"; done',
+            'ls; for f in notes; do cat "$other"; done', 'ls; for f in notes; do cat $f; done',
+            'ls; for f in notes; do cat "$f" >written; done',
+            'ls; for f in notes; do echo "$f"; touch written; done',
+            'ls; for f in notes; do cat "$f" | tee written; done',
+            'ls; for f in notes; do rg --pre=tool seed "$f"; done',
+            'ls; for f in notes; do cat "$f"; done; touch written',
+            'ls; for f in notes; do cat "$f"', 'ls | for f in notes; do cat "$f"; done',
+            'ls; for i in 1 2 3 4 5 6 7 8 9; do date; done',
+            'ls; for f in notes; do for i in 1 2; do pwd; done; done',
+            'ls; for f in notes; do cat "$f"; pwd; date; ls; ls; ls; done',
+        )
+        for alias in ALIASES:
+            before = self.gate_state()
+            for cmd in reads:
+                raw = encode(request(self.project, cmd))
+                self.assertEqual(SILENT, self.call(alias, raw, backend="python"), cmd)
+                self.assertTrue(self.native(alias, raw), cmd)
+                self.assertEqual(before, self.gate_state(), cmd)
+            for cmd in refused:
+                raw = b" \t" + encode(request(self.project, cmd)) + b"\n"
+                self.assertFalse(self.native(alias, raw), cmd)
+        (self.project / "src/head").symlink_to(self.launcher)
+        (self.project / "$file").symlink_to("$file")
+        for alias in ALIASES:
+            for cmd in reads[:2]:
+                self.assertFalse(self.native(alias, encode(request(self.project, cmd))), cmd)
+
+
+class NativeReaderArgumentTests(BashFixture):
+    def test_literal_search_and_display_stages_keep_closed_argv(self):
+        reads = (
+            "rg --hidden --no-ignore -n seed src | head -10",
+            "rg --no-filename --no-messages --fixed-strings seed notes",
+            "rg --line-number -t py --max-columns 120 seed src",
+            "rg --count --type rust --max-count 10 seed src",
+            "rg -aq -m 2 seed notes", "cat notes | rg --no-filename -q seed",
+            "grep -aIsq seed notes", "grep -rn seed src -s",
+            "ls -laT src", "ls -lad src", "ls -ltr src", "ls -lht src",
+            "ls -lth src", "ls -latr src", "ls -1t src",
+            "echo '--- seed ---'; date -u; sleep 1; ls",
+            'ls; echo "=== notes ===" && cat notes', r"printf '%s\n' '---'; pwd",
+            "LC_MESSAGES=C LC_TIME=C LC_COLLATE=C ls",
+            "COLUMNS=90 LINES=20 TERM=dumb grep -n seed notes",
+            "LANGUAGE=en CLICOLOR_FORCE=1 CLICOLOR=1 ls -la",
+            "cat /dev/null", "ls > /dev/null 2>&1", "ls 1>/dev/null",
+            "ls >>/dev/null", "grep seed notes 2> /dev/null | wc -l",
+            "ls 2>>/dev/null", "ls 1>> /dev/null",
+        )
+        refused = (
+            "rg --hidden --pre=tool seed src", "rg --no-ignore --pr tool seed src",
+            "rg -t --pre=tool seed", "rg --type seed --pre tool", "rg -m -1 seed",
+            "rg --max-count 1000001 seed", "rg --max-columns --pre=tool seed",
+            "rg --line-number --pre tool", "rg --count --pre=tool seed",
+            "rg --hidden --hostname-bin=tool seed", "grep -aq -f notes",
+            "grep -s seed --output=written", "ls -laT --output=written",
+            "echo '---'word", 'echo "---$(touch written)"', "echo '--' && touch written",
+            r"printf '%s\n' '---' >written", "printf -v x '---'", "echo '---'; date -s now",
+            "echo '---'; sleep 2 & ls", "TERM=$(touch written) ls",
+            "LC_MESSAGES=C GIT_DIR=src git status", "COLUMNS=90; touch written",
+            "LINES=20 PATH=src ls", "CLICOLOR=1 BASH_ENV=src ls",
+            "ls 1>> written", "ls 2> /dev/nullx", "ls &>/dev/null", "ls 2> /dev/null >written",
+            "ls 3>/dev/null", "uniq notes 1>/dev/null", "git branch 2> /dev/null",
+            "ls | awk '{print $1}' 2>>/dev/null", "ls 2>>/dev/null | tee written",
+        )
+        for alias in ALIASES:
+            for cmd in reads:
+                raw = encode(request(self.project, cmd))
+                self.assertEqual(SILENT, self.call(alias, raw, backend="python"), cmd)
+                self.assertTrue(self.native(alias, raw), cmd)
+                for tail in ("; git push", " >written", " && touch written"):
+                    self.assertFalse(self.native(alias, encode(request(self.project, cmd + tail))), cmd)
+            for cmd in refused:
+                self.assertFalse(self.native(alias, encode(request(self.project, cmd))), cmd)
+            raw = encode(request(self.project, "rg --hidden seed src"))
+            self.assertEqual((73, raw, b""), self.call(alias, raw, PATH=self.path,
+                                                       RIPGREP_CONFIG_PATH="fixture"))
+
+    def test_absolute_readers_require_exact_executable_paths(self):
+        for alias in ALIASES:
+            for path, args in (("/usr/bin/grep", "seed notes"), ("/usr/bin/sed", "-n '1p' notes"),
+                               ("/usr/bin/head", "-1 notes"), ("/usr/bin/tail", "-1 notes"),
+                               ("/bin/ls", "-la src")):
+                cmd = f"{path} {args}"
+                raw = encode(request(self.project, cmd))
+                installed = (Path(path).is_file() and Path(path).resolve() == Path(path)
+                             and os.access(path, os.X_OK))
+                self.assertEqual(installed, self.native(alias, raw), cmd)
+                if installed:
+                    self.assertEqual(SILENT, self.call(alias, raw, backend="python"), cmd)
+                for bad in (f"./{Path(path).name} {args}", f"/tmp/{Path(path).name} {args}",
+                            cmd + " >written", cmd + " && touch written", cmd + " | tee written"):
+                    self.assertFalse(self.native(alias, encode(request(self.project, bad))), bad)
+            for bad in ("/usr/bin/sed -i x notes", "/usr/bin/grep -f tool notes",
+                        "/bin/../bin/ls", "/usr/bin/../bin/head notes"):
+                self.assertFalse(self.native(alias, encode(request(self.project, bad))), bad)
+        (self.project / "grep").symlink_to(self.launcher)
+        for alias in ALIASES:
+            raw = encode(request(self.project, "/usr/bin/grep seed notes"))
+            self.assertFalse(self.native(alias, raw))
 
 
 def benchmark():
