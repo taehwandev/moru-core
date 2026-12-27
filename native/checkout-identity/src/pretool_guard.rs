@@ -1,9 +1,10 @@
 //! Same-root, exact source and ordinary environment checks for native deferral.
+use crate::atomic_sibling::AtomicSibling;
 #[cfg(any(test, not(target_os = "macos")))]
 use sha2::{Digest, Sha256};
 use std::{
     env,
-    ffi::OsStr,
+    ffi::{CString, OsStr},
     fs,
     io::Read,
     os::unix::fs::{MetadataExt, OpenOptionsExt},
@@ -131,6 +132,16 @@ fn validate(
 }
 
 fn sources_match(root: &Path, sources: &[Source]) -> bool {
+    // Resolve the common prefix once per validation. Each source still needs
+    // its own no-follow open, descriptor metadata and exact content digest.
+    let scripts = root.join("scripts");
+    let Ok(directory) = fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(&scripts)
+    else {
+        return false;
+    };
     // Sizes come from the binary's receipt, never from an unchecked file.
     let max = sources.iter().map(|entry| entry.2).max().unwrap_or(0);
     let Some(capacity) = usize::try_from(max).ok().and_then(|n| n.checked_add(1)) else {
@@ -138,7 +149,10 @@ fn sources_match(root: &Path, sources: &[Source]) -> bool {
     };
     let mut buffer = vec![0; capacity];
     for (relative, expected, size) in sources {
-        if digest_file(&root.join(relative), *size, &mut buffer)
+        let Some(name) = source_name(root, relative) else {
+            return false;
+        };
+        if digest_file(&directory, &name, *size, &mut buffer)
             .as_ref()
             .map(|d| d.as_slice())
             != Some(*expected)
@@ -150,6 +164,28 @@ fn sources_match(root: &Path, sources: &[Source]) -> bool {
     contract::DIRECTORIES
         .iter()
         .all(|relative| source_directory_matches(root, relative))
+        && still_named(&scripts, &directory)
+}
+
+fn source_name(root: &Path, relative: &str) -> Option<CString> {
+    // A shorter openat path must not admit a source whose full path would
+    // exceed the kernel's limit (including the separator and terminating NUL).
+    if root.as_os_str().len() + 1 + relative.len() >= libc::PATH_MAX as usize {
+        return None;
+    }
+    let name = relative.strip_prefix("scripts/")?;
+    if name.split('/').any(|part| matches!(part, "" | "." | "..")) {
+        return None;
+    }
+    CString::new(name).ok()
+}
+
+fn still_named(path: &Path, directory: &fs::File) -> bool {
+    // A replacement tree may have the same names but different file contents.
+    let (Ok(current), Ok(opened)) = (fs::symlink_metadata(path), directory.metadata()) else {
+        return false;
+    };
+    current.is_dir() && current.dev() == opened.dev() && current.ino() == opened.ino()
 }
 
 fn source_directory_matches(root: &Path, relative: &str) -> bool {
@@ -225,12 +261,13 @@ fn environment_ready() -> bool {
     true
 }
 
-fn digest_file(path: &Path, expected: u64, buffer: &mut [u8]) -> Option<[u8; 32]> {
-    let mut file = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-        .ok()?;
+fn digest_file(
+    directory: &fs::File,
+    name: &std::ffi::CStr,
+    expected: u64,
+    buffer: &mut [u8],
+) -> Option<[u8; 32]> {
+    let mut file = AtomicSibling::open_relative(directory, name, libc::O_RDONLY)?;
     let meta = file.metadata().ok()?;
     if !meta.is_file() || meta.nlink() != 1 || meta.len() != expected {
         return None;
@@ -270,6 +307,33 @@ fn resolvable(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn relative_open_preserves_full_path_limit_and_scripts_scope() {
+        let name = "scripts/support/test.py";
+        let prefix = "a".repeat(libc::PATH_MAX as usize - name.len() - 2);
+        assert_eq!(
+            source_name(Path::new(&prefix), name).unwrap().to_bytes(),
+            b"support/test.py"
+        );
+        assert!(source_name(Path::new(&format!("/{prefix}")), name).is_none());
+        for invalid in [
+            "test.py",
+            "scripts//test.py",
+            "scripts/../test.py",
+            "scripts/./test.py",
+        ] {
+            assert!(source_name(Path::new("/root"), invalid).is_none());
+        }
+    }
+
+    #[test]
+    fn reject_a_different_directory_at_the_guarded_path() {
+        let scripts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts");
+        let directory = fs::File::open(&scripts).unwrap();
+        assert!(still_named(&scripts, &directory));
+        assert!(!still_named(&scripts.join("support"), &directory));
+    }
 
     #[test]
     fn pretool_source_receipts_match_checkout() {

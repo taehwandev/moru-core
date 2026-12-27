@@ -1,4 +1,4 @@
-"""Source drift against a single debug launcher, with synthetic requests and temporary homes."""
+"""Source drift against a single native launcher, with synthetic requests and temporary homes."""
 from __future__ import annotations
 
 import json
@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from native_launcher_support import NATIVE
+from native_launcher_support import require_launcher_binary
 from native_pretool_support import PROJECT, encode, invoke, prepare, request, result
 from support.native_source_inputs import pretool_contract
 from support.stable_launcher import _launcher_script_text
@@ -55,13 +55,10 @@ class ImportContractTests(unittest.TestCase):
             self.assertTrue(all(row.endswith("= SOURCES;") for row in rows))
 
 
-class NativePretoolFreshnessTests(unittest.TestCase):
+class FreshnessFixture(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        target = os.environ.get("CARGO_TARGET_DIR")
-        binary = Path(target) / "debug/moru-native-launcher" if target else NATIVE
-        if not binary.is_file():
-            raise unittest.SkipTest("native launcher build unavailable")
+        binary = require_launcher_binary()
         temp = tempfile.TemporaryDirectory(prefix="pretool-freshness-")
         cls.addClassCleanup(temp.cleanup)
         cls.base = Path(temp.name).resolve()
@@ -115,6 +112,8 @@ class NativePretoolFreshnessTests(unittest.TestCase):
         self.assertEqual(reference, observe("auto"))
         return reference
 
+
+class NativePretoolFreshnessTests(FreshnessFixture):
     def test_unrelated_edit_retains_native_reads_and_policy_replay(self):
         self.change("figma-handoff/figma_parse.py")
         (self.project / ".env").touch()
@@ -182,3 +181,51 @@ if __name__ == "__main__":
         path.write_text("raise AssertionError('synthetic shadow')")
         for alias in ALIASES:
             self.assert_route(alias, request(self.project), native=False)
+
+
+class SourceDirectoryTests(FreshnessFixture):
+    def check_reads(self, native):
+        for alias in ALIASES:
+            self.assert_route(alias, request(self.project, "cat AGENTS.md"), native=native)
+
+    def test_nested_source_edit_with_original_size_and_mtime(self):
+        self.check_reads(True)
+        name = "support/launcher_python.py"
+        path = self.source / "scripts" / name
+        before = path.stat()
+        original = path.read_bytes()
+        edited = original.replace(b"Self-contained", b"self-contained", 1)
+        self.assertNotEqual(original, edited)
+        self.change(name, edited)
+        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+        self.check_reads(False)
+
+    def test_same_bytes_through_a_link_replay(self):
+        path = self.source / "scripts/support/launcher_python.py"
+        saved = self.base / "saved.py"
+        path.rename(saved)
+        try:
+            for link in (os.link, os.symlink):
+                with self.subTest(link=link.__name__):
+                    link(saved, path)
+                    try:
+                        self.check_reads(False)
+                    finally:
+                        path.unlink()
+        finally:
+            saved.rename(path)
+        self.check_reads(True)
+
+    def test_source_directory_symlinks_replay(self):
+        for name in ("scripts", "scripts/support"):
+            with self.subTest(name=name):
+                path = self.source / name
+                saved = self.base / "saved"
+                path.rename(saved)
+                try:
+                    path.symlink_to(saved, target_is_directory=True)
+                    self.check_reads(False)
+                finally:
+                    path.unlink(missing_ok=True)
+                    saved.rename(path)
+                self.check_reads(True)
