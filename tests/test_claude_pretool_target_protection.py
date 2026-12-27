@@ -243,7 +243,44 @@ class TargetProtectionTests(unittest.TestCase):
                         self.assertIn("start an authorized writable", _reason(out))
                         self.assertNotIn(" cancel ", _reason(out))
 
+    def _check_cleanup_start(self, prefix, target, other, verdict):
+        start = (f"{prefix} start --for leadreq-test --runtime codex --target {shlex.quote(str(other))} "
+                 "--requested-effect destructive --approved-effect destructive --approved-discard ")
+        brief = " --brief-file - <<'END'\ncleanup\nEND"
+        one = start + "hq-subreq-one"
+        many = one + " --approved-discard hq-subreq-two"
+        local = (f"{prefix} start --for leadreq-test --runtime codex --model gpt-6.3-astra "
+                 f"--target {shlex.quote(str(other))} --no-madang-ticket --requested-effect destructive "
+                 "--approved-effect destructive --approved-discard hq-subreq-one --approved-discard hq-subreq-two")
+        for command in (one + brief, many + brief, many + " --command cleanup --isolation worktree" + brief,
+                        local + brief, local.replace("--model gpt-6.3-astra ", "") + brief,
+                        local.replace("--no-madang-ticket ", "") + brief):
+            with self.subTest(command=command):
+                self.assertEqual(("hq_lead_control", target.resolve()), gate.hq_lead_effect(command))
+                self.assertEqual("allow", verdict(command, target))
+        invalid = [
+            local.replace("gpt-6.3-astra", "gpt-6.2-sol"), local + " --model gpt-6.3-astra",
+            local + " --no-madang-ticket", local.replace("--no-madang-ticket", "--no-madang-ticket=false"),
+            local.replace("--no-madang-ticket", "--madang-ticket"),
+            local.replace("--approved-effect destructive", "--approved-effect git_write"),
+            local.replace("hq-subreq-two", "../hq-subreq-two"),
+            *(start + name for name in ("/tmp/task", "../hq-subreq-a", "hq-subreq-a/b", "main",
+                                        "hq-subreq-*", "hq-subreq-$NAME", "hq-subreq-$(id)", "'hq-subreq-*'")),
+            one + " --approved-discard ../other", one + " --command feature", one + " --terminal",
+            one + " --isolation shared", one + " --approved-effect destructive", one + " --allow-raw-agents",
+            one.replace(" start ", " followup "), one.replace("--for leadreq-test ", ""),
+            one.replace(str(other), str(other / ".." / other.name)),
+            one.replace("--approved-effect destructive ", ""),
+            one.replace("--requested-effect destructive", "--requested-effect git_write"),
+            one.replace("--approved-effect destructive", "--approved-effect git_write"),
+        ]
+        for command in invalid:
+            with self.subTest(command=command):
+                self.assertIsNone(gate.hq_lead_effect(command + brief))
+                self.assertNotEqual("allow", verdict(command + brief, target))
+
     def _check_lead_control(self, prefix, cli, target, other, fake, verdict):
+        self._check_cleanup_start(prefix, target, other, verdict)
         intake = f"{prefix} intake --request-file -"
         start = f"{prefix} start --for leadreq-test --runtime codex --brief-file -"
         body = "fix it; `not run` $(not run) > nothing\n"
