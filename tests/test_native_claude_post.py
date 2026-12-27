@@ -250,3 +250,79 @@ class NativeClaudePostTests(unittest.TestCase):
         self.replay(self.payload)
         self.parity(self.payload, initial=b"{", native=False)
         self.assertTrue(json.loads(self.observed.read_bytes())["observer_active"])
+
+    def unbound_inputs(self):
+        target = self.project / "module.py"
+        target.write_text("value = 1\n")
+        for event in ("PostToolUse", "PostToolUseFailure"):
+            data = dict(self.payload, hook_event_name=event, session_id="peer",
+                        tool_use_id="synthetic", error="Exit code 7")
+            for name in ("Write", "Edit"):
+                yield dict(data, tool_name=name, tool_input={"file_path": str(target)})
+            for command in ("pytest", "npm test", "python3 -m unittest | tail"):
+                yield dict(data, tool_input={"command": command})
+
+    def test_unbound_edits_and_runners_preserve_every_run_file(self):
+        for file in ("continuation.json", ".mutation-baseline.json", "observed-tests.json"):
+            self.observed.with_name(file).write_text('{"pending":"unchanged"}')
+        for payload in self.unbound_inputs():
+            for rows in ((self.claim,), (dict(self.claim, state="completed"),)):
+                self.register(*rows)
+                before = self.snapshot()
+                expected = self.invoke(payload, backend="python")
+                self.assertEqual((0, b"", b""), expected)
+                self.assertEqual(before, self.snapshot())
+                self.assertEqual(expected, self.invoke(payload, **self.trap))
+                self.assertEqual(before, self.snapshot())
+                self.assertFalse(self.calls.exists())
+
+    def test_local_or_uncertain_observations_replay_once(self):
+        other = self.bind("b")
+        evidence = self.observed.with_name("preflight.json")
+        original = evidence.read_bytes()
+        for payload in list(self.unbound_inputs())[:3]:
+            for state in ("running", "resuming", "paused"):
+                self.register(self.claim, dict(other, state=state))
+                self.replay(dict(payload, session_id=self.payload["session_id"]))
+            for change in (dict(state="claiming"), dict(state="unknown"),
+                           dict(evidence_key="a" * 64), dict(resume_generation=3)):
+                self.register(dict(self.claim, **change))
+                self.replay(payload)
+            self.register(self.claim)
+            for key in ("MORU_WORKER_EVIDENCE", "MORU_SUB_RUN_EVIDENCE", "PYTHONWARNINGS"):
+                self.replay(payload, **{key: "default"})
+            self.replay(payload, MORU_HOME=str(self.project))
+            for lock in self.locks:
+                with lock.open() as stream:
+                    fcntl.flock(stream, fcntl.LOCK_EX)
+                    self.replay(payload)
+            evidence.write_bytes(b"{")
+            self.replay(payload)
+            evidence.write_bytes(original)
+
+    def test_indirect_and_ambiguous_edits_never_hide_a_checkpoint(self):
+        payload = next(self.unbound_inputs())
+        alias = self.project / "link"
+        alias.symlink_to(self.project / "module.py")
+        nested = self.project / "nested"
+        nested.mkdir()
+        (nested / ".git").mkdir()
+        (nested / "file").touch()
+        for path in (alias, nested / "file", self.registry, self.base / "outside", "module.py"):
+            self.replay(dict(payload, tool_input={"file_path": str(path)}))
+        self.replay(dict(payload, tool_use_id=None))
+        self.replay(dict(payload, tool_name="NotebookEdit"))
+        self.replay(dict(payload, tool_input=dict(payload["tool_input"], notebook_path="other")))
+        marker = self.state / "claude-pretool-gate/peer.edited"
+        marker.parent.mkdir()
+        marker.touch()
+        self.replay(payload)
+        for event in ("PostToolUse", "PostToolUseFailure"):
+            self.replay(request(self.project, "pytest", session_id="peer", hook_event_name=event))
+
+    def test_bare_compact_start_is_silent_only_after_source_validation(self):
+        data = {"hook_event_name": "SessionStart", "source": "compact"}
+        self.parity(data)
+        self.replay(data, MORU_HOME=str(self.project))
+        for source in ("resume", "startup", "fork", None):
+            self.replay(dict(data, source=source))

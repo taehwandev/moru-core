@@ -2,6 +2,8 @@
 //! forbidden imports: command execution, lifecycle transitions, test attestation;
 //! callers/tests: quiet_hook_process, test_native_claude_post;
 //! verification: Python-free non-test callbacks, byte-identical state and pre-effect replay.
+#[path = "claude_post_idle.rs"]
+mod idle;
 use crate::{
     atomic_sibling::AtomicSibling, callback_state::LocalState, discovery_fs::DiscoveryFs,
     pending_publication_receipt::PendingPublicationReceipt as Artifact, python_json::PythonJson,
@@ -20,48 +22,48 @@ use std::{
 pub(super) fn observe(raw: &[u8], sources_current: impl FnOnce() -> bool) -> Option<bool> {
     let text = std::str::from_utf8(raw).ok()?;
     let payload = PythonJson::parse_with_diagnostic(text, Some(640), None).ok()??;
-    let tool = payload.get("tool_name")?.as_str()?;
-    match payload.get("hook_event_name")?.as_str()? {
+    let tool = payload["tool_name"].as_str().unwrap_or_default();
+    match payload["hook_event_name"].as_str()? {
+        "SessionStart" if payload["source"].as_str()? == "compact" => {
+            return sources_current().then_some(true)
+        }
         "PostToolUse" => {}
         "PostToolUseFailure" => {
-            // Only the decimal run following "exit code" can overflow Python's
-            // integer conversion. Bound every possible run, including Unicode
-            // digits, without interpreting the diagnostic as a test result.
+            // Guard Python's integer limit for any exit code, including Unicode digits.
             if let Some(error) = payload.get("error") {
                 let error = error.as_str()?;
-                if error.len() > 640
-                    && (tool != "Bash"
-                        || error
-                            .split(|c| !PythonText::decimal(c))
-                            .any(|digits| digits.chars().count() > 640))
-                {
-                    return None;
+                if error.len() > 640 {
+                    let mut runs = error.split(|c| !PythonText::decimal(c));
+                    if tool != "Bash" || runs.any(|digits| digits.chars().count() > 640) {
+                        return None;
+                    }
                 }
             }
         }
         _ => return None,
     }
-    // Edits and possible test commands always need the Python observer.
-    // Reject them before hashing. Keep all state access behind the guard.
-    if tool != "Bash" {
-        return (matches!(tool, "Read" | "Grep" | "Glob") && sources_current()).then_some(true);
+    if matches!(tool, "Read" | "Grep" | "Glob") {
+        return sources_current().then_some(true);
     }
-    let input = payload.get("tool_input")?.as_object()?;
-    let session = payload.get("session_id")?.as_str()?;
+    let session = payload["session_id"].as_str()?;
     if session.is_empty()
-        || input.contains_key("file_path")
-        || input.contains_key("notebook_path")
         || env::var_os("MORU_WORKER_EVIDENCE").is_some()
         || env::var_os("MORU_SUB_RUN_EVIDENCE").is_some()
     {
         return None;
     }
-    let command = input.get("command")?.as_str()?;
-    if (!non_test(command) && !crate::observed_test_runners::excludes_tests(command))
-        || !sources_current()
-    {
+    if matches!(tool, "Edit" | "Write") {
+        return idle::unbound(&payload, session, sources_current);
+    }
+    let input = payload.get("tool_input")?.as_object()?;
+    if tool != "Bash" || input.contains_key("file_path") || input.contains_key("notebook_path") {
         return None;
     }
+    let command = input.get("command")?.as_str()?;
+    if !non_test(command) && !crate::observed_test_runners::excludes_tests(command) {
+        return idle::unbound(&payload, session, sources_current);
+    }
+    sources_current().then_some(())?;
     let project = project_root(Path::new(payload.get("cwd")?.as_str()?))?;
     if let Some(run) = bound_run(&project, session)? {
         record(&run)?;
