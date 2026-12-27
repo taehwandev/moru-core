@@ -28,6 +28,7 @@ from agent_continuation_store import (
     boundary_failures,
     continuation_path,
     read_continuation_packet,
+    renew_start_packet_checks,
     write_continuation_packet,
 )
 from agent_execution_capsule_state import (
@@ -107,6 +108,7 @@ def _write_continuation_checkpoint(
     if kind not in CHECKPOINT_KINDS:
         raise ValueError(f"unsupported continuation checkpoint kind: {kind}")
     record = _owned_run(project, run_id)
+    renew_start_packet_checks()
     if finalize_completed and not (
         kind == "lifecycle"
         and phase == "done"
@@ -502,6 +504,7 @@ def _write_owned_checkpoint(
         # Do not carry the opening observation across lock acquisition.
         # The predecessor and replacement share one path. The store still
         # asks Git again after opening the private directory.
+        renew_start_packet_checks()
         ignored = _mutation_ignores(project, run_id, sidecar=baseline is not None) if editing else None
         existing = read_continuation_packet(project, continuation_path(project, run_id), ignored=ignored)
         if expected_packet_generation is None:

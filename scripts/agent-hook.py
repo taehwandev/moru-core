@@ -372,7 +372,7 @@ def _start_admitted_action(args: argparse.Namespace, continuity: Any, request_in
             if success:
                 # The route and objective are known and nothing has been mutated
                 # yet, which is the only moment an initial packet can describe.
-                with stage("checkpoint"):
+                with stage("checkpoint"), checkpoint_ignore_scope(start=True):
                     kind, work = start_checkpoint(args)
                     details.append(record_lifecycle_checkpoint(args, kind, work=work))
                 reused_session = any(line.startswith("Guidance reuse:") for line in details)
