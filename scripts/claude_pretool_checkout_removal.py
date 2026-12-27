@@ -220,7 +220,10 @@ def _merged_into_main(checkout: Path, *, session: dict | None, run_cwd: Path) ->
             try:
                 if registered_task(main, checkout) != (branch, head):
                     return False
-                require_owned(main, branch)
+                # Without any remote no other account can own the branch.
+                # The cleanup route and the leader still demand a proven owner.
+                if _git_output(main, ["remote"]) != "":
+                    require_owned(main, branch)
                 require_quiet(checkout)
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
                 return False

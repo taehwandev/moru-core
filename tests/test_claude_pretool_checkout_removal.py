@@ -318,6 +318,19 @@ class MergedCleanupWithoutRunTests(_Repository):
         _git(self.main, "branch", "-d", "owner/fix/task")
         self.assertFalse(self.task.exists())
 
+    def test_branch_owner_is_required_only_when_a_remote_exists(self) -> None:
+        _write_registry(self.task, "completed")
+        for remote in _git(self.main, "remote").split():
+            _git(self.main, "remote", "remove", remote)
+        remove = ["git", "worktree", "remove", str(self.task)]
+        with patch("agent_linked_checkout.authenticated_owner", side_effect=ValueError("unknown")):
+            self.assertTrue(merged_worktree_removal(remove, self.main))
+            # A remote with the same integrated history, but no provable account.
+            _git(self.main, "remote", "add", "origin", "https://example.invalid/r.git")
+            _git(self.main, "update-ref", "refs/remotes/origin/main", "HEAD")
+            self.assertFalse(merged_worktree_removal(remove, self.main))
+        self.assertTrue(merged_worktree_removal(remove, self.main))
+
     def test_relative_git_cwd_is_applied_once(self) -> None:
         (self.main / "subdir").mkdir()
         self.assertIn(self.decision(

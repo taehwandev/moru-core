@@ -368,11 +368,11 @@ def checkout_removal_hazard(checkout: Path, *, count_changes: bool = True) -> st
     are scratch by definition; its open run still counts.
     """
 
-    if reason := hq_checkout_removal_hazard(checkout):
-        return reason
     states = unsettled_run_states(checkout)
     if states and not (count_changes and _stale_run_on_merged_clean_checkout(checkout, states)):
         return f"it holds an unsettled Moru run ({', '.join(states)})"
+    if reason := hq_checkout_removal_hazard(checkout):
+        return reason
     try:
         from agent_delivery_retention import DeliveryRetention
         if reason := DeliveryRetention.reason(checkout):
