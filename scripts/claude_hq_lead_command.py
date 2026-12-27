@@ -31,7 +31,7 @@ from claude_bash_syntax import (
     SHELL_PUNCTUATION, _find_unquoted_heredoc, single_quote_masked, starts_comment, unmodelled_operator,
 )
 from claude_worktree_gate import same_git_repository
-from moru_project_leader import leader_project
+from moru_project_leader import leader_project, recovery_allowed
 
 HQ_MARK_READ = "hq_mark_read"
 HQ_CLOSE_RECEIPT = "hq_close_receipt"
@@ -398,6 +398,13 @@ def hq_lead_effect(command: str, *, cwd: Path | None = None) -> tuple[str, Path]
     if not equals:
         project = tokens[3]
     action, *args = tokens[3 if equals else 4:]
+    if action == "unstick":
+        prefixes = {"--req-id": "subreq", "--run-id": "hqrun"}
+        if (not fed and cwd and len(args) == 2 and args[0] in prefixes
+                and re.fullmatch(prefixes[args[0]] + r"-[A-Za-z0-9-]{1,64}", args[1])
+                and recovery_allowed(Path(project), cwd)):
+            return HQ_LEAD_CONTROL, Path(project)
+        return None
     recorded = _worktree_effect(action, args, fed=fed)
     if action in _CONTROL_ACTIONS:
         kind = _control_effect(action, args, fed=fed)

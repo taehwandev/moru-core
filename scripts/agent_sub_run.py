@@ -2154,8 +2154,10 @@ def _build_parser() -> argparse.ArgumentParser:
     group = status.add_mutually_exclusive_group(required=True)
     group.add_argument("--run-id")
     group.add_argument("--req-id")
-    unstick = sub.add_parser("unstick", help="recover one system-stalled HQ sub request")
-    unstick.add_argument("--req-id", required=True)
+    unstick = sub.add_parser("unstick", help="recover a stalled request or fail a lost headless sub run in this or a member HQ")
+    recovery = unstick.add_mutually_exclusive_group(required=True)
+    recovery.add_argument("--req-id")
+    recovery.add_argument("--run-id")
     land = sub.add_parser("land", help="bring a finished worktree sub run's changes into the project (uncommitted by default)")
     land.add_argument("--run-id", "--run", required=True)
     land.add_argument("--commit", action="store_true",
@@ -2323,9 +2325,11 @@ def main(argv: list[str] | None = None) -> int:
                                       approved_main_integration=args.approved_main_integration,
                                       usage_budget=args.budget, runtime=args.runtime, warm_inbox=args.warm_inbox)
         elif args.action == "unstick":
-            from agent_sub_run_recovery import unstick_request
+            from agent_sub_run_recovery import unstick_request, unstick_run
 
-            result = unstick_request(project, args.req_id)
+            if args.project is not None and args.project != project:
+                raise ValueError("unstick requires a canonical absolute project path")
+            result = unstick_run(project, args.run_id) if args.run_id else unstick_request(project, args.req_id)
         elif args.action == "status":
             request_snapshot = None
             if args.run_id:
