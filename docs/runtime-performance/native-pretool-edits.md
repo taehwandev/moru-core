@@ -14,7 +14,7 @@ the private run directory and checks Git ignore again. Moving that check ahead
 of the first write loses an observation. Replaying after it fails would repeat
 effects. The Stop writer interrupts a settled run and cannot implement this
 transaction. Codex patch admission has no checkpoint transition and can reuse
-the edit gate for a proven single target.
+the edit gate when every target belongs to one proven checkout.
 
 ## Inputs and refusal boundary
 
@@ -32,7 +32,7 @@ streams empty. The gate never applies a patch.
   Python strips the body and splits all line boundaries. It checks every add,
   update, delete and move, resolving relative names at cwd and both lexical
   and actual owners (only the parent for unlink). Unknown syntax, conflicting
-  keys, other separators, multiple targets and ambiguous delivery paths stay
+  keys, other separators, mixed operations and ambiguous delivery paths stay
   in Python. Document delivery also scans embedded file headers.
 * Preserve runtime overrides, hidden worker and HQ leader guards, required
   document delivery, scratch and host exclusions, optional scope firewall,
@@ -50,9 +50,15 @@ streams empty. The gate never applies a patch.
   no missing or blocking items and fresh evidence. No lifecycle transition is
   implicit in this check.
 * For Codex `apply_patch` and `ApplyPatch`, `pretool_edit_patch.rs` requires
-  PreToolUse and a single relative Update File in at most 512 KiB, LF only,
-  with one or more changed hunks. Only an existing regular file in a checkout
-  requiring entry qualifies. The run-local private v1 packet must reference
+  PreToolUse and at most 512 KiB, LF only. Accept one to eight relative
+  Update File sections, each with changed hunks, or a single Add File.
+  Require a relative add with one or more plus lines, no embedded headers,
+  an existing safe parent and a positively absent leaf under lock. Reject duplicate
+  names even with ASCII case changes. Validate every path before hashing
+  sources. Under both registry locks check each existing regular file, its
+  ancestors and link count before preparing one set of activity records.
+  Even the last failure replays the entire input with no delivery or activity
+  effect. Only a checkout requiring entry qualifies. The private v1 packet must reference
   those exact preflight bytes, with no pending edit or sidecar. The packet
   can only disqualify a request. Authorization comes from the gate above.
 
@@ -80,7 +86,8 @@ streams empty. The gate never applies a patch.
    UTF-8 plus LF to global `claude-session-projects/<session>` if absent.
    These use ordinary umask. Each write is best effort. Never replay after
    the first attempt. Release registry then project. Codex writes no packet,
-   baseline, registry or file budget for an update.
+   baseline, registry or file budget for either form. The gate never creates
+   the added file. A Codex Add File is outside Python's Write-only budget.
 
 ## Claude transaction inside the Python gate
 
@@ -168,3 +175,35 @@ effects. After each interruption check the packet, registry and absence of a
 baseline, retry through the stable launcher and compare all state with Python.
 The fixture also checks a terminal run past the final effect. This evidence
 covers the private macOS checkout. Installed and Linux behavior remain open.
+
+## Several updates
+
+For 48 hours ending 2026-12-27 06:09:51 UTC, count only operation markers in
+local Codex run records. Collapse repeated call IDs (207 copies). Hook logs
+did not give separate file counts. Of 1,684 code-mode calls with the patch
+tool marker, 816 had one update, 341 several updates, 200 only adds (198
+single), 3 only deletes, 0 only moves and 234 mixed operations. Leave 90
+uncertain calls unclassified. A move counts with its source. These are
+syntax counts, with no inference about paths, state or eventual permission.
+The 341 calls ranged from two to eight updates, with 201 pairs. Use two
+existing files as the primary case. A second file with another hard link
+must force raw replay even after the first passed its filesystem checks.
+Kill the launcher at the replay pipe write, restore the second file and check all
+first-use interruption points and retries against forced Python.
+
+Against `23159a8f`, repeat the 24-pair procedure with a 6.96 MB synthetic
+session, a settled marker about 210 KB behind and a words offset about 6 KB
+behind. Compare full output and state each time. Check replay in the old
+release and Python-free completion in the new one with a failing interpreter.
+These runs include contention on the build host.
+
+| Files | Wall before | Wall after | CPU before | CPU after |
+| --- | ---: | ---: | ---: | ---: |
+| 2 | 330.219 | 62.279 | 121.687 | 27.982 |
+| 8 | 432.389 | 62.067 | 126.625 | 28.384 |
+
+For a single add against `10868cbf` in the same synthetic session, the
+24 interleaved release pairs took 163.566 and 40.066 ms wall, 117.139 and
+29.181 ms CPU. The reference replays, while the new release completes
+with a failing interpreter. Check the ten first-use interruption points
+and verify that the requested file stays absent even after recovery.

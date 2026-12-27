@@ -198,6 +198,84 @@ class RegisteredEvidenceLookupTests(unittest.TestCase):
             self.assertEqual(worker, runtime.resolve_runtime_evidence(self.project, self.session))
 
 
+class CompletedSessionLookupTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.project = Path(temp.name).resolve()
+        env = patch.dict(os.environ, {"MORU_STATE_HOME": str(self.project / "state")}, clear=True)
+        env.start()
+        self.addCleanup(env.stop)
+        self.identity = {"runtime": "codex", "session_id": "local"}
+        self.paths = []
+        runs = []
+        for n in range(4):
+            path = self.project / ".moru/runs" / f"{n:032x}" / "preflight.json"
+            path.parent.mkdir(parents=True)
+            identity = dict(self.identity, runtime="cli", session_id="other" if n < 2 else "local")
+            path.write_text(json.dumps({"runtime_session": identity}))
+            self.paths.append(path)
+            runs.append({"state": "completed", "run_id": path.parent.name, "resume_generation": int(n == 2),
+                         "evidence_key": evidence_binding_key(self.project, path), "evidence_name": path.name})
+        registry_path(self.project).write_text(json.dumps({"schema_version": 1, "runs": runs}))
+
+    def lookup(self):
+        with patch.object(NativeProbe, "request", return_value=None):
+            return runtime.resolve_runtime_evidence(
+                self.project, self.identity, frozenset({"completed"}), latest_of_several=True
+            )
+
+    def test_read_each_binding_once_and_recheck_only_exact_matches(self):
+        with patch.object(runtime, "_read_object", wraps=runtime._read_object) as read, patch.object(
+            runtime, "evidence_binding_key", wraps=evidence_binding_key
+        ) as recheck:
+            self.assertEqual(self.paths[3], self.lookup())
+        self.assertCountEqual(self.paths, [call.args[0] for call in read.call_args_list])
+        recheck.assert_called_once_with(self.project, self.paths[3])
+        self.paths[3].write_text("{}")
+        self.assertIsNone(self.lookup())
+
+    def test_redirect_after_session_read_cannot_supply_completed_proof(self):
+        original = runtime._read_object
+        target = self.paths[3]
+
+        def redirect(path):
+            payload = original(path)
+            if path == target and not path.is_symlink():
+                other = self.project / "other.json"
+                path.rename(other)
+                path.symlink_to(other)
+            return payload
+
+        with patch.object(runtime, "_read_object", side_effect=redirect):
+            self.assertIsNone(self.lookup())
+
+    def test_custom_latest_claim_still_participates_in_full_discovery(self):
+        path = self.project / ".moru/custom/preflight.json"
+        path.parent.mkdir()
+        self.paths[3].rename(path)
+        registry = registry_path(self.project)
+        data = json.loads(registry.read_text())
+        data["runs"][3]["evidence_key"] = evidence_binding_key(self.project, path)
+        registry.write_text(json.dumps(data))
+        self.assertEqual(path, self.lookup())
+
+    def test_malformed_generation_on_foreign_record_keeps_original_error(self):
+        registry = registry_path(self.project)
+        data = json.loads(registry.read_text())
+        data["runs"][0]["resume_generation"] = "bad"
+        registry.write_text(json.dumps(data))
+        with self.assertRaises(ValueError):
+            self.lookup()
+
+    def test_newer_active_record_suppresses_older_completed_match(self):
+        registry = registry_path(self.project)
+        data = json.loads(registry.read_text())
+        data["runs"].append(dict(data["runs"][3], state="running"))
+        registry.write_text(json.dumps(data))
+        self.assertIsNone(self.lookup())
+
+
 class CanonicalClaimTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()

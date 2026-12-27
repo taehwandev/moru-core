@@ -1129,6 +1129,7 @@
   ],
   "unmigrated_python_sources": [
     "scripts/adapter_gate_policy.py",
+    "scripts/agent_aux_poll.py",
     "scripts/agent_aux_worktrees.py",
     "scripts/agent_build_guard.py",
     "scripts/agent_build_memory.py",
