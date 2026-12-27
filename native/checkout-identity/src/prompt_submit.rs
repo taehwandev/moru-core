@@ -1,10 +1,10 @@
 //! owner: warm UserPromptSubmit admission, answer-first notice and request recording;
-//! allowed imports: std, libc, sha2, serde_json, LocalState, Renderer, workflow advisory;
+//! allowed imports: std, libc, sha2, serde_json, LocalState, StopState, Renderer, workflow advisory;
 //! forbidden imports: authorization, run mutation, provider and delivery APIs;
 //! callers/tests: MailboxProcess, test_native_prompt_submit;
 //! verification: isolated Python parity, failed interpreter and exact stdin replay.
 use crate::{
-    callback_state::LocalState as State, statusline::Renderer,
+    callback_state::LocalState as State, statusline::Renderer, stop_state::StopState,
     workflow_query_process::advisory::Advisory,
 };
 use serde_json::Value;
@@ -21,12 +21,7 @@ fn absent(path: &Path) -> bool {
     fs::symlink_metadata(path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
 }
 
-// Like agent_leader_quota, inspect at most the last 64 KiB. Leave ambiguous
-// events, errors and recovery of rejected turns to the provider adapter.
-fn no_rejection(data: &Value, session: &str) -> Option<()> {
-    let Some(name) = data.get("transcript_path") else {
-        return Some(());
-    };
+fn transcript_path<'a>(name: &'a Value, session: &str) -> Option<&'a Path> {
     let path = Path::new(name.as_str()?);
     let projects = env::var_os("CLAUDE_CONFIG_DIR")
         .filter(|v| !v.is_empty())
@@ -41,6 +36,16 @@ fn no_rejection(data: &Value, session: &str) -> Option<()> {
     {
         return None;
     }
+    Some(path)
+}
+
+// Like agent_leader_quota, inspect at most the last 64 KiB. Leave ambiguous
+// events, errors and recovery of rejected turns to the provider adapter.
+fn no_rejection(data: &Value, session: &str) -> Option<()> {
+    let Some(name) = data.get("transcript_path") else {
+        return Some(());
+    };
+    let path = transcript_path(name, session)?;
     let mut file = fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -72,7 +77,7 @@ fn no_rejection(data: &Value, session: &str) -> Option<()> {
 #[path = "prompt_questions.rs"]
 mod questions;
 
-fn route_seen(core: &Path, project: &Path, session: &str) -> Option<String> {
+fn route_record(project: &Path) -> Option<Value> {
     if env::current_dir().ok()? != project || env::var_os("MORU_LEAD_GUIDANCE_BY_ADAPTER").is_some()
     {
         return None;
@@ -80,13 +85,44 @@ fn route_seen(core: &Path, project: &Path, session: &str) -> Option<String> {
     let path = project.join(".moru/cache/advisory-route.json");
     State::safe_path(project, &path)?;
     let record: Value = serde_json::from_str(&State::read(&path, 65536)?).ok()?;
+    (record["schema_version"] == 1).then_some(record)
+}
+
+fn route_seen(core: &Path, project: &Path, session: &str) -> Option<String> {
+    let record = route_record(project)?;
     let digest = Advisory::prompt_digest(core)?;
-    (record["schema_version"] == 1
-        && record["deliveries"]
-            .as_array()?
-            .iter()
-            .any(|row| row["session_id"] == session && row["digest"] == digest))
-    .then_some(digest)
+    record["deliveries"]
+        .as_array()?
+        .iter()
+        .any(|row| row["session_id"] == session && row["digest"] == digest)
+        .then_some(digest)
+}
+
+// workflow_followup_hint can visit other projects only through this index.
+fn prompt_index(project: &Path, state: &Path, session: &str) -> Option<()> {
+    let index = state.join("claude-session-projects").join(session);
+    State::safe_path(state, &index)?;
+    match fs::symlink_metadata(&index) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Some(()),
+        Ok(_) => {
+            (State::read(&index, 8192)?.trim_end_matches('\n') == project.to_str()?).then_some(())
+        }
+        _ => None,
+    }
+}
+
+// Reject only. Never trust these reads for a native answer. After source
+// verification finish checks the index, transcript and exact route digest again.
+fn claude_candidate(project: &Path, session: &str, data: &Value) -> Option<()> {
+    if let Some(name) = data.get("transcript_path") {
+        transcript_path(name, session)?;
+    }
+    prompt_index(project, &state_root()?, session)?;
+    route_record(project)?["deliveries"]
+        .as_array()?
+        .iter()
+        .any(|row| row["session_id"] == session)
+        .then_some(())
 }
 
 fn state_root() -> Option<PathBuf> {
@@ -133,8 +169,7 @@ impl<'a> Submission<'a> {
         Some(state_root()?.join("agent-mailbox").is_dir())
     }
 
-    // Only parse the request here. Reading history and recording the prompt
-    // require the verified source root and the mailbox locks in finish.
+    // History and recording require the verified source root and locks in finish.
     pub(super) fn candidate(
         project: &'a Path,
         runtime: &str,
@@ -193,6 +228,9 @@ impl<'a> Submission<'a> {
         if answer && (preserve || prompt.starts_with('<')) {
             return None;
         }
+        if claude {
+            claude_candidate(project, session, data)?;
+        }
         Some(Submission {
             project,
             session,
@@ -215,12 +253,8 @@ impl<'a> Submission<'a> {
             answer,
         } = self;
         let state = state_root()?;
-        let _locks = crate::stop_state::StopState::prompt_history(
-            project,
-            &state,
-            session,
-            claude && !answer,
-        )?;
+        prompt_index(project, &state, session)?;
+        let _locks = StopState::prompt_history(project, session, claude && !answer)?;
         let notice = if claude {
             no_rejection(data, session)?;
             let digest = route_seen(core, project, session)?;

@@ -85,6 +85,9 @@ impl StopProcess {
         } else {
             ("codex", "MORU_CODEX_STOP_GATE")
         };
+        // A possible leader always needs Python. Check again after the
+        // registry and source scans before admitting a quiet Stop.
+        Mailboxes::no_leader_quota_change(&cwd, runtime)?;
         let disabled = env::var(gate).is_ok_and(|s| crate::statusline::Renderer::strip(&s) == "0");
         if !disabled {
             // Reject only. Each root is checked again under both locks before admission.
@@ -107,9 +110,13 @@ impl StopProcess {
         if disabled {
             return Some(());
         }
-        if env::var_os("MORU_SESSION_ID").is_some_and(|id| !id.is_empty()) {
-            Mailboxes::outside_workspace_groups(project)?;
-        }
+        // Targeted Stop claims from the same siblings as prompt delivery.
+        // Keep their locks through the final history check and any interruption.
+        let _peers = if env::var_os("MORU_SESSION_ID").is_some_and(|id| !id.is_empty()) {
+            Mailboxes::prompt_peers(project, runtime)?
+        } else {
+            Vec::new()
+        };
         mailbox.stop_tasks_idle(runtime, session)?;
         let repeated_claude_stop = runtime == "claude"
             && payload.get("hook_event_name").and_then(Value::as_str) == Some("Stop")
