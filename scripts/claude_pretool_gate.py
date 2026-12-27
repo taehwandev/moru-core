@@ -3443,7 +3443,12 @@ def _removal_verdict(payload: dict, cwd: Path, scope: _CallScope) -> int | None:
     if not _BROKEN_INSTALL and (("worktree" in tokens and "remove" in tokens)
                                 or ("branch" in tokens and {"-d", "-D", "--delete"}.intersection(tokens))):
         call = (cwd, _BLOCK_SESSION["session_id"], payload["tool_input"]["command"], tokens)
+        loses_work = removal
         removal = discard_denial(removal, *call, scope.syntax_is_simple, session_evidence, evidence_is_fresh)
+        if loses_work and not removal:
+            # Exact grant, identity, idleness and archive are proven. The
+            # ordinary cleanup check below only ever admits clean checkouts.
+            return _approve("Verified discard of the exact archived worktree the owner approved.")
         if removal and scope.syntax_is_simple:
             from agent_approved_recovery import approved_discard
             if approval := approved_discard(*call, session_evidence, evidence_is_fresh):
