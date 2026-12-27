@@ -85,6 +85,9 @@ impl StopProcess {
         } else {
             ("codex", "MORU_CODEX_STOP_GATE")
         };
+        // A possible leader always needs Python. Check again after the
+        // registry and source scans before admitting a quiet Stop.
+        Mailboxes::no_leader_quota_change(&cwd, runtime)?;
         let disabled = env::var(gate).is_ok_and(|s| crate::statusline::Renderer::strip(&s) == "0");
         if !disabled {
             // Reject only. Each root is checked again under both locks before admission.

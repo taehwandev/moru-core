@@ -117,6 +117,11 @@ impl MailboxProcess {
         while !project.join(".git").try_exists().ok()? {
             project = project.parent()?;
         }
+        // Decline possible Claude leaders before advisory and source reads.
+        // The post-verification check below still applies to every callback.
+        if submit && runtime == "claude" {
+            Mailboxes::no_leader_quota_change(&cwd, runtime)?;
+        }
         let submission = if submit {
             Some(prompt::Submission::candidate(
                 project, runtime, session, &payload,

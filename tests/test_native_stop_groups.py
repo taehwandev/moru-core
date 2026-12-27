@@ -59,6 +59,16 @@ class StopGroupTests(unittest.TestCase):
             self.groups(self.group)
             self.check(runtime)
 
+    def test_possible_ancestor_leader_declines_only_targeted_claude(self):
+        owner = self.case.base / ".moru/hq/owner.json"
+        owner.parent.mkdir(parents=True)
+        owner.write_text("{")
+        self.check("claude", replay=True)
+        self.case.parity("claude", payload=self.raw, **self.env)
+        self.check("codex")
+        self.env.clear()
+        self.check("claude")
+
     def test_last_sibling_lock_and_unknown_groups(self):
         directory = self.last / ".moru/agent-mailbox"
         directory.mkdir(parents=True)
