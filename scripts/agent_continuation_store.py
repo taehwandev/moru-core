@@ -37,16 +37,25 @@ from support.path_inventory import ordered_paths
 
 RUNS_DIR = "runs"
 _PACKET_IGNORES = ContextVar("packet_ignores", default=None)
+_START_PACKET = ContextVar("start_packet", default=False)
 
 
 @contextmanager
-def checkpoint_ignore_scope():
+def checkpoint_ignore_scope(*, start: bool = False):
     """Reuse definite Git answers only while reading one checkpoint."""
     token = _PACKET_IGNORES.set({})
+    start_token = _START_PACKET.set(start)
     try:
         yield
     finally:
+        _START_PACKET.reset(start_token)
         _PACKET_IGNORES.reset(token)
+
+
+def renew_start_packet_checks() -> None:
+    """Start may share answers within each lock window, never between them."""
+    if _START_PACKET.get():
+        _PACKET_IGNORES.get().clear()
 
 
 def continuation_path(project: Path, run_id: str) -> Path:
