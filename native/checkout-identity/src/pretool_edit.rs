@@ -40,12 +40,16 @@ pub(super) fn quiet(launcher: &OsStr, alias: &OsStr, payload: &Value) -> Option<
     }
     let tool = payload.get("tool_name")?.as_str()?;
     let patch = matches!(tool, "apply_patch" | "ApplyPatch");
-    let name = if patch {
-        patch::update(payload)?
+    let names = if patch {
+        patch::updates(payload)?
     } else {
-        edit_name(payload)?
+        vec![edit_name(payload)?]
     };
-    let target = target_path(root, name)?;
+    let targets = names
+        .into_iter()
+        .map(|name| target_path(root, name))
+        .collect::<Option<Vec<_>>>()?;
+    let (target, rest) = targets.split_first()?;
     // Reject unsupported checkouts before hashing sources. Recheck under lock.
     // All admitted Claude runs use run-local evidence. Their pre-mutation
     // checkpoint can itself deny the request, before the activity marker.
@@ -76,10 +80,13 @@ pub(super) fn quiet(launcher: &OsStr, alias: &OsStr, payload: &Value) -> Option<
     if isolated(root)? != required {
         return None;
     }
-    let new = ordinary(root, &target, tool == "Write")?;
+    let new = ordinary(root, target, tool == "Write")?;
+    for path in rest {
+        ordinary(root, path, false)?;
+    }
     let core = core_profile(root)?;
     let writes = if required {
-        records::Record::activity(root, &global, session, &target, new && !core)?
+        records::Record::activity(root, &global, session, target, new && !core)?
     } else {
         Vec::new()
     };

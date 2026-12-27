@@ -1,5 +1,6 @@
 """Explicit macOS release check. Build a private test library and kill only our own child."""
 
+import os
 from pathlib import Path
 import shutil
 import signal
@@ -23,18 +24,41 @@ class InterruptPatch(gate.PatchFixture):
     def test_first_patch(self):
         # Offset temp open, write, rename. Local directory, marker open, truncate.
         # Global and index directories, index open, append.
-        self.interrupt(10)
+        self.interrupt(10, gate.event(self.case))
 
     def test_repeated_patch(self):
         c = self.case
         self.assertEqual(gate.edits.SILENT, c.call(gate.event(c), backend="python"))
         with c.transcript.open("ab") as out:
             out.write(b"{}\n")
-        self.interrupt(4)  # Offset replacement and marker truncate only.
+        self.interrupt(4, gate.event(c))  # Offset replacement and marker truncate only.
 
-    def interrupt(self, effects):
+    def test_second_link_fails_before_any_effect_then_recovers(self):
         c = self.case
-        request = gate.event(c)
+        request = gate.event(c, gate.PAIR)
+        second = c.project / "src/second.py"
+        second.write_text("before\n")
+        link = c.base / "alias"
+        os.link(second, link)
+        c.check_path(request)
+        before = c.snapshot()
+        # Only the second link count fails under lock. The interposer counts
+        # writes to the replay pipe too. Kill the launcher on its first write:
+        # any earlier effect would prevent the interpreter receiving the input.
+        c.calls.write_bytes(b"")
+        env = dict(environment(c.base), PATH=str(c.base), PATCH_CRASH_STEP="1",
+                   DYLD_INSERT_LIBRARIES=str(self.library))
+        raw = b" \t" + encode(request) + b"\n"
+        child = subprocess.run([c.launcher.with_name("moru-hook-native"), c.launcher, c.alias],
+                               env=env, cwd=c.project, input=raw, capture_output=True, timeout=25)
+        self.assertEqual(-signal.SIGKILL, child.returncode)
+        self.assertEqual((raw, b"", b"x"), (child.stdout, child.stderr, c.calls.read_bytes()))
+        self.assertEqual(before, c.snapshot())
+        link.unlink()
+        self.interrupt(10, request)
+
+    def interrupt(self, effects, request):
+        c = self.case
         roots = c.state, c.base / "state"
         saved = c.base / "original"
         for root in roots:
