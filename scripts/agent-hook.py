@@ -30,25 +30,20 @@ from support.lifecycle_probes import LifecycleProbe
 from support.runtime_bridge import CODEX_PERMISSION_EVIDENCE_BRIDGE_PHRASE
 from agent_finish_gate_validators import gate_wording_hints
 from agent_gate_record_template import gate_value_hints
-from agent_finish_context import context_nudge
 from agent_hook_continuation import (
     checkpoint_after_hook,
     unbindable_run_directory_error,
     gate_checkpoint_name,
+    preflight_evidence_path,
     record_lifecycle_checkpoint,
     start_checkpoint,
     work_checkpoint_advice,
 )
 from agent_hook_checkpoint import add_checkpoint_arguments, checkpoint_hook
-from agent_hook_gate_records import (
-    gate_batch_hook,
-    gate_hook,
-    gate_template_hook,
-    preflight_evidence_path,
-)
 from agent_hook_resume import add_resume_arguments, add_runtime_arguments, resume_hook
 from agent_hook_runtime import (
     REVIEW_CHANGED_PATH_LIMIT,
+    canonical_status,
     directory_or_new_child,
     existing_directory,
     existing_path,
@@ -63,13 +58,36 @@ from agent_hook_runtime import (
     vibeguard_command,
     write_json,
 )
-from agent_inprocess import run_script_main
-from agent_global_lessons import promote_lessons_for_repair
-from agent_work_cards import settle_from_evidence as settle_work_card
-from agent_work_cards import start_lines as work_card_start_lines
-from agent_review_hook import required_review_evidence_flags, review_hook
-from agent_review_reuse import ReviewReuse
-from agent_required_doc_reuse import project_route_doc_reuse, required_doc_reuse
+
+# Only a leading checkpoint selects this path before parsing. Keep all
+# dependencies eager for library, options-first and other CLI callers.
+if __name__ != "__main__" or sys.argv[1:2] != ["checkpoint"]:
+    from agent_hook_gate_records import gate_batch_hook, gate_hook, gate_template_hook
+    from agent_inprocess import run_script_main
+    from agent_global_lessons import promote_lessons_for_repair
+    from agent_work_cards import settle_from_evidence as settle_work_card
+    from agent_work_cards import start_lines as work_card_start_lines
+    from agent_review_hook import required_review_evidence_flags, review_hook
+    from agent_review_reuse import ReviewReuse
+    from agent_required_doc_reuse import project_route_doc_reuse, required_doc_reuse
+    from agent_finish_context import context_nudge
+    from agent_task_affinity import task_affinity_denial
+    from agent_transfer_cancel import (
+        ABANDONED,
+        abandon_run,
+        cancel_no_change_run,
+        cancel_transferred_run,
+        cancellation_receipt_failure,
+        cancellation_worktree_drift,
+    )
+    from agent_context_store import (
+        context_snapshot_failures_are_required_doc_drift,
+        context_snapshot_failures_are_replaceable,
+        context_snapshot_path,
+        refresh_and_validate_context_snapshot,
+        validate_context_snapshot,
+    )
+
 from agent_repair_ledger import (
     CONFLICT as REPAIR_REBIND_CONFLICT,
     REBOUND as REPAIR_REBOUND,
@@ -80,7 +98,6 @@ from agent_repair_ledger import (
     release_repair_attempt,
 )
 from agent_skill_catalog import FEEDBACK_SIGNALS
-from agent_task_affinity import task_affinity_denial
 from agent_start_guidance import (
     REVIEW_RANGE_SCOPE,
     REVIEW_SCOPE_CHOICES,
@@ -89,7 +106,7 @@ from agent_start_guidance import (
     review_shape_line,
     start_brief,
 )
-from agent_review_structure import (
+from agent_structure_rule_config import (
     REVIEW_ADDED_LINE_LIMIT,
     REVIEW_FUNCTION_LINE_LIMIT,
     REVIEW_SOURCE_FILE_LINE_LIMIT,
@@ -113,14 +130,6 @@ from agent_runtime_session import (
     same_checkout_failed_run_with_work,
     settle_superseded_session_runs,
 )
-from agent_transfer_cancel import (
-    ABANDONED,
-    abandon_run,
-    cancel_no_change_run,
-    cancel_transferred_run,
-    cancellation_receipt_failure,
-    cancellation_worktree_drift,
-)
 from workflow_decision_attribution import (
     add_decision_attribution_arguments,
     build_compact_envelope_and_approval,
@@ -143,13 +152,6 @@ from workflow_intent_envelope import (
     normalize_intent_slug,
     read_approval_record,
     read_intent_envelope,
-)
-from agent_context_store import (
-    context_snapshot_failures_are_required_doc_drift,
-    context_snapshot_failures_are_replaceable,
-    context_snapshot_path,
-    refresh_and_validate_context_snapshot,
-    validate_context_snapshot,
 )
 from support.global_state import ensure_local_only_state_dir, project_state_dir_target
 from support.git_read_scope import git_read_scope
@@ -2380,7 +2382,6 @@ def _add_gate_arguments(parser: argparse.ArgumentParser) -> None:
     gate.add_argument("--retry-reason", default="", help="verify: changed external condition requiring fresh verification")
     gate.add_argument("--gate-name", "--name", dest="gate_name",
                       help="route gate name to record in the structured ledger")
-    from agent_hook_gate_records import canonical_status
     gate.add_argument("--status", type=canonical_status, choices=("SUCCESS", "FAIL"), default="SUCCESS")
     gate.add_argument("--source", default="manual")
     gate.add_argument("--gate-evidence", default="")

@@ -401,6 +401,10 @@ def repair_context_failures(
     return failures
 
 
+def canonical_status(value: str) -> str:
+    return "SUCCESS" if value.lower() in {"pass", "passed", "ok"} else value
+
+
 def non_negative_int(value: str) -> int:
     parsed = int(value)
     if parsed < 0:

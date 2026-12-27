@@ -315,3 +315,60 @@ class VerifyCheckpointObservationTests(unittest.TestCase):
                 self.assertEqual([self.packet] * when, reads)
                 self.assertIn("unavailable", text)
                 self.assertEqual(before, self.packet.read_bytes())
+
+class HookImportTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.base = Path(temp.name).resolve()
+        self.env = environment(self.base)
+        self.entry = str(ROOT / "scripts/agent-hook.py")
+
+    def imports(self, *args):
+        result = subprocess.run(
+            [sys.executable, "-B", "-X", "importtime", self.entry, *args, "--help"],
+            capture_output=True, text=True, cwd=self.base, env=self.env, timeout=20, check=True,
+        )
+        return {line.rsplit("|", 1)[-1].strip() for line in result.stderr.splitlines()
+                if line.startswith("import time:")}
+
+    def test_only_direct_checkpoint_omits_unrelated_handlers(self):
+        unrelated = {"agent_work_cards", "agent_global_lessons", "agent_inprocess", "agent_review_hook",
+                     "agent_task_affinity", "agent_context_store", "agent_transfer_cancel", "agent_finish_context"}
+        unrelated.update({"agent_review_structure", "agent_review_structure_preview", "agent_hook_gate_records",
+                          "agent_finish_gate_policy", "agent_finish_check_steps", "agent_gate_reuse"})
+        modules = self.imports("checkpoint")
+        self.assertFalse(modules & unrelated)
+        self.assertIn("agent_hook_continuation", modules)
+        for argv in (("start",), ("review",), ("finish",), ("gate",), ("gate-batch",), ("verify",),
+                     ("--project", str(self.base), "checkpoint")):
+            with self.subTest(argv=argv):
+                self.assertFalse(unrelated - self.imports(*argv))
+
+    def test_selected_import_failure_escapes_before_the_argument_error(self):
+        program = """
+import os,runpy,sys
+module = sys.argv.pop(1)
+sys.argv.pop(0)
+sys.path.insert(0, os.path.dirname(sys.argv[0]))
+class Missing:
+    def find_spec(self, fullname, *args):
+        if fullname == module:
+            raise ImportError("missing selected dependency")
+sys.meta_path.insert(0, Missing())
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+        pairs = (("gate", "agent_review_structure_preview"), ("gate-batch", "agent_finish_gate_policy"),
+                 ("checkpoint", "agent_hook_checkpoint"), ("checkpoint", "agent_runtime_session"),
+                 ("verify", "agent_gate_reuse"),
+                 ("review", "agent_review_hook"), ("finish", "agent_work_cards"))
+        for hook, dependency in pairs:
+            with self.subTest(hook=hook):
+                res = subprocess.run(
+                    [sys.executable, "-B", "-c", program, dependency, self.entry, hook, "--invalid-option"],
+                    capture_output=True, text=True, cwd=self.base, env=self.env, timeout=20,
+                )
+                self.assertNotEqual(0, res.returncode)
+                self.assertIn("ImportError: missing selected dependency", res.stderr)
+                self.assertEqual("", res.stdout)
+                self.assertFalse((self.base / ".moru").exists())

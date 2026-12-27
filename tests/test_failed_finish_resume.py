@@ -13,7 +13,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
-import agent_hook_gate_records as records  # noqa: E402
+import agent_hook_continuation as records  # noqa: E402
 import claude_pretool_gate as gate  # noqa: E402
 
 

@@ -547,8 +547,8 @@ class RuntimeEvidenceTests(unittest.TestCase):
                               command="bugfix", read_only=True, **intake)
                 values.update(changes)
                 return Namespace(**values)
-            with patch("agent_hook_gate_records.runtime_session", return_value={"session_id": "one"}), \
-                 patch("agent_hook_gate_records.resolve_runtime_evidence", return_value=active):
+            with patch("agent_hook_continuation.runtime_session", return_value={"session_id": "one"}), \
+                 patch("agent_hook_continuation.resolve_runtime_evidence", return_value=active):
                 for changes in ({}, {"request": "Apply correction"}, {"read_only": False},
                                 {"command": "task"}):
                     with self.subTest(changes=changes):

@@ -16,6 +16,9 @@ from support.git_read_scope import worktree_entry
 
 DEFAULT_RULE_PATH = ".agents/structure-rules.json"
 DEFAULT_CHANGED_PATHS_LIMIT = 25
+REVIEW_SOURCE_FILE_LINE_LIMIT = 500
+REVIEW_ADDED_LINE_LIMIT = 300
+REVIEW_FUNCTION_LINE_LIMIT = 120
 POSITIVE_INT_LIMIT_KEYS = frozenset({
     "max_source_file_lines", "max_file_lines", "max_added_lines", "max_function_lines",
     "max_block_lines", "max_changed_paths", "max_public_owners", "max_visible_owners",

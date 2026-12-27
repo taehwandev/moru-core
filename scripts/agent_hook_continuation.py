@@ -18,13 +18,19 @@ from __future__ import annotations
 
 import argparse
 import shlex
+import uuid
 from pathlib import Path
 from typing import Any
 
 from agent_continuation_checkpoint import write_continuation_checkpoint
 from agent_continuation_store import continuation_path, read_continuation_packet
 from agent_continuation_fields import CHECKPOINT_RE, RUN_ID_RE
-from agent_hook_gate_records import preflight_evidence_path
+from agent_run_registry import SETTLED_RUN_STATES
+from agent_runtime_session import (
+    resolve_owned_runtime_evidence,
+    resolve_runtime_evidence,
+    runtime_session,
+)
 from support.stable_launcher import stable_launcher_path
 from support.global_state import project_state_dir_target
 
@@ -180,6 +186,107 @@ def unbindable_run_directory_error(args: argparse.Namespace) -> str:
     if directory.parent != runs_root or RUN_ID_RE.match(directory.name):
         return ""
     return UNBINDABLE_RUN_DIRECTORY
+
+
+def preflight_evidence_path(args: argparse.Namespace) -> Path:
+    """Resolve the evidence path this hook reads and writes.
+
+    This function does not name the timing sink, though it knows the run
+    directory. Anything that resolves an evidence path would then be naming
+    one, and the test suite resolves plenty against this very repository: it
+    wrote its own process lifetime into live runs as 22-27 second hooks that
+    were never invoked. The hook CLI names the sink once, for itself.
+    """
+
+    if args.evidence:
+        return args.evidence
+    run_id = str(getattr(args, "resume_run_id", "") or "").strip()
+    if (
+        run_id
+        and getattr(args, "hook", "") not in {"start", "resume"}
+        and len(run_id) == 32
+        and all(ch in "0123456789abcdef" for ch in run_id)
+    ):
+        candidate = (
+            project_state_dir_target(args.project) / "runs" / run_id / "preflight.json"
+        )
+        if candidate.is_file() and not candidate.is_symlink():
+            args.evidence = candidate
+            return candidate
+    session = runtime_session()
+    if session and getattr(args, "hook", "") != "start":
+        active = resolve_runtime_evidence(args.project, session)
+        if active is not None:
+            args.evidence = active
+            return active
+        # After a failed finish the run is `failed`, outside the active set,
+        # and the fallback below is a legacy preflight from some other task:
+        # recording the missing gate there and retrying finish failed again
+        # on a route the agent never ran. The failed run is the one to repair.
+        failed = resolve_runtime_evidence(
+            args.project, session, frozenset({"failed"}), latest_of_several=True
+        )
+        completed = resolve_runtime_evidence(
+            args.project, session, frozenset({"completed"}), latest_of_several=True
+        )
+        if failed is not None and (
+            completed is None or _last_moved(failed) > _last_moved(completed)
+        ):
+            args.evidence = failed
+            return failed
+        # The legacy file below belongs to whichever task last wrote it. A
+        # session whose own run here already settled -- finished, or cancelled
+        # when its work moved to a linked worktree -- is answered about that
+        # run instead. Observed live: a finish read a three-month-old legacy
+        # preflight, compared its AGENTS.md hash with today's file and failed
+        # on a file nobody had changed. `cancel` settles runs, so a settled one
+        # is never its subject: it keeps reporting that none is settleable.
+        settled = None if getattr(args, "hook", "") == "cancel" else resolve_runtime_evidence(
+            args.project, session, SETTLED_RUN_STATES, latest_of_several=True
+        )
+        if settled is not None:
+            args.evidence = settled
+            return settled
+    elif getattr(args, "hook", "") != "start":
+        active = resolve_owned_runtime_evidence(args.project)
+        if active is not None:
+            args.evidence = active
+            return active
+        failed = resolve_owned_runtime_evidence(
+            args.project, frozenset({"failed"}), latest_of_several=True
+        )
+        completed = resolve_owned_runtime_evidence(
+            args.project, frozenset({"completed"}), latest_of_several=True
+        )
+        if failed is not None and (
+            completed is None or _last_moved(failed) > _last_moved(completed)
+        ):
+            args.evidence = failed
+            return failed
+        settled = None if getattr(args, "hook", "") == "cancel" else resolve_owned_runtime_evidence(
+            args.project, SETTLED_RUN_STATES, latest_of_several=True
+        )
+        if settled is not None:
+            args.evidence = settled
+            return settled
+    if getattr(args, "hook", "") == "start":
+        generated = (
+            project_state_dir_target(args.project) / "runs" / uuid.uuid4().hex / "preflight.json"
+        )
+        args.evidence = generated
+        args.generated_start_evidence = True
+        return generated
+    return project_state_dir_target(args.project) / "preflight.json"
+
+
+def _last_moved(evidence: Path) -> float:
+    """When anything in this run's directory last changed (0 if unreadable)."""
+
+    try:
+        return max(path.stat().st_mtime for path in evidence.parent.iterdir())
+    except (OSError, ValueError):
+        return 0.0
+
 
 def run_binding_path(args: argparse.Namespace) -> Path | None:
     """Return the run-local trust record a packet may bind to, or nothing.
