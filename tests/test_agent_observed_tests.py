@@ -38,6 +38,36 @@ def _init_git_repo(root: Path) -> None:
     subprocess.run(["git", "commit", "-m", "init"], cwd=str(root), check=True, capture_output=True)
 
 
+class ObservationImportTests(unittest.TestCase):
+    def test_post_tool_defers_claim_validation_until_finish(self):
+        probe = """
+import sys
+from pathlib import Path
+import agent_observed_tests as observer
+from support.native_probe_transport import NativeProbe
+
+root = Path(sys.argv[1])
+evidence = root / "preflight.json"
+validators = "agent_finish_gate_doc_test_validators"
+with NativeProbe.python_only():
+    observer.record_claude_post_tool(
+        {"tool_name": "Bash", "tool_input": {"command": "pytest || true"}},
+        root=root, evidence=evidence,
+    )
+    print(validators in sys.modules)
+    failures = observer.validate_observed_test_execution(evidence, root, "3 tests passed")
+    print(validators in sys.modules)
+    print(*failures)
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            done = subprocess.run(
+                [sys.executable, "-B", "-c", probe, tmp], cwd=SCRIPTS_DIR,
+                capture_output=True, check=True, text=True,
+            )
+        self.assertEqual(["False", "True"], done.stdout.splitlines()[:2])
+        self.assertIn("no test or check command execution was observed", done.stdout)
+
+
 class AgentObservedTestsCase(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
