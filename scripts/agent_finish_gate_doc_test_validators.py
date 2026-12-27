@@ -208,7 +208,10 @@ _STRUCTURED_TEST_FIELD_RE = re.compile(
 )
 _INT_RE = re.compile(r"^-?\d+$")
 _TEST_FAILING_OR_ZERO_RE = re.compile(
-    r"(?:exit|return|returncode|status|rc)\s*(?:code|status)?\s*[:=]?\s*[1-9]\d*\b"
+    # An explicit separator always counts. Without one the word must stand alone,
+    # or a path such as src2 reads as rc 2.
+    r"(?:exit|return|returncode|status|rc)\s*(?:code|status)?\s*[:=]\s*[1-9]\d*\b"
+    r"|(?<![a-z0-9])(?:exit|return|returncode|status|rc)\s*(?:code|status)?\s*[1-9]\d*\b"
     r"|(?<![0-9.-])\b[1-9]\d*\s+(?:failures?|failed|errors?)\b"
     r"|\b(?:failures?|failed|errors?)\s*[:=]\s*[1-9]\d*\b"
     r"|(?<![0-9.-])\b[1-9]\d*\s*(?:건|개)?\s*(?:의\s*)?" + _KO_FAIL_NOUN
@@ -224,7 +227,7 @@ _PATH_EXEC_PASS_RE = re.compile(
     r"\s*(?:->|:)?\s*(?:\b(?:passed|pass|ok|succeeded)\b|(?:통과|성공))"
 )
 _TEST_RESULT_RE = re.compile(
-    r"(?:exit|return|returncode|status|rc)\s*(?:code|status)?\s*[:=]?\s*0\b"
+    r"(?<![a-z0-9])(?:exit|return|returncode|status|rc)\s*(?:code|status)?\s*[:=]?\s*0\b"
     r"|(?<![0-9.-])\b(?:0|zero)\b(?:\s+[a-z0-9_/-]+){0,4}\s+" + _ZERO_ERROR_NOUN + r"(?!\w)"
     r"|(?<![0-9.-])\b0\s*(?:건|개)?\s*(?:의\s*)?" + _KO_ZERO_ERROR_NOUN
     + r"|" + _KO_ZERO_ERROR_NOUN + r"\s*[:=]?\s*0\s*(?:건|개)?(?!\d)"

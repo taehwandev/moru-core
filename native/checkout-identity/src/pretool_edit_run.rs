@@ -6,6 +6,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
     fs,
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
 };
 
@@ -14,7 +15,7 @@ fn digest(text: &str) -> String {
 }
 
 // Both existing registry locks are held by the caller through the final path check.
-pub(super) fn admitted(root: &Path, runtime: &str, session: &str) -> Option<PathBuf> {
+pub(super) fn admitted(root: &Path, runtime: &str, session: &str, patch: bool) -> Option<PathBuf> {
     let state = root.join(".moru");
     let registry: Value =
         serde_json::from_str(&State::read(&state.join("run-registry.json"), 1048576)?).ok()?;
@@ -44,7 +45,8 @@ pub(super) fn admitted(root: &Path, runtime: &str, session: &str) -> Option<Path
         absent(&folder.join(".git"))?;
     }
     let age = fs::metadata(&path).ok()?.modified().ok()?.elapsed().ok()?;
-    let evidence: Value = serde_json::from_str(&State::read(&path, 1048576)?).ok()?;
+    let raw = State::read(&path, 1048576)?;
+    let evidence: Value = serde_json::from_str(&raw).ok()?;
     let bound = &evidence["runtime_session"];
     let route = &evidence["route"];
     let intent = &route["request_classification"]["intent_envelope"];
@@ -78,5 +80,29 @@ pub(super) fn admitted(root: &Path, runtime: &str, session: &str) -> Option<Path
             return None;
         }
     }
+    if patch {
+        settled_patch(dir, id, &digest(&raw))?;
+    }
     Some(dir.to_owned())
+}
+
+// Codex never opens a mutation bracket. Limit this path to the settled
+// preflight bytes seen by the packet. Never trust a packet to grant entry.
+fn settled_patch(dir: &Path, run: &str, preflight: &str) -> Option<()> {
+    absent(&dir.join(".mutation-baseline.json"))?;
+    let path = dir.join("continuation.json");
+    let meta = fs::symlink_metadata(&path).ok()?;
+    if !meta.is_file() || meta.nlink() != 1 || meta.mode() & 0o077 != 0 {
+        return None;
+    }
+    let packet: Value = serde_json::from_str(&State::read(&path, 24 * 1024)?).ok()?;
+    let binding = packet.get("binding")?;
+    (packet["schema_version"] == 1
+        && packet["storage_class"] == "project_local_never_sync"
+        && packet["run_id"] == run
+        && packet.get("checkpoint")?.get("mutation_pending")?.is_null()
+        && binding["kind"] == "preflight_snapshot"
+        && binding["filename"] == "preflight.json"
+        && binding["file_sha256"] == preflight)
+        .then_some(())
 }

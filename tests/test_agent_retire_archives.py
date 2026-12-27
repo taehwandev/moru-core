@@ -103,6 +103,42 @@ class CarrierTests(Repo):
         self.assertIsNone(retirement_evidence(self.root, tip, BASE, TASK))
 
 
+class ArchiveInventoryTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        (self.root / ".git").mkdir()
+        self.state = self.root / ".moru"
+
+    def test_empty_tick_never_starts_git(self):
+        with patch.object(subprocess, "run", side_effect=AssertionError("unexpected Git invocation")):
+            self.assertEqual([], retire_archives(self.root))
+            self.assertFalse(self.state.exists())
+            (self.state / "cleanup-archives").mkdir(parents=True)
+            self.assertEqual([], retire_archives(self.root))
+            self.assertEqual([], retire_archives(self.root, dry_run=True))
+
+    def test_either_inventory_still_requires_integration_evidence(self):
+        for item in (self.state / "recovery-copy", self.state / "cleanup-archives" / "copy"):
+            item.parent.mkdir(exist_ok=True)
+            item.write_text("unique")
+            with self.subTest(item=item.name), patch.object(
+                archives, "default_integration_ref", return_value=None,
+            ) as ref:
+                row, = retire_archives(self.root, minimum_age=0)
+                ref.assert_called_once_with(self.root)
+                self.assertEqual("no origin default branch", row["kept"])
+                self.assertFalse(row["removed"])
+                self.assertEqual("unique", item.read_text())
+            item.unlink()
+
+    def test_empty_inventory_does_not_bypass_primary_checkout_check(self):
+        self.state.symlink_to(self.root)
+        with self.assertRaisesRegex(ValueError, "expected a primary checkout"):
+            retire_archives(self.root)
+
+
 class ArchivePreviewMembershipTests(unittest.TestCase):
     def test_preview_reuses_validated_prefix_when_next_chunk_is_broken(self):
         root = Path("/fixture")

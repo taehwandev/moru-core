@@ -169,6 +169,17 @@ class TestsEvidenceValidatorTests(unittest.TestCase):
             with self.subTest(evidence=evidence):
                 self.assertTrue(validate_tests(evidence), evidence)
 
+    def test_a_digit_after_a_path_word_is_not_an_exit_status(self):
+        for path in ("src2", "/tmp/pf2tzrc3/tests", "lib/arc42"):
+            evidence = f"python3 -m unittest discover {path}: 2 tests passed, exit 0"
+            self.assertEqual([], validate_tests(evidence), evidence)
+        # A path that ends in rc0 proves nothing about a result.
+        self.assertTrue(validate_tests("checked the sources under src0"))
+        for status in ("rc=1", "rc 2", "rc1", "my_rc=1", "testrc=3", "exit 1", "exit1",
+                       "exit code 2", "returncode: 7", "exitstatus=4", "status 5"):
+            evidence = f"python3 -m unittest discover src2: 2 tests passed, {status}"
+            self.assertTrue(validate_tests(evidence), evidence)
+
 
 if __name__ == "__main__":
     unittest.main()
