@@ -146,21 +146,11 @@ impl StopState {
         (peers == Checkouts::registered(root)?).then_some((locks, registry, claim))
     }
 
-    // Unlike Stop, workflow_followup_hint visits only the session index and
-    // the current project. The latter is often itself the sole index entry.
     pub(crate) fn prompt_history(
         root: &Path,
-        state: &Path,
         session: &str,
         followup: bool,
     ) -> Option<Vec<fs::File>> {
-        let index = state.join("claude-session-projects").join(session);
-        State::safe_path(state, &index)?;
-        if !missing(&index)?
-            && State::read(&index, 8192)?.trim_end_matches('\n') != root.to_str()?
-        {
-            return None;
-        }
         let local = root.join(".moru");
         State::safe_path(root, &local)?;
         // Codex and answer_first skip the follow-up lookup. Preserve the

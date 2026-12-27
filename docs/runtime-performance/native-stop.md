@@ -21,6 +21,14 @@ unknown state or uncertain path replays raw input once to Python. Even a disable
 Stop gate must acknowledge shown messages. A Claude gate with a different
 `MORU_STOP_RUNTIME` replays through Python to select the correct mailbox.
 
+For a session-targeted Stop, Rust uses the prompt delivery group reader. It
+resolves literal members, checks each sibling's local, run-bound and shared
+queues and holds the existing mailbox locks through the Stop decision.
+It checks membership again and verifies the sibling locks. A packet, lease,
+ambiguous group, missing required lock or uncertain repository identity
+returns the original request to Python. Test both runtimes with
+`test_native_stop_groups`.
+
 Stop can recognize one spent turn budget under the task lock. Its filename
 must match the SHA-256 of the Python session identity serialized with sorted
 keys and default JSON spacing. The budget must be a regular file of at most

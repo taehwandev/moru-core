@@ -13,6 +13,16 @@ from pathlib import Path
 from agent_cleanup_path import _git
 
 
+def _matches_paths(work: Path, common: Path) -> bool:
+    # rev-parse emits one raw line per query. Keep separate answers when a
+    # path itself contains a newline, and scope --path-format to the common dir.
+    if "\n" in str(work) or "\n" in str(common):
+        return (_git(work, "rev-parse", "--path-format=absolute", "--git-common-dir") == str(common)
+                and _git(work, "rev-parse", "--show-toplevel") == str(work))
+    paths = _git(work, "rev-parse", "--show-toplevel", "--path-format=absolute", "--git-common-dir")
+    return paths == f"{work}\n{common}"
+
+
 def registered_task(root: Path, work: Path) -> tuple[str, str]:
     """Prove both sides of the registration, never trusting a .git file by itself."""
     from agent_approved_recovery import _GIT_REDIRECTS
@@ -42,8 +52,7 @@ def registered_task(root: Path, work: Path) -> tuple[str, str]:
     admin = Path(_git(work, "rev-parse", "--absolute-git-dir"))
     if (admin.parent != common / "worktrees" or admin.resolve(strict=True) != admin
             or any((admin / f).is_symlink() for f in ("gitdir", "HEAD", "commondir"))
-            or _git(work, "rev-parse", "--path-format=absolute", "--git-common-dir") != str(common)
-            or _git(work, "rev-parse", "--show-toplevel") != str(work)
+            or not _matches_paths(work, common)
             or _git(work, "symbolic-ref", "HEAD") != "refs/heads/" + branch
             or _git(work, "rev-parse", "--verify", "HEAD^{commit}") != head
             or _git(root, "show-ref", "--verify", "--hash", "refs/heads/" + branch) != head):

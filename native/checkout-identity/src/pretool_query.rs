@@ -30,6 +30,24 @@ pub(crate) fn executable(command: &str, cwd: &Path) -> Option<&'static str> {
     match rest {
         ["diff", args @ ..] if diff_args(args) => Some("git"),
         ["branch", args @ ..] if branch_args(args) => Some("git"),
+        ["for-each-ref", args @ ..] if ref_listing(args) => Some("git"),
+        ["merge-base", left, right] | ["merge-base", "--is-ancestor", left, right]
+            if history_tip(left) && history_tip(right) =>
+        {
+            Some("git")
+        }
+        ["rev-list", "--count", rev]
+        | ["rev-list", "--left-right", "--count", rev]
+        | ["rev-list", "--count", "--left-right", rev]
+            if history_tip(rev) || history_range(rev) =>
+        {
+            Some("git")
+        }
+        ["ls-tree", "-r", "--name-only", rev] | ["ls-tree", "--name-only", rev]
+            if history_tip(rev) =>
+        {
+            Some("git")
+        }
         ["ls-files", args @ ..] if files_args(args) => Some("git"),
         ["rev-parse", "--short" | "--verify" | "--abbrev-ref" | "--symbolic-full-name", rev]
             if history_tip(rev) =>
@@ -46,11 +64,9 @@ pub(crate) fn executable(command: &str, cwd: &Path) -> Option<&'static str> {
         | ["worktree", "list"]
         | ["worktree", "list", "--porcelain" | "-v" | "--verbose"]
         | ["worktree", "list", "--porcelain", "-z"] => Some("git"),
-        ["status"]
-        | ["status", "-s" | "-sb" | "--short" | "--porcelain" | "--porcelain=v1"]
-        | ["status", "--short" | "--porcelain" | "--porcelain=v1", "--branch"]
-        | ["status", "--branch", "--short" | "--porcelain" | "--porcelain=v1"]
-        | ["remote", "-v"]
+        ["status", args @ ..] if status_args(args) => Some("git"),
+        ["remote", "-v"]
+        | ["remote", "get-url", "origin"]
         | ["rev-parse", "--show-toplevel"]
         | ["tag", "--list"]
         | ["tag", "--list", "--sort=-version:refname"] => Some("git"),
@@ -59,18 +75,85 @@ pub(crate) fn executable(command: &str, cwd: &Path) -> Option<&'static str> {
     }
 }
 
-fn branch_args(args: &[&str]) -> bool {
-    match args {
-        ["--list", pattern] if !pattern.starts_with('-') => !pattern.is_empty(),
-        ["--contains" | "--merged" | "--no-merged", rev] => revision(rev) || *rev == "main",
-        _ => args.iter().all(|arg| match *arg {
-            "--list" | "--show-current" | "--merged" | "--no-merged" | "--contains" => true,
-            "--no-color" | "--sort=-committerdate" => true,
-            flag => flag
-                .strip_prefix('-')
-                .is_some_and(|s| !s.is_empty() && s.chars().all(|c| "arv".contains(c))),
-        }),
+fn status_args(args: &[&str]) -> bool {
+    let (mut display, mut branch, mut untracked) = (false, false, false);
+    for (i, arg) in args.iter().enumerate() {
+        match *arg {
+            "--" => return paths(&args[i + 1..]),
+            "-s" | "--short" | "--porcelain" | "--porcelain=v1" | "--porcelain=v2" if !display => {
+                display = true
+            }
+            "-sb" if !display && !branch => (display, branch) = (true, true),
+            "--branch" if !branch => branch = true,
+            "-uno"
+            | "-uall"
+            | "--untracked-files=no"
+            | "--untracked-files=all"
+            | "--untracked-files=normal"
+                if !untracked =>
+            {
+                untracked = true
+            }
+            _ => return false,
+        }
     }
+    true
+}
+
+// Display fields only. No user-supplied directives, quoting modes or script output.
+fn ref_format(arg: &str) -> bool {
+    arg.strip_prefix("--format=").is_some_and(|fmt| {
+        fmt.len() <= 256
+            && fmt.split(' ').all(|field| {
+                matches!(
+                    field,
+                    "%(refname:short)"
+                        | "%(refname)"
+                        | "%(objectname)"
+                        | "%(objectname:short)"
+                        | "%(committerdate:short)"
+                        | "%(committerdate:relative)"
+                        | "%(subject)"
+                        | "%(upstream:short)"
+                        | "%(worktreepath)"
+                )
+            })
+    })
+}
+
+fn ref_listing(args: &[&str]) -> bool {
+    let args = args
+        .strip_prefix(&["--sort=-committerdate"])
+        .unwrap_or(args);
+    matches!(args, [fmt, "refs/heads" | "refs/remotes" | "refs/tags"] if ref_format(fmt))
+}
+
+fn branch_args(args: &[&str]) -> bool {
+    if let ["--list", pattern] = args {
+        if !pattern.starts_with('-') {
+            return !pattern.is_empty();
+        }
+    }
+    // A name after display switches alone creates a branch. Only a revision
+    // argument consumed by an explicit listing option can be positional here.
+    let mut rest = args;
+    while let Some((arg, tail)) = rest.split_first() {
+        rest = tail;
+        match *arg {
+            "--contains" | "--merged" | "--no-merged" => {
+                if tail.first().is_some_and(|rev| history_tip(rev)) {
+                    rest = &tail[1..];
+                }
+            }
+            "--list" | "--show-current" | "--no-color" | "--sort=-committerdate" => {}
+            flag if ref_format(flag) => {}
+            flag if flag
+                .strip_prefix('-')
+                .is_some_and(|s| !s.is_empty() && s.chars().all(|c| "arv".contains(c))) => {}
+            _ => return false,
+        }
+    }
+    true
 }
 
 fn files_args(mut args: &[&str]) -> bool {
@@ -123,6 +206,9 @@ fn log_args(mut args: &[&str], log: bool) -> bool {
         args = tail;
         match *word {
             "--" => return paths(tail),
+            "--first-parent" | "--reverse" | "--merges" | "--abbrev-commit" if log => continue,
+            "--date=short" | "--date=iso" | "--date=iso-strict" | "--date=relative"
+            | "--date=local" => continue,
             "--decorate" | "--no-decorate" | "--graph" | "--all" | "--no-merges" => continue,
             "--stat" | "--name-only" | "--name-status" | "--no-patch" | "--no-color" | "-p"
             | "-s" => continue,
@@ -159,21 +245,25 @@ fn log_args(mut args: &[&str], log: bool) -> bool {
     true
 }
 
-// Only used by history readers. A bare branch argument to e.g. branch or
-// tag can create a ref. Never carry this grammar into those subcommands.
+// Use only in revision slots. A bare name can create a branch or tag.
 fn history_tip(word: &str) -> bool {
-    revision(word)
-        || matches!(
-            word,
-            "main"
-                | "master"
-                | "origin/main"
-                | "origin/master"
-                | "refs/heads/main"
-                | "refs/heads/master"
-                | "refs/remotes/origin/main"
-                | "refs/remotes/origin/master"
-        )
+    revision(word) || matches!(word, "main" | "master") || qualified_ref(word)
+}
+
+fn qualified_ref(word: &str) -> bool {
+    word.len() <= 255
+        && word.contains('/')
+        && !word.contains("..")
+        && word.split('/').all(|part| {
+            part.as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_alphanumeric)
+                && !part.ends_with('.')
+                && !part.ends_with(".lock")
+                && part
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+        })
 }
 
 fn history_range(word: &str) -> bool {

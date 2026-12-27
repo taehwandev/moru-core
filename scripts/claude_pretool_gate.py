@@ -982,7 +982,18 @@ def _sibling_run_sentence(root: Path, session_id: str) -> str:
     return sibling_run_sentence(root, sibling) if sibling is not None else ""
 
 
+class _EntryObservation(NamedTuple):
+    allowed: bool
+    # Only for explaining an unknown command. Publication and mutation checks
+    # always make their own live observations.
+    missing_finish: bool = False
+
+
 def workflow_entry_allows(root: Path, session_id: str) -> bool:
+    return _workflow_entry(root, session_id).allowed
+
+
+def _workflow_entry(root: Path, session_id: str) -> _EntryObservation:
     """Gate 1: the workflow ``start`` hook must have run this session.
 
     The gate only reads, except that it reclaims this session's own paused run
@@ -1001,15 +1012,15 @@ def workflow_entry_allows(root: Path, session_id: str) -> bool:
     if not session_id:
         # Nothing to attribute the evidence to. Falling back to freshness here
         # would reopen the original bypass on any payload missing a session.
-        return False
+        return _EntryObservation(False)
     evidence = session_evidence(root, session_id)
-    if (
-        evidence is None
-        and not finished_run_supersedes_paused(root, session_id)
-        and resume_paused_run(root, session_id)
-    ):
+    if evidence is None:
+        paused = paused_session_evidence(root, session_id)
+        finished = finished_session_evidence(root, session_id)
+        if _finish_supersedes(paused, finished) or not resume_paused_run(root, session_id):
+            return _EntryObservation(False, missing_finish=paused is None and finished is None)
         evidence = session_evidence(root, session_id)
-    return evidence is not None and evidence_is_fresh(evidence)
+    return _EntryObservation(evidence is not None and evidence_is_fresh(evidence))
 
 
 def _settle_paused_runs_before_publication(
@@ -1044,6 +1055,11 @@ def _settle_paused_runs_before_publication(
 
 
 def finished_run_supersedes_paused(root: Path, session_id: str) -> bool:
+    paused = paused_session_evidence(root, session_id)
+    return paused is not None and _finish_supersedes(paused, finished_session_evidence(root, session_id))
+
+
+def _finish_supersedes(paused: Path | None, finished: Path | None) -> bool:
     """Whether this session finished a run after its paused one last moved.
 
     A paused run older than a finished one is leftover, not work in progress.
@@ -1052,8 +1068,6 @@ def finished_run_supersedes_paused(root: Path, session_id: str) -> bool:
     the reclaimed run only exposed the next older one.
     """
 
-    paused = paused_session_evidence(root, session_id)
-    finished = finished_session_evidence(root, session_id)
     if paused is None or finished is None:
         return False
     finished_at = evidence_mtime(finished.with_name("publication.json"))
@@ -1807,7 +1821,8 @@ def _isolated_checkout_verdict(
     # anywhere else.
     finish_authorized = False
     for governed in governed_roots or [root]:
-        if workflow_entry_allows(governed, session_id):
+        entry = _workflow_entry(governed, session_id)
+        if entry.allowed:
             # Not behind `syntax_is_simple`: a chain is the shape a
             # publication most often takes, and requiring a lone command let
             # `git push && echo done` through.
@@ -1852,7 +1867,7 @@ def _isolated_checkout_verdict(
             return deny(finished_publication_denial(
                 governed, session_id, bash_command(payload), effective_cwd or cwd),
                 "publication_after_finish_mismatch")
-        after_finish = bool(unknown_reason) and finished_evidence_is_fresh(
+        after_finish = bool(unknown_reason) and not entry.missing_finish and finished_evidence_is_fresh(
             finished_session_evidence(governed, session_id)
         )
         if unknown_reason and runtime_name() != "codex":
@@ -1879,6 +1894,13 @@ def _isolated_checkout_verdict(
             "This is a publication command that a successful finish "
             f"authorized for this session{_admission.cross_checkout_note()}."
         )
+    return _entered_mutation_verdict(payload, tool, root, cwd, session_id)
+
+
+def _entered_mutation_verdict(
+    payload: dict, tool: str, root: Path, cwd: Path, session_id: str,
+) -> int:
+    """Recheck the live claim before checkpointing an admitted mutation."""
     from claude_pretool_guard_layers import run_optional_denial, should_skip_optional_sprawl
 
     sprawl_reason = (

@@ -87,6 +87,29 @@ class UserWordsTests(unittest.TestCase):
         self.transcript.write_text('{"type": "user" BROKEN\n', encoding="utf-8")
         self.assertEqual(self.note(), "")
 
+    def test_malformed_hinted_row_still_stops_before_advancing_the_marker(self) -> None:
+        self.write(claude_user("first"))
+        self.assertEqual(self.note(), "")
+        marker = self.dir / MARKER
+        before = marker.read_bytes()
+        prefix = self.transcript.read_bytes()
+        for hint in ("user", "user_message", "USER_INPUT", "queued_command",
+                     "compact_boundary", "compacted", "CHECKPOINT"):
+            with self.subTest(hint=hint):
+                self.transcript.write_bytes(prefix + b"x" * 9000 + json.dumps(hint).encode() + b"\n")
+                self.write(CLAUDE_BOUNDARY)
+                self.assertEqual(self.note(), "")
+                self.assertEqual(before, marker.read_bytes())
+
+    def test_near_matches_do_not_make_unrelated_bytes_parseable_rows(self) -> None:
+        self.transcript.write_bytes(b'\xff"user_input" "queued_command_extra" "compacted " user\n')
+        self.write({"type": "event_msg", "payload": {"type": "user_message", "message": "first"}},
+                   {"type": "compacted"})
+        self.assertIn("first", self.note())
+        self.assertEqual(self.note(), "")
+        state = json.loads((self.dir / MARKER).read_text())
+        self.assertEqual(self.transcript.stat().st_size, state["offset"])
+
 
 class UserTextShapeTests(unittest.TestCase):
     def test_claude_text_parts_and_skips(self) -> None:

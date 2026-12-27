@@ -15,6 +15,8 @@ from native_pretool_support import environment
 from test_agent_continuation_checkpoint import initialize_git
 
 BODY = "*** Begin Patch\n*** Update File: src/model.rs\n@@\n-before\n+after\n*** End Patch\n"
+PAIR = BODY.replace("*** End Patch", "*** Update File: src/second.py\n@@\n-before\n+after\n*** End Patch")
+ADD = "*** Begin Patch\n*** Add File: src/new.py\n+after\n*** End Patch\n"
 
 
 def event(case, body=BODY, *, tool="apply_patch", key="input"):
@@ -123,6 +125,108 @@ class CodexPatchGate(PatchFixture):
         os.utime(c.evidence, (1, 1))
         c.parity(request, deny=True)
         self.assertFalse(c.edited.exists() or c.index.exists())
+
+
+class SeveralPatchUpdates(PatchFixture):
+    def test_pair_and_repeat(self):
+        c = self.case
+        (c.project / "src/second.py").write_text("before\n")
+        before = self.packet.read_bytes(), c.registry.read_bytes()
+        for tool in ("apply_patch", "ApplyPatch"):
+            for key in ("input", "patch", "command", None):
+                with self.subTest(tool=tool, key=key):
+                    c.effects(event(c, PAIR, tool=tool, key=key))
+                    self.assertEqual(before, (self.packet.read_bytes(), c.registry.read_bytes()))
+                    self.assertFalse(self.sidecar.exists() or c.budget.exists())
+                    self.assertEqual(f"{c.project}\n", c.index.read_text())
+
+    def test_limit_and_late_failure(self):
+        c = self.case
+        body = BODY
+        for n in range(2, 10):
+            path = f"src/other{n}.py"
+            target = c.project / path
+            body = body.replace("*** End Patch", f"*** Update File: {path}\n@@\n-a\n+b\n@@ more\n+c\n*** End Patch")
+            if n == 8:
+                c.check_path(event(c, body))
+            target.write_text("a\n")
+            if n == 8:
+                c.effects(event(c, body.rstrip()))
+        c.check_path(event(c, body))
+
+    def test_second_owner_can_deny(self):
+        c = self.case
+        nested = c.project / "nested"
+        (nested / ".git").mkdir(parents=True)
+        (nested / ".git/HEAD").write_text("ref: refs/heads/main\n")
+        (nested / "second.py").write_text("before\n")
+        edits.write(nested / c.policy.relative_to(c.project), dict(c.policy_data, require_workflow_entry=True))
+        (c.project / "src/second.py").symlink_to(nested / "second.py")
+        for name in ("nested/second.py", "src/second.py"):
+            c.parity(event(c, PAIR.replace("src/second.py", name)), deny=True, MORU_AUTO_WORK_START="0")
+        self.assertFalse(c.edited.exists() or c.index.exists())
+
+    def test_uncertain_second_section(self):
+        c = self.case
+        target = c.project / "src/second.py"
+        c.check_path(event(c, PAIR))
+        target.write_text("before\n")
+        for name in ("src/model.rs", "src/MODEL.rs", "../second.py", "src/secret.py",
+                     "src//second.py", str(target), "src/second.py ", ""):
+            c.check_path(event(c, PAIR.replace("src/second.py", name)))
+        for prefix in ("*** Move to: ", "*** Add File: ", "*** Delete File: ", "+*** Update File: "):
+            c.check_path(event(c, PAIR.replace("*** Update File: src/second", prefix + "src/second")))
+        for body in (PAIR.replace("@@\n-before", " text"), PAIR.replace("\n*** Update", "\r*** Update"),
+                     PAIR.replace("+after\n*** End", "+*** Update File: x.py\n*** End"),
+                     PAIR.replace("@@\n-before\n+after\n*** End", "@@\n context\n*** End")):
+            c.check_path(event(c, body))
+        c.check_path(event(c, PAIR), MORU_SCOPE_FIREWALL="1")
+        os.link(target, c.base / "other")
+        c.check_path(event(c, PAIR))
+
+
+class SinglePatchAddition(PatchFixture):
+    def test_missing_leaf_and_repeat_at_write_budget(self):
+        c = self.case
+        before = self.packet.read_bytes(), c.registry.read_bytes()
+        budget = "".join(f"{c.project}/src/file{i}.py\n" for i in range(20))
+        for tool in ("apply_patch", "ApplyPatch"):
+            for key in ("input", "patch", "command", None):
+                with self.subTest(tool=tool, key=key):
+                    body = ADD.replace("+after", "+after\n+\n+한글").rstrip()
+                    c.effects(event(c, body, tool=tool, key=key))
+                    self.assertEqual(before, (self.packet.read_bytes(), c.registry.read_bytes()))
+                    self.assertFalse(self.sidecar.exists() or (c.project / "src/new.py").exists())
+                    if tool == "apply_patch":
+                        self.assertFalse(c.budget.exists())
+                    else:
+                        self.assertEqual(budget, c.budget.read_text())
+            c.budget.write_text(budget)
+
+    def test_unsupported_paths_and_sections(self):
+        c = self.case
+        (c.project / "src/broken.py").symlink_to(c.base / "missing.py")
+        (c.project / "linked").symlink_to(c.source.parent, target_is_directory=True)
+        for name in ("src/model.rs", "src/broken.py", "linked/other.py", "src/key.py", "src/../other.py",
+                     "missing/new.py", "src//new.py", "../new.py", "/tmp/new.py", ".moru/new.py", ""):
+            c.check_path(event(c, ADD.replace("src/new.py", name)))
+        for change in ("", "@@\n+after", "-removed", " context", "+*** Delete File: sibling.py",
+                       "+x\n*** Add File: other.rs\n+new", "+x\n*** Update File: src/model.rs\n@@\n+new",
+                       "+x\n*** Move to: here.py", "+x\r+after", "+x\x85*** Delete File: x.py",
+                       "+x\u2028*** Update File: y.py", "+x\0y", "+" + "x" * (512 * 1024)):
+            with self.subTest(length=len(change)):
+                c.check_path(event(c, ADD.replace("+after", change)))
+        c.check_path(dict(event(c, ADD), tool_input={"command": ADD, "input": ADD}))
+        c.check_path(event(c, ADD), MORU_SCOPE_FIREWALL="1")
+        (c.source.parent / ".git").mkdir()
+        c.check_path(event(c, ADD))
+
+    def test_denied_and_malformed(self):
+        c = self.case
+        c.head.write_text("ref: refs/heads/main\n")
+        for body in (ADD, ADD.replace("src/new.py", ""), ADD.replace("*** End Patch", "*** Bad")):
+            c.parity(event(c, body), deny=True)
+        self.assertFalse(self.sidecar.exists() or c.edited.exists() or c.budget.exists() or c.index.exists())
 
 
 class CodexPatchParity(PatchFixture):

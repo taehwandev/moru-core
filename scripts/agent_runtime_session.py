@@ -273,6 +273,10 @@ def _resolve_runtime_evidence(
     matches = None if worker_scope else registered_session_matches(
         project, bindings, runtime=runtime, session_id=session_id,
     )
+    if matches is None and not worker_scope and latest_of_several and states == {"completed"}:
+        matches = _registered_evidence_candidates(
+            project, bindings, completed_session=(runtime, session_id)
+        )
     if matches is None:
         matches = _compatible_session_matches(
             project, bindings, runtime, session_id, worker_scope, worker_evidence
@@ -931,7 +935,8 @@ def _parent_evidence_candidates(
 
 
 def _registered_evidence_candidates(
-    project: Path, bindings: dict[str, dict[str, Any]]
+    project: Path, bindings: dict[str, dict[str, Any]], *,
+    completed_session: tuple[str, str] | None = None,
 ) -> tuple[Path, ...] | None:
     """Skip discovery only when every claim has its exact canonical file.
 
@@ -969,6 +974,18 @@ def _registered_evidence_candidates(
                 return None
             if evidence_key_from_canonical_path(candidate.relative_to(project).as_posix()) != key:
                 return None
+            if completed_session is not None:
+                # The registry carries no session identity. Read it at the
+                # verified path and rebind only possible matches before use.
+                runtime, session_id = completed_session
+                try:
+                    if not _session_binding_matches(candidate, run, runtime=runtime, session_id=session_id):
+                        continue
+                except (ValueError, TypeError, OverflowError, RecursionError):
+                    # Preserve the normal discovery order and error handling.
+                    return None
+                if evidence_binding_key(project, candidate) != key:
+                    return None
             candidates.append(candidate)
     except OSError:
         return None
