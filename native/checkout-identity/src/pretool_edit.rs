@@ -1,6 +1,8 @@
 //! owner: isolated edits and Codex patches; allowed imports: local guards, std, serde;
 //! forbidden imports: subprocesses; callers/tests: PretoolProcess, test_native_pretool_edits;
 //! verification: generated launcher parity and failing Python on PATH.
+#[path = "pretool_active_bash.rs"]
+pub(super) mod active_bash;
 #[path = "pretool_edit_delivery.rs"]
 mod delivery;
 #[path = "pretool_edit_patch.rs"]
