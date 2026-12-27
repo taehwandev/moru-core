@@ -18,6 +18,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
 
 import claude_bash_syntax as bash_syntax  # noqa: E402
+import claude_bash_readonly as readonly  # noqa: E402
 import claude_pretool_auto_start as auto  # noqa: E402
 from claude_bash_http import curl_effect  # noqa: E402
 from claude_bash_readonly import bash_command_kind, bash_invocation  # noqa: E402
@@ -81,6 +82,39 @@ def _init_protected_repo_with_worktree(base: Path) -> tuple[Path, Path]:
     )
     (wt / ".moru").mkdir(exist_ok=True)
     return main, wt
+
+
+class ResolvedControlPathTests(unittest.TestCase):
+    def test_unrelated_executable_and_operand_never_probe_trusted_scripts(self):
+        with patch.object(readonly, "_is_trusted_moru_script", return_value=False) as trust:
+            self.assertIsNone(readonly.runtime_control_kind(["python3", "-c", "print(23)"]))
+            self.assertIsNone(readonly.runtime_control_kind(["python3", "-B", "other.py"]))
+            trust.assert_not_called()
+
+    def test_link_uses_target_name_and_still_requires_trust_and_safe_args(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            alias = Path(tmp) / "alias"
+            target = ROOT / "scripts/workflow.py"
+            alias.symlink_to(target)
+            for prefix in ([], ["python3", "-B"]):
+                with self.subTest(prefix=prefix):
+                    argv = [*prefix, str(alias)]
+                    self.assertEqual("read_only", readonly.runtime_control_kind([*argv, "validate"]))
+                    self.assertNotEqual("read_only", readonly.runtime_control_kind([*argv, "validate", "--output=out"]))
+                    with patch.object(readonly, "_is_trusted_moru_script", return_value=False) as trust:
+                        self.assertIsNone(readonly.runtime_control_kind([*argv, "validate"]))
+                        trust.assert_called_once_with(target.resolve(), target.name)
+
+    def test_trusted_basename_redirected_to_unrelated_path_gets_no_exemption(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            other = Path(tmp) / "other.py"
+            other.touch()
+            for name in ("workflow.py", "agent-os-status.py", "agent-structure-check.py", "setup-agent-hooks.py"):
+                script = Path(tmp) / name
+                script.symlink_to(other)
+                for prefix in ([], ["python3"]):
+                    with self.subTest(name=name, prefix=prefix):
+                        self.assertIsNone(readonly.runtime_control_kind([*prefix, str(script), "--help"]))
 
 
 class ReadClassifierFrictionTests(unittest.TestCase):
