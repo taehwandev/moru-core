@@ -31,6 +31,9 @@ MAX_CHARS_EACH = 280
 MAX_NOTE_BYTES = 2400
 _USER_HINTS = (b'"user"', b'"user_message"', b'"USER_INPUT"', b'"queued_command"')
 _COMPACTION_HINTS = (b'"compact_boundary"', b'"compacted"', b'"CHECKPOINT"')
+# The first closeout can scan a whole session. Search once per row for
+# the same quoted byte strings, including in malformed input.
+_ROW_HINT = re.compile(b"|".join(map(re.escape, _USER_HINTS + _COMPACTION_HINTS)))
 _SKIP_PREFIXES = ("<command-", "<local-command", "Caveat:", "[Request interrupted", "<task-notification")
 _TAGS = re.compile(r"</?USER_REQUEST>|<system-reminder>.*?</system-reminder>", re.S)
 
@@ -83,7 +86,7 @@ def _scan(transcript: Path, state: dict) -> dict:
             if not raw.endswith(b"\n"):
                 break  # a line still being written is read next time
             state["offset"] = int(state["offset"]) + len(raw)
-            if not any(hint in raw for hint in _USER_HINTS + _COMPACTION_HINTS):
+            if not _ROW_HINT.search(raw):
                 continue
             row = json.loads(raw)
             if is_compaction(row):
