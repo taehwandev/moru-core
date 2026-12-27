@@ -1,4 +1,4 @@
-"""Owner: local checkout readback and retirement log. Allowed imports: stdlib, native transport.
+"""Owner: local checkout readback and retirement log. Allowed imports: stdlib, checkout usage, native transport.
 Forbidden imports: Git mutation. Callers/tests: agent_sub_run, agent_pending_publication.
 Verification: real Git retirement and partial deletion tests.
 """
@@ -12,6 +12,9 @@ from support.native_probe_transport import NativeProbe
 
 def record_removal_attempt(root: Path, work: Path, reason: str, git) -> None:
     """Write the caller's verified reason outside the checkout before removal."""
+    from agent_checkout_usage import checkout_busy
+    if not work.is_file() and checkout_busy(work):
+        raise ValueError("checkout in use or process inspection unavailable")
     common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
     if not common:
         raise ValueError("cannot locate checkout retirement log")

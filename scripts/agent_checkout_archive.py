@@ -1,6 +1,6 @@
 """Archive ignored runtime evidence before a verified checkout is removed.
 
-Owner: checkout evidence archive; allowed imports: stdlib; forbidden imports:
+Owner: checkout evidence archive; allowed imports: stdlib, checkout usage; forbidden imports:
 lifecycle and Git mutation; callers/tests: HQ retirement and delivery cleanup;
 verification: real linked checkout removal and archive failure controls.
 """
@@ -198,6 +198,9 @@ def archive_checkout_evidence(root, work, git, *, keep_audit=False):
         entries.append(audit)
     if not entries:
         return None
+    from agent_checkout_usage import checkout_busy
+    if checkout_busy(work):
+        raise ValueError("checkout in use or process inspection unavailable")
     parent = root / ".moru" / "cleanup-archives"
     if parent.resolve() != parent or parent.is_relative_to(work):
         raise ValueError("unsafe archive path")
