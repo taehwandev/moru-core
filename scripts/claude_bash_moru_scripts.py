@@ -129,10 +129,11 @@ def is_trusted_moru_script(script: Path, name: str, *, pointer_path: Path | None
         resolved = script.resolve(strict=True)
     except (OSError, ValueError):
         return False
-    if _is_under_temp_root(resolved):
-        return False
+    # One invocation is checked against several CLI names. Only a matching
+    # canonical name needs the full temp-root and checkout checks.
     return (
         resolved.name == name
+        and not _is_under_temp_root(resolved)
         and resolved.is_file()
         and resolved.parent in trusted_moru_scripts_dirs(pointer_path)
     )
