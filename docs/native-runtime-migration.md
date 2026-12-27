@@ -181,6 +181,9 @@ adds safe regex/glob and Git query forms to the existing pretool units and
 prepared registry reads to the shared session resolver. Transaction ownership
 and compatibility remain Python; these helpers add no inventory unit.
 
+The [hook and lifecycle cost round](runtime-performance/hook-path-round.md)
+records whole-command measurements, slower paths and rejected candidates.
+
 | ID | Source owner | Entry aliases | State | Acceptance focus |
 | --- | --- | --- | --- | --- |
 | 1 | `scripts/checkout_identity.py` | checkout-identity | Native lookup accepted in stage one | Metadata parity, timeout, recovery, Python rollback |
@@ -268,7 +271,7 @@ evidence is reused; no per-unit profiling prerequisite is imposed.
 | 71 | `scripts/agent_lab_worker.py` | worker; direct Python CLI | Partial native | Open, reuse, send to and observe visible worker terminals through the existing app boundary. |
 | 72 | `scripts/claude_pretool_scope_firewall.py` | Opt-in Claude PreToolUse hook | Python retained | Enforce the existing write scope, path restrictions and verdict contract. |
 
-| 73 | `scripts/claude_prompt_hook.py` | claude-prompt-hook; direct Python CLI | Python retained | Compose advisory routing and session mailbox delivery while preserving their independent behavior. |
+| 73 | `scripts/claude_prompt_hook.py` | claude-prompt-hook; direct Python CLI | Partial native | Compose advisory routing and session mailbox delivery while preserving their independent behavior. |
 | 74 | `scripts/muse_hook_adapter.py` | muse-hook; direct Python CLI | Partial native | Translate Muse lifecycle events and deliver them to the shared Moru hooks. |
 | 75 | `scripts/agent_shell_run.py` | Direct shell-run CLI; private native supervisor | Partial native | Rust supervises supported shell runs and publishes phases. Python retains CLI setup, compatibility, and notification. |
 | 76 | `scripts/agent_sub_run_preflight.py` | Direct HQ sub-run preflight CLI | Python retained | Prepare session-bound Moru evidence before launching an HQ sub-run. |
