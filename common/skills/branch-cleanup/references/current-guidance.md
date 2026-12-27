@@ -73,7 +73,7 @@ Keep the other ownership, protected branch and PR checks below.
 
 For one owned GitHub task, run from the primary checkout after settlement:
 `python3 <MORU_ROOT>/scripts/agent_retire_delivery.py <branch> <full-reviewed-tip>`.
-Use the primary checkout cleanup workflow. Git must register exactly one
+Git must register exactly one
 matching checkout at that tip. For a remote-only follow-up after local
 removal, supply the former worktree path before the branch to verify absence.
 This checks origin integration and removes the local pair. For authorized
@@ -126,9 +126,9 @@ old and held by no Git process. Any other `.git` path stays refused.
 For a detached comparison under `.moru/worktrees`, use
 `python3 <MORU_ROOT>/scripts/agent_aux_worktrees.py <project> --only <name> --dry-run`.
 Omit `--dry-run` only for an eligible checkout. This mode leaves archives intact.
-An absent sibling owner can be verified through one matching archive with the
-original source name and exactly one completed or cancelled run matching the
-owner marker. A live owner directory takes precedence. Keep ambiguous cases.
+An absent sibling owner needs one archive with its source name and exactly one
+completed or cancelled run matching the owner marker. A live owner directory
+takes precedence. Keep ambiguous cases.
 
 Run `python3 <MORU_ROOT>/scripts/agent_retire_archives.py <project>` (add
 `--dry-run` to classify) instead of `rm`. It removes
@@ -139,13 +139,9 @@ Deletion receipts and unproven items stay. HQ closeout and ticks run it.
 
 ## Registered Task Worktrees
 
-Use the project's placement and branch conventions. For normal merged cleanup,
-pass the canonical absolute path printed by `git worktree list --porcelain`.
-A sibling directory is eligible when the primary checkout, Git registration,
-linked checkout, owner, branch and tip agree. A short name still refers to
-`.moru/worktrees/<name>`. Preserve ambiguous paths, aliases, unknown owners,
-active builds and sessions. Location grants no discard or remote authority.
-Only the existing explicitly scoped discard flow may discard a dirty checkout.
+Pass the absolute path from `git worktree list --porcelain` for a merged sibling
+checkout. Registration, owner, branch and tip must agree. Keep aliases, unknown
+owners and active builds. Only an explicitly scoped discard removes a dirty one.
 
 ## Inspect First
 
@@ -173,7 +169,7 @@ approval about one subset does not narrow the rest of an existing request.
 
 ### Protected Branches
 
-Preserve the integration branch, `main`/`master`/`trunk`, and repo-declared
+Preserve the integration branch, `main`/`master`/`trunk`/`develop`, and repo-declared
 protected branches. A `release/*` branch present on any configured remote is
 protected, including its local copy.
 
@@ -260,8 +256,6 @@ locally, or re-push the recorded SHA remotely).
 - Do not commit or push content changes from a cleanup task.
 - Do not delete unowned branches. Use the remote integration branch unless
   retiring the same task after settled local-only integration as described above.
-- Do not replace an authoritative non-merged PR result with content heuristics.
-- Use plain `git worktree remove` for merged-checkout cleanup.
 
 ## Stop If
 
