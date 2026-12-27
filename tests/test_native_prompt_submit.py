@@ -151,6 +151,31 @@ class PromptFixture(unittest.TestCase):
         return actual
 
 
+class PromptReplay(PromptFixture):
+    def test_claude_exclusions_and_fresh_digest(self):
+        self.warm("claude")
+        self.compare("claude", self.raw(transcript_path=os.devnull), native=False)
+        route = self.local / "cache/advisory-route.json"
+        row = json.loads(route.read_bytes())["deliveries"][-1]
+        route.unlink()
+        self.compare("claude", self.raw(), native=False)
+        for stale in (dict(row, session_id="another"), dict(row, digest="0" * 64)):
+            route.write_text(json.dumps(dict(schema_version=1, deliveries=[stale])))
+            self.compare("claude", self.raw(), native=False)
+        self.compare("claude", self.raw(), native=True)
+
+    def test_index_link_replays_even_when_it_points_to_the_project(self):
+        index = self.state / "claude-session-projects" / SESSION
+        index.parent.mkdir()
+        target = index.with_suffix(".other")
+        target.write_text(str(self.project) + "\n")
+        for runtime in ARGS:
+            self.warm(runtime)
+            index.symlink_to(target)
+            self.compare(runtime, self.raw(), native=False)
+            index.unlink()
+
+
 class PromptSubmit(PromptFixture):
     def test_ordinary_and_empty_without_python(self):
         self.env.pop("MORU_STATE_HOME")  # Exercise the default under the disposable HOME.
