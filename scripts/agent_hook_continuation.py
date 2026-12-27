@@ -290,6 +290,7 @@ def record_lifecycle_checkpoint(
             last_completed=last_completed,
             mutation=mutation,
             finalize_completed=finalize_completed,
+            share_locked_ignore=kind == "lifecycle" and getattr(args, "hook", "") == "verify",
         )
     except Exception as error:  # noqa: BLE001 - a packet must never block a hook
         return f"continuation checkpoint: unavailable ({error}); lifecycle continues"

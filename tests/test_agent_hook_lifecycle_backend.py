@@ -258,3 +258,60 @@ class LifecycleBackendTests(unittest.TestCase):
                 self.assertEqual(1, main(), output.getvalue())
             self.assertIn("not_git_ignored", output.getvalue())
             self.assertEqual(first, packet.read_bytes())
+
+
+class VerifyCheckpointObservationTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        base = Path(temp.name).resolve()
+        env = dict(environment(base), MORU_AI_TOOL="claude", CLAUDE_CODE_SESSION_ID="old-session")
+        isolated = patch.dict(os.environ, env, clear=True)
+        isolated.start()
+        self.addCleanup(isolated.stop)
+        self.fixture = RuntimeFixture(str(base))
+        self.project = self.fixture.project
+        self.packet = self.fixture.evidence.with_name("continuation.json")
+        self.ignore = self.project / ".gitignore"
+        self.ignore.write_text(".moru/\n")
+        subprocess.run(["git", "init", "-q"], cwd=self.project, check=True, timeout=10)
+        self.main = runpy.run_path(str(ROOT / "scripts/agent-hook.py"))["main"]
+
+    def checkpoint(self, revoke_at=0):
+        argv = ["agent-hook.py", "verify", "--project", str(self.project),
+                "--rules", str(self.fixture.rules), "--evidence", str(self.fixture.evidence)]
+        original = agent_continuation_store._check_ignore
+        reads = []
+
+        def observe(project, path):
+            reads.append(path)
+            if len(reads) == revoke_at:
+                self.ignore.write_text("")
+            return original(project, path)
+
+        def verify(args):
+            self.assertEqual([], reads)
+            return 1
+
+        with (patch.object(sys, "argv", argv), patch("agent_verification_hook.verification_hook", verify),
+              patch.object(agent_continuation_store, "_check_ignore", observe),
+              redirect_stdout(io.StringIO()) as output):
+            self.assertEqual(1, self.main())
+        return reads, output.getvalue()
+
+    def test_only_predecessor_and_replacement_share_an_answer(self):
+        before = self.packet.read_bytes()
+        reads, text = self.checkpoint()
+        self.assertEqual([self.packet] * 4, reads)
+        self.assertIn("lifecycle recorded", text)
+        self.assertNotEqual(before, self.packet.read_bytes())
+
+    def test_revoke_at_either_lock_or_after_directory_open_refuses_write(self):
+        before = self.packet.read_bytes()
+        for when in (2, 3, 4):
+            with self.subTest(when=when):
+                self.ignore.write_text(".moru/\n")
+                reads, text = self.checkpoint(revoke_at=when)
+                self.assertEqual([self.packet] * when, reads)
+                self.assertIn("unavailable", text)
+                self.assertEqual(before, self.packet.read_bytes())

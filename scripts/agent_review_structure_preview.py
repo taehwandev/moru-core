@@ -28,11 +28,12 @@ from typing import Any
 
 from agent_command_runtime import clean_output, run_command
 from agent_review_structure import (
+    EMPTY_TREE_IDS,
     REVIEW_FUNCTION_LINE_LIMIT,
     REVIEW_SOURCE_FILE_LINE_LIMIT,
     structure_review,
 )
-from support.bounded_git import GIT_READ_TIMEOUT_SECONDS, GitStreamStalled, stream_stall_guard
+from support.bounded_git import GIT_READ_TIMEOUT_SECONDS, GitStreamStalled, run_git, stream_stall_guard
 from support.git_read_scope import git_read_scope
 from support.native_probe_transport import NativeProbe
 
@@ -114,6 +115,64 @@ def _decode_head_batch(paths: list[Path], raw: bytes) -> dict[Path, str]:
     return texts if offset == len(raw) else {}
 
 
+def _preview_discovery(project: Path) -> dict[str, dict[str, Any]] | None:
+    """Read HEAD and its tree, the worktree diff and the index once each."""
+    if (not (project / ".git").exists() or "GIT_DIR" in os.environ or "GIT_WORK_TREE" in os.environ
+            or any(key.startswith("GIT_TRACE") for key in os.environ)):
+        return None
+
+    def read(*args):
+        result = run_git(["git", *args], cwd=project, capture_output=True, text=True)
+        if result.returncode or result.stderr or clean_output(result.stdout) != result.stdout:
+            raise ValueError("uncertain preview observation")
+        return result.stdout
+
+    try:
+        head, tree = read("rev-parse", "--revs-only", "HEAD", "HEAD^{tree}", "--").splitlines()
+        if (len(head) not in (40, 64) or len(head) != len(tree)
+                or not re.fullmatch("[0-9a-f]+", head + tree) or tree in EMPTY_TREE_IDS):
+            return None
+        raw = read("diff", "--raw", "--numstat", "-z", "--diff-filter=ACDMRTUXB", "--relative", "HEAD", "--")
+        status, counts, deleted = _split_preview_diff(raw)
+        listing = read("ls-files", "-t", "-z", "--cached", "--others", "--exclude-standard", "--")
+        groups = {"H ": [], "? ": []}
+        for entry in listing.split("\0")[:-1]:
+            if entry[:2] not in groups or len(entry) <= 2:
+                return None
+            groups[entry[:2]].append(entry[2:] + "\0")
+        if listing and not listing.endswith("\0"):
+            return None
+    except (OSError, ValueError):
+        return None
+    return {key: {"returncode": 0, "stdout": value, "stderr": ""} for key, value in (
+        ("rev_parse_head", head + "\n"), ("diff_name_status", status), ("diff_numstat", counts),
+        ("diff_deleted_paths", deleted), ("ls_files_untracked", "".join(groups["? "])),
+        ("ls_files_copy_candidates", "".join(groups["H "])),
+    )}
+
+
+def _split_preview_diff(raw: str) -> tuple[str, str, str]:
+    """Require matching raw and numstat paths. Renames and conflicts use the full reader."""
+    if not raw:
+        return "", "", ""
+    parts = raw.split("\0")
+    if parts.pop() or len(parts) % 3:
+        raise ValueError("incomplete preview diff")
+    size = len(parts) // 3
+    statuses, deleted = [], []
+    for index in range(size):
+        header, path = parts[index * 2:index * 2 + 2]
+        match = re.fullmatch(r":[0-7]{6} [0-7]{6} [0-9a-f]+ [0-9a-f]+ ([ADM])", header)
+        adds, drops, counted = parts[size * 2 + index].split("\t", 2)
+        if (not match or not path or path != counted
+                or not ((adds == drops == "-") or (adds.isdecimal() and drops.isdecimal()))):
+            raise ValueError("ambiguous preview diff")
+        statuses.extend((match[1], path))
+        if match[1] == "D":
+            deleted.append(path + "\0")
+    return "\0".join(statuses) + "\0", "\0".join(parts[size * 2:]) + "\0", "".join(deleted)
+
+
 def structure_review_preview(project: Path) -> list[str]:
     """Lines naming what review will reject in the current working tree, or none."""
 
@@ -124,6 +183,7 @@ def structure_review_preview(project: Path) -> list[str]:
             structure = structure_review(
                 project, REVIEW_SOURCE_FILE_LINE_LIMIT, REVIEW_FUNCTION_LINE_LIMIT, run_command,
                 preview_baselines=_preview_baselines if NativeProbe.suppressed() else None,
+                preview_discovery=_preview_discovery if NativeProbe.suppressed() else None,
             )
     except (OSError, RuntimeError, ValueError):
         return []

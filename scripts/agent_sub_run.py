@@ -48,7 +48,7 @@ import subprocess
 import sys
 import time
 import uuid
-from contextlib import redirect_stdout
+from contextlib import nullcontext, redirect_stdout
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -56,11 +56,15 @@ from typing import Any
 
 try:
     import support.path_inventory as path_inventory
+    from support.native_probe_transport import NativeProbe
+    # Keep repeated inventory and Git-output parsing local to checkout commands.
+    _checkout_reads = NativeProbe.python_only
 except ModuleNotFoundError as error:
     # Standalone copies of this script can run without the support package.
     if error.name not in ("support", "support.path_inventory", "support.native_probe_transport"):
         raise
     path_inventory = None
+    _checkout_reads = nullcontext
 
 RUNTIMES = ("claude", "codex", "agy", "grok")
 TASK_KINDS = ("explore", "implement", "review", "design", "ops", "general")
@@ -2304,7 +2308,8 @@ def _emit_run_result(project: Path, result: dict[str, Any], *, request_snapshot:
 
 def _retire_action(project: Path, args: argparse.Namespace) -> dict[str, Any]:
     if args.action == "retire":
-        result = retire_finished_checkout(project, args.run_id, replacement_commit=args.replacement_commit)
+        with _checkout_reads():
+            result = retire_finished_checkout(project, args.run_id, replacement_commit=args.replacement_commit)
         if result.get("kept") == UNMERGED_CHECKOUT and (kept := _checkout_keep_reason(project, args.run_id)):
             result.update(kept=kept, keepReason=kept)
         return result
@@ -2420,10 +2425,11 @@ def main(argv: list[str] | None = None) -> int:
                 text = sys.stdin.read() if args.summary_file == "-" else Path(args.summary_file).read_text(encoding="utf-8")
             else:
                 text = args.summary or ""
-            result = mark_inbox_done(project, args.id, summary=text, state=args.state,
-                                     handed_to=tuple(args.handed_to), direct=args.direct,
-                                     accept_unfinished=args.accept_unfinished, proof_file=args.proof_file,
-                                     keep_checkouts=tuple(args.keep_checkout), record_only=args.record_only)
+            with _checkout_reads():
+                result = mark_inbox_done(project, args.id, summary=text, state=args.state,
+                                         handed_to=tuple(args.handed_to), direct=args.direct,
+                                         accept_unfinished=args.accept_unfinished, proof_file=args.proof_file,
+                                         keep_checkouts=tuple(args.keep_checkout), record_only=args.record_only)
     except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
         print(f"sub run {args.action} failed: {error}", file=sys.stderr)
         return 1
