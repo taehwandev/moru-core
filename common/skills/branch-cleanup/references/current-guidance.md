@@ -92,7 +92,7 @@ and obtaining explicit remote deletion authority, use `--delete-remote` to
 include the matching origin branch. On refusal, inspect and report retained
 items. Do not retry a transfer or force removal.
 
-Use the same delivery cleanup command for each verified local pair in a sweep.
+Use the same command for each verified local pair in a sweep.
 It moves recognized, ignored Moru run records to
 `<project>/.moru/cleanup-archives/` before normal worktree removal. A failed
 archive or unexpected ignored files keep the checkout. Recognized regenerable
@@ -239,8 +239,7 @@ unchanged; after interruption, refresh preconditions once.
 3. Remove clean worktrees whose branch passed all gates with
    `git worktree remove <path>` before deleting the branch (keep worktrees
    whose requested push or other delivery is still pending).
-   Use a generous timeout for large build
-   dirs. After an interruption, re-confirm merge state before retrying normal removal.
+   Allow time for large build dirs. After an interruption, re-confirm merge state before retrying normal removal.
 4. Re-fetch only if slow worktree removal occurred after classification.
 5. Remote deletion (explicit request only): show the classification table, then
    batch the approved deletes into one push bound with
