@@ -56,20 +56,20 @@ class PretoolRootLookupTests(unittest.TestCase):
                 session = "changing-claim"
                 _write_preflight(project, session, runtime=runtime)
                 registry = project / ".moru/run-registry.json"
-                original = gate.workflow_entry_allows
+                original = gate._workflow_entry
                 entered = []
 
                 def revoke_after_entry(root, identity):
-                    allowed = original(root, identity)
-                    entered.append(allowed)
+                    entry = original(root, identity)
+                    entered.append(entry.allowed)
                     data = json.loads(registry.read_bytes())
                     data["runs"][0]["state"] = "cancelled"
                     updated = registry.with_suffix(".next")
                     updated.write_text(json.dumps(data))
                     updated.replace(registry)
-                    return allowed
+                    return entry
 
-                with patch.object(gate, "workflow_entry_allows", revoke_after_entry):
+                with patch.object(gate, "_workflow_entry", revoke_after_entry):
                     code, out = _decide({
                         "tool_name": "Bash", "cwd": str(project), "session_id": session,
                         "tool_input": {"command": "printf example > result.txt"},
