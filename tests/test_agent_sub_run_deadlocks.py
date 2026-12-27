@@ -6,6 +6,7 @@ import io
 import json
 import os
 import sys
+import tempfile
 import unittest
 from contextlib import redirect_stderr
 from pathlib import Path
@@ -109,8 +110,9 @@ class SubRunDeadlockTests(unittest.TestCase):
 
     def test_verified_continuation_is_proven_for_a_sibling_checkout(self):
         inside = self.retire_setup()
-        work = self.project.parent.resolve() / "elsewhere" / inside.name
-        work.parent.mkdir()
+        elsewhere = tempfile.TemporaryDirectory()
+        self.addCleanup(elsewhere.cleanup)
+        work = Path(elsewhere.name).resolve() / inside.name
         self.git(self.project, "worktree", "move", str(inside), str(work))
         self.paused_continuation(work)
         with patch("agent_repository_checkouts.os.kill", side_effect=ProcessLookupError):
