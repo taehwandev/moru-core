@@ -109,3 +109,72 @@ class CheckoutReadTests(unittest.TestCase):
             script = runpy.run_path(sub.__file__)
             with script['_checkout_reads']():
                 self.assertIsNone(script['path_inventory'])
+
+
+class ReceiptObservationTests(unittest.TestCase):
+    setUp = CheckoutReadTests.setUp
+    checkout = CheckoutReadTests.checkout
+    git = CheckoutReadTests.git
+    write = CheckoutReadTests.write
+    cli = CheckoutReadTests.cli
+
+    def test_one_read_per_file_and_no_reuse_across_retire_calls(self):
+        self.checkout()
+        self.git('worktree', 'lock', str(self.work))
+        folder = self.receipt.parent
+        for i in range(509):
+            self.write(folder / f'subreq-other-{i}.processed.json', runId=f'other-{i}')
+        (folder / 'subreq-bad.processed.json').write_text('{')
+        (folder / 'subreq-link.processed.json').symlink_to(self.receipt)
+        with patch.object(sub, '_read', wraps=sub._read) as read:
+            self.assertIn('locked', self.cli('retire', '--run-id', 'hqrun-9')['kept'])
+        reads = [args[0] for args, _ in read.call_args_list if args[0].parent == folder]
+        self.assertEqual(512, len(reads))
+        self.assertCountEqual(list(folder.iterdir()), reads)
+        self.receipt.write_text('{')
+        self.assertEqual('no worktree', self.cli('retire', '--run-id', 'hqrun-9')['kept'])
+
+    def test_last_receipt_and_last_valid_predecessor_are_independent(self):
+        self.write(self.status, runId='hqrun-9', state='done', continuedBy='hqrun-10')
+        self.write(self.hq / 'runs/hqrun-10/status.json', runId='hqrun-10', state='done')
+        self.write(self.receipt.with_name('subreq-0.processed.json'), runId='hqrun-10',
+                   previousRunId='hqrun-9', workDir='other')
+        self.write(self.receipt.with_name('subreq-z.processed.json'), runId='hqrun-10',
+                   reqId='subreq-z', workDir=str(self.work), branch='other')
+        chain, receipt = sub._checkout_receipt(self.root, 'hqrun-10')
+        self.assertEqual(['hqrun-9', 'hqrun-10'], chain)
+        self.assertEqual(self.branch, receipt['branch'])
+        self.write(self.status, runId='hqrun-9', state='done')
+        self.assertEqual('other', sub._checkout_receipt(self.root, 'hqrun-10')[1]['branch'])
+
+    def test_retirement_checks_ownership_again_before_archiving(self):
+        self.checkout()
+        check = sub._checkout_leftovers
+
+        def changed(work, **kwargs):
+            result = check(work, **kwargs)
+            self.write(self.receipt, runId='hqrun-9', reqId='foreign', branch=self.branch, workDir=str(work))
+            return result
+
+        with patch.object(sub, '_checkout_leftovers', side_effect=changed), \
+                patch('agent_checkout_archive.archive_checkout_evidence') as archive:
+            result = self.cli('retire', '--run-id', 'hqrun-9')
+        self.assertFalse(result['worktreeRemoved'])
+        self.assertTrue(self.work.exists())
+        archive.assert_not_called()
+
+    def test_replaced_draft_rechecks_ownership_before_recording_proof(self):
+        self.checkout()
+        (self.work / 'draft').write_text('retain')
+        self.write(self.status, runId='hqrun-9', state='superseded')
+
+        def replacement(*args):
+            self.receipt.write_text('{')
+            return {'commit': 'a' * 40}, ''
+
+        with patch.object(sub, '_replacement_evidence', side_effect=replacement), \
+                patch('agent_aux_worktrees._cwd_paths', return_value=[]):
+            result = self.cli('retire', '--run-id', 'hqrun-9')
+        self.assertEqual('draft changed during retirement inspection', result['kept'])
+        self.assertFalse(self.status.with_name('checkout-replacement.json').exists())
+        self.assertEqual('retain', (self.work / 'draft').read_text())

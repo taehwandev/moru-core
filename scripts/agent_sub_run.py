@@ -52,7 +52,7 @@ from contextlib import nullcontext, redirect_stdout
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Callable
 
 try:
     import support.path_inventory as path_inventory
@@ -441,12 +441,17 @@ def run_chain(project: Path, run_id: str) -> list[str]:
     return _read_run_chain(project, run_id)[0]
 
 
-def _run_lineage(project: Path, run_id: str) -> list[str]:
+def _run_lineage(project: Path, run_id: str, *, receipts: dict[str, dict[str, Any]] | None = None) -> list[str]:
     """The whole chain `run_id` belongs to, oldest first. An earlier run counts only while it links forward."""
     earlier_of = {}
     for record in map(_read, _processed_requests(_hq(project) / "sub-requests")):
         if record and _id_or_none(record.get("runId")) and _id_or_none(record.get("previousRunId")):
             earlier_of[record["runId"]] = record["previousRunId"]
+        if receipts is not None and record and isinstance(record.get("runId"), str):
+            # An ancestor can sort before its successor. Keep only checkout identity,
+            # never the request body. A duplicate can replace the receipt without a new link.
+            keys = ("runId", "reqId", "branch", "workDir", "targetRepo", "inboxId")
+            receipts[record["runId"]] = {key: record[key] for key in keys if key in record}
     ancestors: list[str] = []
     current = run_id
     while len(ancestors) < MAX_CHAIN * 2:
@@ -469,11 +474,8 @@ def _checkout_receipt(project: Path, run_id: str) -> tuple[list[str], dict[str, 
     matches the folder name); follow-up receipts repeat the folder under their own `reqId`. Without such a receipt the
     latest one is returned, so the checkout identity check refuses it.
     """
-    lineage = _run_lineage(project, run_id)
     found: dict[str, dict[str, Any]] = {}
-    for record in map(_read, _processed_requests(_hq(project) / "sub-requests")):
-        if record and record.get("runId") in lineage:
-            found[record["runId"]] = record
+    lineage = _run_lineage(project, run_id, receipts=found)
     records = [found[run] for run in lineage if run in found]
     checkouts = [record for record in records if record.get("workDir")]
     if not checkouts:
@@ -1104,7 +1106,8 @@ def _leftovers_published(work: Path, ref: str | None, leftovers: list[str]) -> b
     return checkout_content_matches(work, ref) and not any(cwd.is_relative_to(work) for cwd in _cwd_paths())
 
 
-def _retire_landed_checkout(root: Path, work: Path, branch: str, base: str, patch: bytes) -> bool:
+def _retire_landed_checkout(root: Path, work: Path, branch: str, base: str, patch: bytes,
+                            *, receipt_current: Callable[[], bool] | None = None) -> bool:
     """Retain unmerged commits and live work. Only undo the exact transferred patch, or drop changes whose content
     the integration branch already has."""
     try:
@@ -1144,6 +1147,8 @@ def _retire_landed_checkout(root: Path, work: Path, branch: str, base: str, patc
         _git(work, "apply", "--reverse", "--index", "--whitespace=nowarn", "-", stdin=patch)
     leftovers = _checkout_leftovers(work, renames=False)
     if leftovers and (patch or not _leftovers_published(work, ref, leftovers)):
+        return False
+    if receipt_current is not None and not receipt_current():
         return False
     if checkout_removal_hazard(work, count_changes=False):
         return False
@@ -1363,7 +1368,8 @@ def _replacement_evidence(project, root, work, record, stopped, commit_override)
             "commit": commit, "files": list(map(os.fsdecode, sorted(files)))}, ""
 
 
-def _retire_replaced_draft(project, root, work, branch, head, record, stopped, commit_override, *, inspect_only):
+def _retire_replaced_draft(project, root, work, branch, head, record, stopped, commit_override, *,
+                           inspect_only, receipt_current):
     from agent_aux_worktrees import _cwd_paths
     from agent_checkout_archive import archive_checkout_evidence
     from agent_checkout_judgment import default_integration_ref
@@ -1385,6 +1391,7 @@ def _retire_replaced_draft(project, root, work, branch, head, record, stopped, c
             or _git(work, "rev-parse", "HEAD").decode().strip() != head
             or _replacement_evidence(project, root, work, record,
                                      _read(status_path) or {}, commit_override)[0] != proof
+            or not receipt_current()
             or checkout_removal_hazard(work, count_changes=False)):
         return False, {"kept": "draft changed during retirement inspection"}
     # Write the decision before removing a dirty checkout. The archived receipt
@@ -1411,6 +1418,11 @@ def retire_finished_checkout(project: Path, run_id: str, *, inspect_only: bool =
         if status.get("state") not in ("done", "failed", "stopped", "superseded", "cancelled"):
             return kept(f"run is {status.get('state')}")
         ordered_chain, record = _checkout_receipt(project, run_id)
+
+        def receipt_current() -> bool:
+            # A deletion needs an independent observation before any evidence is moved.
+            return _checkout_receipt(project, run_id) == (ordered_chain, record)
+
         chain = set(ordered_chain)
         if not record or not record.get("workDir"):
             return kept("no worktree")
@@ -1457,14 +1469,14 @@ def retire_finished_checkout(project: Path, run_id: str, *, inspect_only: bool =
                 and _checkout_leftovers(work_dir)):
             removed, details = _retire_replaced_draft(
                 project, target_root, work_dir, branch, head, record, status, replacement_commit,
-                inspect_only=inspect_only)
+                inspect_only=inspect_only, receipt_current=receipt_current)
             return {"runId": run_id, "worktreeRemoved": removed, **details}
         if inspect_only:
             return kept(reason or "retirement deferred")
         from agent_aux_worktrees import nested_retention_reason
         if nested := nested_retention_reason(work_dir):
             return kept(nested)
-        removed = _retire_landed_checkout(target_root, work_dir, branch, head, b"")
+        removed = _retire_landed_checkout(target_root, work_dir, branch, head, b"", receipt_current=receipt_current)
         _sweep_archives(target_root)
         if not removed and work_dir.is_dir() and _checkout_leftovers(work_dir):
             return kept("local changes or ignored files lack safe retirement proof")
