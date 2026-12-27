@@ -24,6 +24,7 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+from agent_checkout_usage import checkout_busy
 from agent_repository_checkouts import checkout_removal_hazard, hq_checkout_removal_hazard
 from agent_checkout_judgment import default_integration_ref, protected_branch, retirement_allowed, verified_named_checkout
 from claude_bash_git import git_subcommand
@@ -50,6 +51,8 @@ def checkout_removal_denial(tokens: list[str], cwd: Path, *, session: dict | Non
             return reason
         for target in _removed_paths(segment, here):
             for checkout in _checkouts_at(target):
+                if checkout_busy(checkout):
+                    return f"Checkout {checkout} is in use or process inspection is unavailable."
                 if (segment[0] == 'git' and not throwaway_checkout(checkout)
                         and _merged_into_main(checkout, session=session, run_cwd=run_cwd) is True):
                     continue
@@ -177,7 +180,7 @@ def merged_worktree_removal(tokens: list[str], cwd: Path, *, session: dict | Non
     registered = _git_output(here, ["worktree", "list", "--porcelain", "-z"])
     if registered is None or f"worktree {target}" not in registered.split("\0"):
         return False
-    return _merged_into_main(target, session=session or {},
+    return not checkout_busy(target) and _merged_into_main(target, session=session or {},
                              run_cwd=cwd if run_cwd is None else run_cwd) is True
 
 

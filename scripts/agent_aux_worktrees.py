@@ -157,6 +157,10 @@ def _inspect(work, tip, minimum_age, *, dry_run=False):
         return 'recent modification', None
     if any(path == work or path.is_relative_to(work) for path in _cwd_paths()):
         return 'process cwd in use', None
+    if dry_run:
+        from agent_checkout_usage import checkout_busy
+        if checkout_busy(work):
+            return 'checkout in use or process inspection unavailable', None
     return '', owner
 
 
