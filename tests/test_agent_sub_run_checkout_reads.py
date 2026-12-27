@@ -178,3 +178,68 @@ class ReceiptObservationTests(unittest.TestCase):
         self.assertEqual('draft changed during retirement inspection', result['kept'])
         self.assertFalse(self.status.with_name('checkout-replacement.json').exists())
         self.assertEqual('retain', (self.work / 'draft').read_text())
+
+
+class RepeatedRefusalTests(unittest.TestCase):
+    checkout = CheckoutReadTests.checkout
+    git = CheckoutReadTests.git
+    write = CheckoutReadTests.write
+    cli = CheckoutReadTests.cli
+    reason = 'local changes or ignored files lack safe retirement proof'
+
+    def setUp(self):
+        CheckoutReadTests.setUp(self)
+        self.checkout()
+        self.item = self.work / 'draft'
+        self.item.write_text('retain')
+        self.prior = dict(runId='hqrun-9', worktreeRemoved=False, kept=self.reason)
+        self.write(self.status, runId='hqrun-9', state='done', checkoutRetirement=self.prior)
+
+    def retire(self):
+        return self.cli('retire', '--run-id', 'hqrun-9')
+
+    def test_repeated_refusal_still_sweeps_archives_and_checks_new_content(self):
+        with patch.object(sub, '_retire_landed_checkout', side_effect=AssertionError('duplicate checks')), \
+                patch.object(sub, '_sweep_archives', wraps=sub._sweep_archives) as sweep:
+            self.assertEqual(self.prior, self.retire())
+        sweep.assert_called_once_with(self.root)
+        self.assertEqual('retain', self.item.read_text())
+        (self.root / 'draft').write_text('retain')
+        self.git('add', 'draft')
+        self.git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
+                 'commit', '-m', 'published')
+        with patch('agent_checkout_usage.checkout_busy', return_value=True) as busy:
+            self.assertEqual('checkout verification failed (ValueError)', self.retire()['kept'])
+        busy.assert_called_once_with(self.work)
+        self.assertTrue(self.item.exists())
+        self.assertTrue(self.retire()['worktreeRemoved'])
+
+    def test_more_specific_hazards_still_win_over_previous_refusal(self):
+        self.git('worktree', 'lock', str(self.work))
+        self.assertIn('locked', self.retire()['kept'])
+        self.git('worktree', 'unlock', str(self.work))
+        self.write(self.work / '.moru/run-registry.json', runs=[{'state': 'running'}])
+        self.assertIn('unsettled Moru run', self.retire()['kept'])
+        self.write(self.hq / 'runs/hqrun-10/status.json', state='running', workDir=str(self.work))
+        self.assertEqual('it holds an unsettled HQ run', self.retire()['kept'])
+
+    def test_specific_draft_inspection_precedes_previous_refusal(self):
+        self.write(self.status, runId='hqrun-9', state='stopped', checkoutRetirement=self.prior)
+        self.assertEqual('no linked replacement run', self.retire()['kept'])
+        self.assertTrue(self.item.exists())
+
+    def test_failed_early_inspection_does_not_retry_into_a_removal(self):
+        with patch.object(sub, '_checkout_leftovers', side_effect=OSError('unreadable')) as inspect, \
+                patch.object(sub, '_retire_landed_checkout') as remove:
+            self.assertEqual('checkout verification failed (OSError)', self.retire()['kept'])
+        inspect.assert_called_once()
+        remove.assert_not_called()
+        self.assertTrue(self.item.exists())
+
+    def test_unreadable_or_stale_hint_does_not_authorize_removal(self):
+        for prior in ([], {'worktreeRemoved': True, 'kept': self.reason}, None):
+            self.write(self.status, runId='hqrun-9', state='done', checkoutRetirement=prior)
+            with patch.object(sub, '_retire_landed_checkout', wraps=sub._retire_landed_checkout) as full:
+                self.assertEqual(self.prior, self.retire())
+            full.assert_called_once()
+        self.assertTrue(self.item.exists())
