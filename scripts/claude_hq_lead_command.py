@@ -51,7 +51,7 @@ _CONTROL_ACTIONS: dict[str, tuple[frozenset[str], frozenset[str], str | None]] =
     "start": (
         frozenset({"--terminal", "--madang-ticket", "--no-madang-ticket"}),
         frozenset({"--runtime", "--isolation", "--brief-file", "--budget", "--wait", "--for", "--command",
-                   "--model", "--effort", "--target", *_EFFECT_CHOICES}),
+                   "--model", "--effort", "--target", "--task-kind", *_EFFECT_CHOICES}),
         "--brief-file",
     ),
     "followup": (
@@ -142,6 +142,7 @@ def _control_effect(action: str, args: list[str], *, fed: bool) -> str | None:
     if len(targets) > 1 or any(not Path(target).is_absolute() for target in targets):
         return None
     choices = {"--runtime": _RUNTIMES, "--isolation": frozenset({"worktree", "readonly", "shared"}),
+               "--task-kind": frozenset({"ops", "explore", "review"}),
                "--effort": frozenset({"low", "medium", "high", "xhigh"}), **_EFFECT_CHOICES}
     if allowlisted_cli_args(checked, flags=flags, valued=valued, choices=choices):
         return HQ_LEAD_CONTROL

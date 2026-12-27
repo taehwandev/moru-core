@@ -178,6 +178,9 @@ def format_worker_prompt(prompt: str, handoff: dict[str, Any]) -> str:
         ])
     else:
         lines.append("Already started. Use this run for review and finish before reporting completion.")
+        if handoff["workDir"] == handoff["targetRepo"] and handoff.get("route") in ("test", "cleanup"):
+            lines.append("Operate in this existing checkout. Do not create a worktree or branch or edit source. "
+                         "If code changes are needed, return that scope to the lead for a separate implementation run.")
     if handoff["approvedEffect"] in {"git_write", "external_write"} and handoff.get("route") != "cleanup":
         lines.append("For approved commits, stage named files and check the staged diff before committing. "
                      "Preserve unrelated edits and existing staged work.")

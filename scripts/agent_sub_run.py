@@ -245,8 +245,18 @@ def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[s
     if model is not None and not MODEL_ID.fullmatch(model):
         raise ValueError("model must be a model id such as opus or gpt-6.2-sol")
     target_repo = _validate_target(target)
-    if requested_effect == "read" or approved_effect == "read" or command in ("review", "triage"):
+    inspection = not (command or requested_effect or approved_effect) and task_kind in ("explore", "review")
+    if inspection or requested_effect == "read" or approved_effect == "read" or command in ("review", "triage", "analysis"):
         isolation = "readonly"
+    elif (isolation != "readonly" and not (approved_path or approved_discard or approved_main_integration)
+          and task_kind in (None, "ops") and requested_effect not in ("git_write", "external_write")):
+        # Match preflight's implicit cleanup route. Effects describe authority, not source edits.
+        if not command and requested_effect == "destructive":
+            command = "cleanup"
+        elif not command and task_kind == "ops":
+            command = "test"
+        if command in ("cleanup", "test"):
+            isolation = "shared"
     req_eff, app_eff = _validate_request_effects(isolation, requested_effect, approved_effect)
     if approved_main_integration:
         _require_main_delivery_approval(inbox_id, app_eff)
@@ -2092,10 +2102,10 @@ def _add_start_parser(sub, parse_usage_budget) -> None:
     start = sub.add_parser("start", help="start a sub run in the background by default")
     start.add_argument("--runtime", required=True, choices=START_RUNTIMES,
                        help="auto lets Moru Control choose the runtime and model")
-    start.add_argument("--task-kind", choices=TASK_KINDS, help="routing hint for Moru Control")
+    start.add_argument("--task-kind", choices=TASK_KINDS, help="use ops for no-source maintenance such as stopping a server")
     start.add_argument("--owner-override", action="store_true", help="the owner explicitly chose this provider")
     start.add_argument("--isolation", choices=ISOLATIONS, default="worktree",
-                       help="recorded for Moru Control, which creates any worktree (default worktree)")
+                       help="read-only checks and no-source test/cleanup operations need no new worktree")
     start.add_argument("--terminal", action="store_true",
                        help="open a terminal only when the owner explicitly asked to watch this run")
     start.add_argument("--brief-file", required=True, help="brief file, or - for stdin")

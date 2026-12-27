@@ -100,7 +100,14 @@ Choose the right target for each unit of work. Pass every brief on stdin with
   - When `start` returns `queued`, report “대기 중 N초” using `waitingSeconds`.
     Check `status --req-id <REQ_ID>` for updates and reuse that request ID.
     `dispatcher_unresponsive` means the dispatcher heartbeat is overdue.
-  - Writing sub Labs default to `--isolation worktree` (one isolated worktree per run).
+  - Use `--task-kind ops` for no-source operations such as stopping a server, clearing
+    caches or running a check. Use `--command test` for checks and `--command cleanup`
+    for cleanup. These run in the existing target checkout. Keep the exact effects
+    and approvals, including destructive approval for deletion. Never create a
+    temporary branch for these operations or edit project files in an ops run.
+  - Source changes default to `--isolation worktree` (one isolated worktree per run).
+    Separate implementation from follow-on operations. Scoped sibling cleanup
+    with `--approved-path` or `--approved-discard` still needs its guarded worker.
     Assign independent changes to different workers on the same ticket in separate
     worktrees. Coordinate overlapping paths and serialize integration into main.
   - Read-only research or verification sub Labs use `--requested-effect read`

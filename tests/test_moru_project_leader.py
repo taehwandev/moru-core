@@ -106,6 +106,7 @@ class ProjectLeaderRuleTests(unittest.TestCase):
         self.assertIn("sysctl", self.verdict("Bash", bash("sysctl -w hw.ncpu=2")))
 
     def test_the_refusal_names_the_delegation_path(self) -> None:
+        self.assertIn("--task-kind ops", LEADER_REFUSAL)
         for part in ("따로 묻지 말고", "intake --request-file -", "start --for <id>", "followup --run <id>"):
             self.assertIn(part, LEADER_REFUSAL)
 
