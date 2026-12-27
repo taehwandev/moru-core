@@ -40,19 +40,16 @@ pub(super) fn quiet(launcher: &OsStr, alias: &OsStr, payload: &Value) -> Option<
     }
     let tool = payload.get("tool_name")?.as_str()?;
     let patch = matches!(tool, "apply_patch" | "ApplyPatch");
-    let (names, add) = if patch {
-        match patch::Targets::parse(payload)? {
-            patch::Targets::Updates(names) => (names, false),
-            patch::Targets::Add(name) => (vec![name], true),
-        }
+    let (names, added) = if patch {
+        let parsed = patch::Targets::parse(payload)?;
+        (parsed.names, parsed.added)
     } else {
-        (vec![edit_name(payload)?], false)
+        (vec![edit_name(payload)?], None)
     };
     let targets = names
         .into_iter()
         .map(|name| target_path(root, name))
         .collect::<Option<Vec<_>>>()?;
-    let (target, rest) = targets.split_first()?;
     // Reject unsupported checkouts before hashing sources. Recheck under lock.
     // All admitted Claude runs use run-local evidence. Their pre-mutation
     // checkpoint can itself deny the request, before the activity marker.
@@ -83,17 +80,19 @@ pub(super) fn quiet(launcher: &OsStr, alias: &OsStr, payload: &Value) -> Option<
     if isolated(root)? != required {
         return None;
     }
-    let new = ordinary(root, target, add || tool == "Write")?;
-    if add && !new {
-        return None;
-    }
-    for path in rest {
-        ordinary(root, path, false)?;
+    let mut count = false;
+    for (index, path) in targets.iter().enumerate() {
+        let add = added == Some(index);
+        let missing = ordinary(root, path, add || tool == "Write")?;
+        if add && !missing {
+            return None;
+        }
+        count |= missing && tool == "Write";
     }
     let core = core_profile(root)?;
     let writes = if required {
         // Only Write consumes Python's new-file budget.
-        records::Record::activity(root, &global, session, target, new && !add && !core)?
+        records::Record::activity(root, &global, session, targets.first()?, count && !core)?
     } else {
         Vec::new()
     };
