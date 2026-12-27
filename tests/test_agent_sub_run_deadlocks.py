@@ -107,6 +107,18 @@ class SubRunDeadlockTests(unittest.TestCase):
         self.assertEqual(before, {path: path.read_bytes() for path in records})
         self.assertTrue(work.is_dir())
 
+    def test_verified_continuation_is_proven_for_a_sibling_checkout(self):
+        inside = self.retire_setup()
+        work = self.project.parent.resolve() / "elsewhere" / inside.name
+        work.parent.mkdir()
+        self.git(self.project, "worktree", "move", str(inside), str(work))
+        self.paused_continuation(work)
+        with patch("agent_repository_checkouts.os.kill", side_effect=ProcessLookupError):
+            self.assertEqual("", hq_checkout_removal_hazard(work))
+            end = json.loads((self.hq / "runs/hqrun-11/status.json").read_text())
+            self.write_json("runs/hqrun-11/status.json", {**end, "closeout": "not_finished"})
+            self.assertEqual("it holds an unsettled HQ run", hq_checkout_removal_hazard(work))
+
     def test_unproven_paused_continuation_keeps_the_checkout(self):
         work = self.retire_setup()
         end_path = "runs/hqrun-11/status.json"

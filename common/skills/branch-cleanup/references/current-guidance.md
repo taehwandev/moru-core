@@ -137,6 +137,16 @@ when their checkout commit or every file is on the origin default branch.
 `--discard <name>` needs the same owner message evidence as a named discard.
 Deletion receipts and unproven items stay. HQ closeout and ticks run it.
 
+## Registered Task Worktrees
+
+Use the project's placement and branch conventions. For normal merged cleanup,
+pass the canonical absolute path printed by `git worktree list --porcelain`.
+A sibling directory is eligible when the primary checkout, Git registration,
+linked checkout, owner, branch and tip agree. A short name still refers to
+`.moru/worktrees/<name>`. Preserve ambiguous paths, aliases, unknown owners,
+active builds and sessions. Location grants no discard or remote authority.
+Only the existing explicitly scoped discard flow may discard a dirty checkout.
+
 ## Inspect First
 
 1. Repo-local policy for integration and protected branches. Resolve the work
@@ -194,7 +204,7 @@ Use the cheapest authoritative evidence and stop once it decides the branch:
 3. Without an authoritative PR record, fall back to
    `git merge-base --is-ancestor <branch> origin/<integration>` against the
    remote default branch. The shared `agent_checkout_judgment.default_integration_ref`
-   resolves `origin/HEAD`, or the published `main`, `master`, or `trunk` when the
+   resolves `origin/HEAD`, or the published `main`, `master`, `trunk`, or `develop` when the
    symbolic ref is absent. Use the local default only when the repository has
    no remotes. A configured origin with no known default tip blocks cleanup.
    The shared integration judgment accepts ancestry, complete `git cherry`

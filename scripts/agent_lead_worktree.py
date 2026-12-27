@@ -3,6 +3,7 @@
 Owner: `agent_sub_run.py retire-worktree` and `retire-archives`. An HQ leader may not run Git or `rm`, so these
 commands prove the whole step themselves: the caller leads the requesting project, the target is that project or a
 registered repository (from `~/.moru/projects.json` or `~/.moru-control`), and only safe direct targets are touched.
+Worktrees must be registered, idle and unlocked. Discard never removes unmerged commits.
 Allowed imports: standard library, leader identity and registry readers, checkout judgment, archive and
 retirement helpers.
 Forbidden imports: claude_pretool_*, lifecycle writers, provider runtimes.
@@ -22,8 +23,9 @@ from typing import Any
 
 from agent_approved_recovery import _GIT_REDIRECTS, _idle_sibling, _integration_refs, approved_worktrees
 from agent_checkout_archive import archive_checkout_evidence, checkout_leftovers
-from agent_checkout_judgment import integration_evidence
+from agent_checkout_judgment import default_integration_ref, integration_evidence
 from agent_checkout_retirement import record_removal_attempt
+from agent_linked_checkout import registered_task, require_owned, require_quiet
 from agent_delivery_retention import DeliveryRetention
 from agent_project_search import load_registry, registry_project_path
 from agent_retire_archives import retire_archives
@@ -118,12 +120,13 @@ def _target(project: Path, raw: str) -> Path:
 
 def _bound(root: Path, value: str) -> tuple[Path, dict[str, str]]:
     try:
-        ((path, bound),) = approved_worktrees([value], root, "destructive", "cleanup", "worktree").items()
-    except ValueError:
-        raise ValueError(f"--worktree accepts only a registered task worktree directly under {root}/.moru/worktrees, "
-                         "on its own unprotected branch, that is not locked, symlinked or the primary checkout"
-                         ) from None
-    return Path(path), bound
+        path = Path(value) if "/" in value else root / ".moru/worktrees" / value
+        branch, head = registered_task(root, path)
+        require_owned(root, branch)
+        return path, {"branch": branch, "head": head}
+    except (ValueError, OSError, subprocess.SubprocessError) as error:
+        raise ValueError("--worktree requires an unlocked registered task checkout on your own "
+                         "unprotected branch") from error
 
 
 def _require_idle(root: Path, work: Path) -> None:
@@ -132,12 +135,16 @@ def _require_idle(root: Path, work: Path) -> None:
 
 
 def _merged_into(root: Path, head: str) -> str:
-    return next((ref for ref in _integration_refs(root) if integration_evidence(root, head, ref)), "")
+    base = default_integration_ref(root)
+    refs = _integration_refs(root)
+    if base and base != "refs/heads/main":
+        refs = [base, base.replace("refs/remotes/origin/", "refs/heads/", 1)]
+    return next((ref for ref in refs if integration_evidence(root, head, ref)), "")
 
 
 def _require_nothing_lost(root: Path, work: Path, head: str) -> None:
     if not _merged_into(root, head):
-        raise ValueError("the branch is not merged into main or develop")
+        raise ValueError("the branch is not merged into an integration branch")
     # Flags that hide edits from Git would hide them from the status below too.
     if any(row and not row.startswith(b"H ") for row in _git(work, "ls-files", "-v", "-z").split(b"\0")):
         raise ValueError("the worktree has hidden or unresolved index entries")
@@ -168,11 +175,11 @@ def _remove_branch(root: Path, bound: dict[str, str]) -> str:
     """Delete the freed branch at exactly its judged tip; otherwise say why it stays."""
     ref = f"refs/heads/{bound['branch']}"
     if not _merged_into(root, bound["head"]):
-        return "the branch has commits that main and develop do not have"
+        return "the branch has commits outside the integration history"
     if f"branch {ref}".encode() in _git(root, "worktree", "list", "--porcelain", "-z").split(b"\0"):
         return "another worktree uses the branch"
     try:
-        _git(root, "update-ref", "-d", ref, bound["head"])
+        _git(root, "update-ref", "--no-deref", "-d", ref, bound["head"])
     except RuntimeError:
         return "the branch moved during removal"
     return ""
@@ -186,6 +193,8 @@ def retire_worktree(project: Path, target: str, worktree: str, *, discard: bool 
         raise ValueError("only this project's running HQ leader session may retire a worktree directly")
     root = _target(project, target)
     work, bound = _bound(root, worktree)
+    if discard:
+        approved_worktrees([worktree], root, "destructive", "cleanup", "worktree")
     _require_idle(root, work)
     if not discard:
         _require_nothing_lost(root, work, bound["head"])
@@ -195,13 +204,19 @@ def retire_worktree(project: Path, target: str, worktree: str, *, discard: bool 
     if _bound(root, worktree) != (work, bound) or checkout_leftovers(work, _git) != changes:
         raise ValueError("the worktree changed during inspection")
     _require_idle(root, work)
+    if not discard:
+        require_quiet(work)
     archive = _archive(root, work, discard)
     if archive:
         size = max(0, size - _size(Path(archive)))
+    if not discard:
+        require_quiet(work)
+        _require_nothing_lost(root, work, bound["head"])
+    if registered_task(root, work) != (bound["branch"], bound["head"]):
+        raise ValueError("worktree changed before removal")
     record_removal_attempt(root, work, "HQ leader owner-approved discard" if discard else "HQ leader merged checkout",
                            _git)
     _git(root, "worktree", "remove", *(["--force"] if discard else []), str(work))
-    _git(root, "worktree", "prune")
     kept = _remove_branch(root, bound)
     return {"worktree": str(work), "worktreeRemoved": not os.path.lexists(work), "branch": bound["branch"],
             "head": bound["head"], "branchRemoved": not kept, **({"branchKept": kept} if kept else {}),

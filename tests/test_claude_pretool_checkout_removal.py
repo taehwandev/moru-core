@@ -45,6 +45,9 @@ def _write_registry(checkout: Path, *states: str) -> None:
 
 class _Repository(unittest.TestCase):
     def setUp(self) -> None:
+        account = patch("agent_linked_checkout.authenticated_owner", return_value="owner")
+        account.start()
+        self.addCleanup(account.stop)
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         state_home = tempfile.TemporaryDirectory()
@@ -184,7 +187,7 @@ class FinishedCleanCheckoutIsRemovableTests(_Repository):
         worker = self.main / ".moru/worktrees/worker"
         target = worker.parent / "finished"
         _git(self.main, "worktree", "add", "-qb", "worker", str(worker))
-        _git(self.main, "worktree", "add", "-qb", "finished", str(target))
+        _git(self.main, "worktree", "add", "-qb", "owner/fix/finished", str(target))
         _write_preflight(worker, "cleanup-worker", command="cleanup")
         evidence, = (worker / ".moru/runs").glob("*/preflight.json")
         record = json.loads(evidence.read_text())
@@ -198,7 +201,7 @@ class FinishedCleanCheckoutIsRemovableTests(_Repository):
         git = f'git -C "{self.main}"'
         remove = f'{git} worktree remove "{target}"'
         check(remove, "deny")
-        check(f"{git} branch -D finished", "deny")
+        check(f"{git} branch -D owner/fix/finished", "deny")
         record["route"]["request_classification"] = {"intent_envelope": {
             "authority": "envelope", "effective_effect": "destructive", "schema_valid": True, "failures": []}}
         evidence.write_text(json.dumps(record))
@@ -206,7 +209,7 @@ class FinishedCleanCheckoutIsRemovableTests(_Repository):
         _git(self.base, "clone", "-q", str(self.main), str(foreign))
         other = foreign / ".moru/worktrees/finished"
         _git(foreign, "worktree", "add", "-qb", "finished", str(other))
-        for bad in (f"git -C {foreign} worktree remove {other}", f"git -C {foreign} branch -D finished",
+        for bad in (f"git -C {foreign} worktree remove {other}", f"git -C {foreign} branch -D owner/fix/finished",
                     f"{remove} && echo unsafe", f"{remove}; echo unsafe", f"{remove} $(echo unsafe)",
                     f"{git} branch -D main"):
             check(bad, "deny")
@@ -217,10 +220,10 @@ class FinishedCleanCheckoutIsRemovableTests(_Repository):
         check(remove, "allow")
         _git(self.main, "worktree", "remove", str(target))
         for flag in ("-d", "-D"):
-            check(f"{git} branch {flag} finished", "allow")
-        _git(self.main, "branch", "-d", "finished")
+            check(f"{git} branch {flag} owner/fix/finished", "allow")
+        _git(self.main, "branch", "-d", "owner/fix/finished")
         self.assertFalse(target.exists())
-        self.assertFalse(_git(self.main, "branch", "--list", "finished"))
+        self.assertFalse(_git(self.main, "branch", "--list", "owner/fix/finished"))
 
     def test_published_squash_uses_same_judgment_at_removal(self) -> None:
         for name in ("first", "second"):

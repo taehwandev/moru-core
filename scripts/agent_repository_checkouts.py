@@ -237,7 +237,8 @@ def _hq_processed_receipts(folder: Path) -> list[dict]:
 def _hq_finished_continuation(work: Path, status: Path, row: dict, receipts: list[dict]) -> bool:
     """Prove a paused attempt handed off this checkout to a verified completion."""
     history = status.parent.parent
-    project = str(work.parents[2])
+    # <project>/.moru/hq/runs owns the attempt; the checkout may live elsewhere.
+    project = str(history.parents[2])
     run_id = status.parent.name
     inbox = row.get("inboxId")
     if history.is_symlink() or history.parent.is_symlink() or _read_hq_continuation_record(status) != row:
@@ -304,9 +305,16 @@ def _live_hq_worker(pid: object) -> bool:
 def hq_checkout_removal_hazard(checkout: Path) -> str:
     """Protect HQ attempts even before the checkout has a local run registry."""
     work = checkout.resolve()
-    if work.parent.name != "worktrees" or work.parent.parent.name != ".moru":
+    if (work / ".git").is_file():
+        from agent_checkout_judgment import _read_git
+        common = _read_git(work, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        if not common or Path(common).name != ".git":
+            return "cannot verify HQ run location"
+        history = Path(common).parent / ".moru/hq/runs"
+    elif work.parent.name == "worktrees" and work.parent.parent.name == ".moru":
+        history = work.parent.parent / "hq" / "runs"
+    else:
         return ""
-    history = work.parent.parent / "hq" / "runs"
     receipts = None
     try:
         for status in history.glob("*/status.json"):

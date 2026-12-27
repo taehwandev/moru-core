@@ -29,6 +29,10 @@ class _Drafts(base._Repository):
 
     def setUp(self):
         super().setUp()
+        account = patch("agent_linked_checkout.authenticated_owner", return_value="owner")
+        account.start()
+        self.addCleanup(account.stop)
+        self.git("branch", "-m", "owner/fix/other", cwd=self.other)
         self.git("branch", "develop")
         self.spare = self.other.with_name("spare")
         self.git("worktree", "add", str(self.spare))
@@ -69,11 +73,11 @@ class _Drafts(base._Repository):
 class ApprovedDiscardTests(_Drafts):
     def test_removes_the_dirty_worktree_then_its_branch(self):
         self.assertIn(self.remove, self.run_info["prompt"])
-        self.assertEqual("", self.sentence("git branch -D other"), "its worktree still exists")
+        self.assertEqual("", self.sentence("git branch -D owner/fix/other"), "its worktree still exists")
         self.run_admitted(self.remove)
         self.assertFalse(self.other.exists())
-        self.run_admitted("git branch -D other")
-        self.assertEqual("", self.git("branch", "--list", "other"))
+        self.run_admitted("git branch -D owner/fix/other")
+        self.assertEqual("", self.git("branch", "--list", "owner/fix/other"))
         self.assertTrue((self.spare / "notes").exists())
 
     def test_drafts_can_be_discarded_in_place_first(self):
@@ -84,10 +88,10 @@ class ApprovedDiscardTests(_Drafts):
 
     def test_branch_merged_only_into_develop_is_removed(self):
         self.git("commit", "-am", "landed on develop", cwd=self.other)
-        self.git("branch", "-f", "develop", "other")
+        self.git("branch", "-f", "develop", "owner/fix/other")
         self.approve("other")
         self.run_admitted(self.remove)
-        self.run_admitted("git branch -D other")
+        self.run_admitted("git branch -D owner/fix/other")
 
     def test_other_targets_and_command_forms_stay_refused(self):
         # A branch already merged into main needs no grant, so give this one work of its own.
@@ -105,7 +109,7 @@ class ApprovedDiscardTests(_Drafts):
                 self.not_admitted(f"git worktree remove --force {path}")
         for command in (f"git -C {self.spare} restore -- .", f"git -C {self.spare} reset --hard",
                         "git branch -D spare", "git branch -D main",
-                        f"rm -rf {self.other}", f"{self.remove} && git branch -D other",
+                        f"rm -rf {self.other}", f"{self.remove} && git branch -D owner/fix/other",
                         f"git worktree remove --force --force {self.other}", f"{self.remove} {self.spare}"):
             with self.subTest(command):
                 self.assertEqual("", self.sentence(command))
@@ -169,8 +173,8 @@ class ApprovedDiscardTests(_Drafts):
         self.refused(self.remove)
         self.approve("other")
         self.run_admitted(self.remove)
-        self.refused("git branch -D other")
-        self.assertIn("other", self.git("branch", "--list", "other"))
+        self.refused("git branch -D owner/fix/other")
+        self.assertIn("other", self.git("branch", "--list", "owner/fix/other"))
 
 
 class RequestTests(_Drafts):
