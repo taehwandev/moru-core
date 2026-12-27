@@ -1132,6 +1132,9 @@ def _retire_landed_checkout(root: Path, work: Path, branch: str, base: str, patc
         require_owned(root, branch)
         require_quiet(work)
     if patch:
+        from agent_checkout_usage import checkout_busy
+        if checkout_busy(work):
+            return False
         if _git(work, "diff", "--cached", "--binary", base, "--", ".", ":(exclude).moru") != patch:
             return False
         _git(work, "apply", "--reverse", "--index", "--whitespace=nowarn", "-", stdin=patch)

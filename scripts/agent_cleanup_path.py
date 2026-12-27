@@ -30,17 +30,8 @@ def _git(root, *args):
 
 
 def _idle(target):
-    # Require a positive observation of our own directory descriptor. Empty
-    # output could mean lsof failed to inspect the tree.
-    fd = os.open(target, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        result = subprocess.run(["lsof", "-nP", "-Fpf", "+D", str(target), str(target)],
-                                capture_output=True, text=True, timeout=8)
-        # Darwin reports 1 for unmatched search terms even with a matched fd.
-        return (result.returncode in (0, 1) and not result.stderr
-                and result.stdout.splitlines() == [f"p{os.getpid()}", f"f{fd}"])
-    finally:
-        os.close(fd)
+    from agent_checkout_usage import checkout_busy
+    return not checkout_busy(target)
 
 
 def _plain_tree(directory, device):
