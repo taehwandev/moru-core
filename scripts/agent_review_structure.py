@@ -45,6 +45,7 @@ from support.native_probe_transport import NativeProbe
 
 
 CommandRunner = Callable[[list[str], Path], dict[str, Any]]
+_PreviewBaselines = Callable[[Path, list[Path], dict[str, dict[str, Any]]], dict[Path, str]]
 _MOVE_COPY_OBSERVATIONS = {"diff_deleted_paths", "ls_files_copy_candidates"}
 
 REVIEW_SOURCE_FILE_LINE_LIMIT = 500
@@ -304,40 +305,32 @@ def structure_review(
     max_added_lines: int = REVIEW_ADDED_LINE_LIMIT,
     source_project: Path | None = None,
     review_commits: tuple[str, str] | None = None,
+    *,
+    preview_baselines: _PreviewBaselines | None = None,
 ) -> dict[str, Any]:
     source_root = source_project or project
     policy, policy_failures = _resolve_repo_structure_policy(
-        project,
-        max_file_lines,
-        max_block_lines,
-        max_added_lines,
+        project, max_file_lines, max_block_lines, max_added_lines,
         run_command=run_command,
         review_commits=review_commits,
     )
-    max_file_lines = policy["max_file_lines"]
-    max_block_lines = policy["max_block_lines"]
-    max_added_lines = policy["max_added_lines"]
-    exclude_paths = policy["exclude_paths"]
-    exclude_blender = policy["exclude_blender_scripts"]
     discovery, paths = changed_source_paths(
-        project,
-        run_command,
-        review_paths,
+        project, run_command, review_paths,
         review_commits=review_commits,
         source_project=source_root,
         include_net_deletions=True,
-        exclude_paths=exclude_paths,
-        exclude_blender_scripts=exclude_blender,
+        exclude_paths=policy["exclude_paths"],
+        exclude_blender_scripts=policy["exclude_blender_scripts"],
     )
     subject_run_command = _subject_run_command(project, run_command, review_commits)
     result = _structure_result(
         discovery,
         paths,
-        max_file_lines=max_file_lines,
-        max_block_lines=max_block_lines,
-        max_added_lines=max_added_lines,
-        exclude_paths=exclude_paths,
-        exclude_blender_scripts=exclude_blender,
+        max_file_lines=policy["max_file_lines"],
+        max_block_lines=policy["max_block_lines"],
+        max_added_lines=policy["max_added_lines"],
+        exclude_paths=policy["exclude_paths"],
+        exclude_blender_scripts=policy["exclude_blender_scripts"],
         repo_configured_limits=policy["repo_configured_limits"],
     )
     result["failures"].extend(policy_failures)
@@ -366,6 +359,7 @@ def structure_review(
     file_checks, owner_checks, baselines = _collect_file_and_owner_checks(
         project, source_root, active_paths, discovery["path_metadata"],
         run_command, subject_run_command, review_commits, result, policy,
+        preview_baselines=preview_baselines,
     )
     files = [row for _, _, row in file_checks]
     _attach_block_baselines(source_root, files, subject_run_command, baselines)
@@ -432,6 +426,8 @@ def _collect_file_and_owner_checks(
     review_commits: tuple[str, str] | None,
     result: dict[str, Any],
     policy: dict[str, Any],
+    *,
+    preview_baselines: _PreviewBaselines | None = None,
 ) -> tuple[list[tuple[int, int, dict[str, Any]]], list[dict[str, Any]], dict[Path, Any]]:
     file_checks: list[tuple[int, int, dict[str, Any]]] = []
     owner_checks: list[dict[str, Any]] = []
@@ -447,8 +443,11 @@ def _collect_file_and_owner_checks(
             path for path, (lines, is_test) in zip(active_paths, source_rows)
             if lines is not False and not is_test
         ]
-        revision = review_commits[0] if review_commits is not None else "HEAD"
-        baselines = native_review_baselines(project, revision, baseline_paths, path_metadata)
+        if preview_baselines is not None and review_commits is None:
+            baselines = preview_baselines(project, baseline_paths, path_metadata)
+        else:
+            revision = review_commits[0] if review_commits is not None else "HEAD"
+            baselines = native_review_baselines(project, revision, baseline_paths, path_metadata)
     declarations = _declaration_batch(
         (path, lines, baselines.get(path))
         for path, (lines, is_test) in zip(active_paths, source_rows)

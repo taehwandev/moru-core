@@ -1,6 +1,9 @@
 //! Closed file-query shapes and conservative filesystem eligibility.
 #[path = "pretool_jq.rs"]
 mod jq;
+#[path = "pretool_bash_paths.rs"]
+pub(crate) mod sibling;
+use sibling::SiblingPath;
 
 use std::{
     fs,
@@ -25,6 +28,12 @@ impl FileQuery {
     }
 
     pub(crate) fn command(command: &str) -> Option<Self> {
+        if let Some(tokens) = separator_label(command) {
+            return Some(Self {
+                tokens,
+                paths: vec![],
+            });
+        }
         let (mut tokens, patterns) = crate::literal_args::LiteralArgs::with_patterns(command)?;
         for &index in &patterns {
             if let Some(suffix) = tokens[index].strip_prefix("~/") {
@@ -95,6 +104,7 @@ impl FileQuery {
             ["sed", "-n", script, ..] if script.split(';').all(print_range) => 3,
             ["ls", "-l" | "-a" | "-la" | "-al" | "-lh" | "-lah" | "-alh", ..] => 2,
             ["ls", "-1" | "-A" | "-d" | "-ld" | "-t" | "-lt" | "-lat" | "-alt", ..] => 2,
+            ["ls", "-laT" | "-lad" | "-ltr" | "-lht" | "-lth" | "-latr" | "-1t", ..] => 2,
             ["ls", ..] => 1,
             ["find", root, args @ ..] if Self::literal_path(root) && find_tests(args) => {
                 return Some(Self {
@@ -118,7 +128,10 @@ impl FileQuery {
                 index = grep_options(&values, index)?;
                 continue;
             }
-            if !Self::literal_path(word) && !directory_pattern(word) {
+            if !Self::literal_path(word)
+                && !directory_pattern(word)
+                && !SiblingPath::parse(word).is_some_and(|p| p.input(values[0]))
+            {
                 return None;
             }
             paths.push(index);
@@ -131,9 +144,41 @@ impl FileQuery {
     }
 
     pub(crate) const READERS: &'static [&'static str] = &[
-        "echo", "grep", "rg", "cat", "head", "tail", "wc", "sed", "ls", "find", "sort", "uniq",
-        "cut", "tr", "jq", "awk", "basename", "dirname", "stat", "file", "du", "df", "date",
-        "which", "test", "true", "printf", "nl", "ps", "sleep",
+        "echo",
+        "grep",
+        "rg",
+        "cat",
+        "head",
+        "tail",
+        "wc",
+        "sed",
+        "ls",
+        "find",
+        "sort",
+        "uniq",
+        "cut",
+        "tr",
+        "jq",
+        "awk",
+        "basename",
+        "dirname",
+        "stat",
+        "file",
+        "du",
+        "df",
+        "date",
+        "which",
+        "test",
+        "true",
+        "printf",
+        "nl",
+        "ps",
+        "sleep",
+        "/usr/bin/grep",
+        "/usr/bin/sed",
+        "/usr/bin/head",
+        "/usr/bin/tail",
+        "/bin/ls",
     ];
 
     pub(crate) fn executable(&self) -> &'static str {
@@ -156,6 +201,11 @@ impl FileQuery {
             .all(|p| resolvable_prefix(&cwd.join(p)))
             && self.paths.iter().all(|index| {
                 let word = &self.tokens[*index];
+                if word.starts_with("../") {
+                    return SiblingPath::parse(word)
+                        .and_then(|p| p.existing(cwd))
+                        .is_some();
+                }
                 if word.contains('{') {
                     return brace_inputs(word).is_some_and(|inputs| {
                         inputs.iter().all(|name| {
@@ -169,6 +219,31 @@ impl FileQuery {
                 word.contains('*') || read_operand(&cwd.join(word))
             })
     }
+}
+
+// A single display label can begin with dashes. Keep quoted switches out of
+// LiteralArgs and never accept a user-selected printf format in this path.
+fn separator_label(command: &str) -> Option<Vec<String>> {
+    let (printf, raw) = if let Some(raw) = command.strip_prefix("echo ") {
+        (false, raw)
+    } else {
+        (true, command.strip_prefix("printf '%s\\n' ")?)
+    };
+    let quote = raw.chars().next().filter(|c| matches!(c, '\'' | '"'))?;
+    let label = raw.strip_prefix(quote)?.strip_suffix(quote)?;
+    if label.len() > 128
+        || !(label.starts_with("---") || label.starts_with("==="))
+        || !label
+            .chars()
+            .all(|c| c.is_alphanumeric() || " -=_.:".contains(c))
+    {
+        return None;
+    }
+    Some(if printf {
+        vec!["printf".into(), "%s\\n".into(), label.into()]
+    } else {
+        vec!["echo".into(), label.into()]
+    })
 }
 
 // Python path_arguments expands ~/ from HOME. Only the unquoted form means
@@ -300,7 +375,7 @@ fn grep_options(words: &[&str], mut index: usize) -> Option<usize> {
                 return None;
             }
         } else if !grep_selector(words[index])
-            && (flags.is_empty() || !flags.chars().all(|c| "nEiFvwxlrcRohH".contains(c)))
+            && (flags.is_empty() || !flags.chars().all(|c| "nEiFvwxlrcRohHaqsI".contains(c)))
         {
             return None;
         }
@@ -468,7 +543,14 @@ fn rg_paths(tokens: &[&str]) -> Option<Vec<usize>> {
             && !files
             && matches!(
                 word,
-                "-A" | "-B" | "-C" | "--after-context" | "--before-context" | "--context"
+                "-A" | "-B"
+                    | "-C"
+                    | "--after-context"
+                    | "--before-context"
+                    | "--context"
+                    | "-m"
+                    | "--max-count"
+                    | "--max-columns"
             )
         {
             index += 1;
@@ -503,9 +585,25 @@ fn rg_paths(tokens: &[&str]) -> Option<Vec<usize>> {
             }
         } else if !literal && word == "--" {
             literal = true;
+        } else if !literal && !pattern && matches!(word, "-t" | "--type") {
+            index += 1;
+            let kind = tokens.get(index)?;
+            if kind.is_empty() || !kind.bytes().all(|b| b.is_ascii_alphanumeric()) {
+                return None;
+            }
         } else if !literal && !pattern && word.starts_with('-') {
             let flags = &word[1..];
-            if flags.is_empty() || !flags.chars().all(|c| "nisSFowlvc".contains(c)) {
+            let switch = matches!(
+                word,
+                "--hidden"
+                    | "--no-ignore"
+                    | "--no-filename"
+                    | "--no-messages"
+                    | "--count"
+                    | "--line-number"
+                    | "--fixed-strings"
+            );
+            if !switch && (flags.is_empty() || !flags.chars().all(|c| "nisSFowlvcaq".contains(c))) {
                 return None;
             }
         } else if !pattern {
@@ -514,7 +612,10 @@ fn rg_paths(tokens: &[&str]) -> Option<Vec<usize>> {
             }
             pattern = true;
         } else {
-            if !FileQuery::literal_path(word) && !directory_pattern(word) {
+            if !FileQuery::literal_path(word)
+                && !directory_pattern(word)
+                && !SiblingPath::parse(word).is_some_and(|p| p.input("rg"))
+            {
                 return None;
             }
             paths.push(index);

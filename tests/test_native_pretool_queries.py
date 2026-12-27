@@ -178,8 +178,21 @@ class NativeQueryTests(unittest.TestCase):
 
     def test_sequence_verdict_streams_and_state_match_on_fresh_inputs(self):
         (self.project / ".env").touch()
+        (self.base / "orchard").mkdir()
+        (self.base / "orchard/fruit").write_text("seed\n")
         for alias in ("claude-pretool-gate", "codex-pretool-gate"):
             for command, outcome in (
+                ("git -C ../orchard status -sb && rg -n seed ../orchard/fruit", "silent"),
+                ("ls ../orchard && cat ../orchard/fruit >written", "deny"),
+                (f"git -C '../{self.project.name}' log --output=written", "unknown"),
+                (f"git -C '../{self.project.name}' diff --output=written", "deny"),
+                ("echo '---'; date -u; sleep 1; COLUMNS=80 ls -laT src 2> /dev/null", "silent"),
+                ("rg --hidden -t py seed src | grep -aq seed", "silent"),
+                ('ls; for f in notes.txt; do cat "$f"; done', "silent"),
+                ('ls; for f in notes.txt; do cat "$f" >written; done', "deny"),
+                ("rg --hidden --pre=tool seed src", "unknown"),
+                ("LC_MESSAGES=C ls 2> /dev/null >written", "deny"),
+                ("printf '%s\\n' '---' && touch written", "deny"),
                 ("cat notes.txt; git status && ls | grep notes | wc -l", "silent"),
                 ("git -C . worktree list --porcelain 2>&1 | sort -u || true", "silent"),
                 ("find . -name '*.rs' 2>/dev/null | awk '{print $1}'", "silent"),

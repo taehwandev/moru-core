@@ -16,7 +16,12 @@ pub(crate) fn executable(command: &str, cwd: &Path) -> Option<&'static str> {
     }
     let mut rest = &tokens[1..];
     if let ["-C", path, args @ ..] = rest {
-        if !FileQuery::literal_path(path) || !cwd.join(path).canonicalize().ok()?.is_dir() {
+        let target = if FileQuery::literal_path(path) {
+            cwd.join(path).canonicalize().ok()?
+        } else {
+            crate::pretool_files::sibling::SiblingPath::parse(path)?.existing(cwd)?
+        };
+        if !target.is_dir() {
             return None;
         }
         rest = args;

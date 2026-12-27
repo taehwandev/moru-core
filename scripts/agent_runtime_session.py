@@ -37,7 +37,7 @@ from agent_registry_read import (
     active_run_bindings, active_runs, completed_session_matches, latest_run_id,
     registered_evidence_candidates, registered_session_matches,
 )
-from agent_state_read import evidence_binding_key
+from agent_state_read import evidence_binding_key, evidence_key_from_canonical_path
 from agent_worker_evidence import is_isolated_worker_evidence
 from support.global_state import project_state_dir_target
 
@@ -959,12 +959,17 @@ def _registered_evidence_candidates(
                 return None
             with os.scandir(directory):
                 pass
-            candidate = _run_evidence_candidate(project, run)
-            if candidate is None or candidate.is_symlink():
+            # The caller resolved the project and we just checked the run id.
+            # A literal basename resolving to this exact path proves the
+            # run-local shape without rebuilding and resolving both parents.
+            if not _safe_evidence_name(run):
                 return None
-            if evidence_binding_key(project, candidate) != key:
+            candidate = directory / str(run["evidence_name"])
+            if not candidate.is_file() or candidate.is_symlink() or candidate.resolve() != candidate:
                 return None
-            candidates.append(candidate.resolve())
+            if evidence_key_from_canonical_path(candidate.relative_to(project).as_posix()) != key:
+                return None
+            candidates.append(candidate)
     except OSError:
         return None
     # Recursive discovery sorts directories; settled timestamp ties keep that
