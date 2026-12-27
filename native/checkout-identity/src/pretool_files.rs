@@ -1,6 +1,8 @@
 //! Closed file-query shapes and conservative filesystem eligibility.
 #[path = "pretool_jq.rs"]
 mod jq;
+#[path = "pretool_bash_jq.rs"]
+mod jq_filter;
 #[path = "pretool_bash_paths.rs"]
 pub(crate) mod sibling;
 use sibling::SiblingPath;
@@ -461,11 +463,11 @@ fn reader_operands(words: &[&str]) -> Option<usize> {
             Some(end)
         }
         ["jq", "-r" | "-c" | "-e" | "-rc" | "-cr" | "-s" | "-sr" | "-rs" | "-sc" | "-cs", filter, ..]
-            if jq::projection(filter) =>
+            if jq_filter::data_projection(filter) =>
         {
             Some(3)
         }
-        ["jq", filter, ..] if jq::projection(filter) => Some(2),
+        ["jq", filter, ..] if jq_filter::data_projection(filter) => Some(2),
         ["awk", script] => {
             let body = script.strip_prefix('{')?.strip_suffix('}')?;
             let printed = body.trim_matches(' ').strip_prefix("print ")?;

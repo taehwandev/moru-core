@@ -40,6 +40,19 @@ pub(crate) fn read_sequence(command: &str, cwd: &Path) -> Option<&'static str> {
             reader_loop(part, tail, &directory)?;
             return first;
         }
+        // An expanded filter can trigger filesystem checks even when the
+        // next stage forces replay. Reject plain non-reader names first.
+        // Leave prefixes, paths, comments and punctuation to the full parser.
+        if let Some(next) = tail.split_ascii_whitespace().next() {
+            if next
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+                && !matches!(next, "git" | "pwd" | "cd" | "for")
+                && !FileQuery::READERS.contains(&next)
+            {
+                return None;
+            }
+        }
         let program = if first.is_none() && part.split_ascii_whitespace().next() == Some("cd") {
             // Only && normalizes Python's cwd. After a bare absolute cd
             // followed by ; the shell may still be in the original cwd.

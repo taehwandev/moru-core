@@ -54,6 +54,17 @@ PATTERN_READS = (
     "nl -ba src/*.seed | head -2", "file src/*.seed", "cd src && cat ./*.txt",
 )
 PROJECTIONS = (
+    "jq -c 'select(.kind == \"leaf\" and .ready == true)' notes",
+    "jq -r 'map(select(.a == 1 or .b == 2)) | last' notes",
+    "cat notes | jq -r '.items[] | select((.a or .b) and .kind == \"seed\") | .name'",
+    "jq -r '.[] | select(.a != null and (.b // false)) | .name' src/*.json",
+    "jq 'select(.name == \"새싹 and 잎\" or .ok == true)' notes",
+    "jq 'select(.name == \"or\" and .a and .b) | [.name, .id] | @tsv' notes",
+    "jq -s 'map(select(.type == \"fruit\" and .ripe)) | last' notes | head -1",
+    "jq -c 'select(.a or .b and .c)' notes 2>/dev/null",
+    "jq -rc 'select(.a and .b) | {name,fruit}' notes",
+    "jq 'select(.a or .b)' notes && LC_ALL=C git status --short",
+    "jq 'select(.a and .b)' notes;pwd;ls",
     "jq -r '.items[:3][] | [.kind, .count] | @tsv' notes",
     "jq -sc 'map(select(.ripe == true)) | last' notes",
     "jq -c '{items: .fruit[1:5], n: (.fruit | length)}' notes",
@@ -134,6 +145,32 @@ READS = (
     "git ls-files | grep -E 'rs|py' || git status", "git diff --check 2>&1 || true",
 ) + FREQUENT + ABSENT_READS + PATTERN_READS + PROJECTIONS + HISTORY + HOME_READS + WORKER_NAMES + FILE_LISTS
 UNSAFE = (
+    "jq -c 'select(.kind == \"leaf\" and input)' notes",
+    "jq -r 'map(select(.a == 1 or inputs)) | last' notes",
+    "cat notes | jq -r '.items[] | select((.a or .b) and env) | .name'",
+    "jq -r 'select(.a or $ENV)' notes",
+    "jq 'select(.a and \"bad\\(input)\")' notes",
+    "jq 'select(.a or .b) | include \"tool\"; .' notes",
+    "jq 'select(.a or .b) | tool::run' notes",
+    "jq 'select(.a and .b)' --from-file=tool notes",
+    "jq -f tool 'select(.a and .b)' notes",
+    "jq -s 'map(select(.a and .b))' --arg name value notes",
+    "jq -rc 'select(.a and .b) | {fruit: input}' notes",
+    "jq 'select(.a and .b)'word notes",
+    "jq 'select(.a and .b)' notes >written",
+    "jq 'select(.a or .b)' notes | sh",
+    "jq 'select(.a and .b)' notes; touch written",
+    "jq 'select(.a and .b)' missing",
+    "jq 'select(.a and .b)' .env",
+    "jq 'select(.a and )' notes",
+    "jq 'select(.a or \"broken)' notes",
+    "jq 'select(.a or .b = true)' notes",
+    "jq 'select(.a and .b) | input_filename' notes",
+    "jq 'select(.a or .b) | debug' notes",
+    "jq 'select(.a and .b)' notes || git push",
+    "jq 'select(.a or .b)' notes && touch written",
+    "jq 'select(.a and .b)' notes | python3 -m example",
+    "jq 'select(.a or .b)' notes; COLUMNS=90 touch written",
     "git status --untracked-files=all --out=written", "git status --untracked-files=maybe",
     "git status -uall -uno", "git status --porcelain=v2 -- --output=x", "git status --short -- ../outside",
     "git status --porcelain=v2 --branch >written", "git status -uno && touch written",
@@ -375,6 +412,7 @@ class NativeBashTests(BashFixture):
         (self.project / "src/jq").symlink_to(self.launcher)
         for alias in ALIASES:
             for cmd in ("jq -s 'map(.x)' circle/notes", "cat notes | jq 'map(.x)' notes",
+                        "jq 'select(.a and .b)' circle/notes", "cd src && jq 'select(.a or .b)' ./a*",
                         "cd linked && jq -s 'map(.x)' ./*.json", "jq -s 'map(.x)' missing"):
                 self.assertFalse(self.native(alias, b" " + encode(request(self.project, cmd)) + b"\n"))
 
