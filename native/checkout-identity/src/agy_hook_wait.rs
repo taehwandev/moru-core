@@ -1,7 +1,7 @@
 //! owner: AGY Stop while waiting for a non-daemon task;
 //! allowed imports: callback guards, local state, Python JSON, serde_json and std;
 //! forbidden imports: Stop transitions, process marks, delivery or execution;
-//! callers/tests: agy_hook_process and test_native_adapter_callbacks;
+//! callers/tests: agy_hook_process, test_native_agy_stop and test_native_adapter_callbacks;
 //! verification: two matching observations, no interpreter on wait, exact replay otherwise.
 use crate::{
     callback_state::LocalState,
@@ -18,6 +18,14 @@ pub(super) fn quiet(launcher: &OsStr, raw: &[u8]) -> Option<()> {
     let text = std::str::from_utf8(raw).ok()?;
     let payload = PythonJson::parse_with_diagnostic(text, Some(640), None).ok()??;
     if !matches!(payload.get("error"), None | Some(Value::Null))
+        || [
+            "approval_pending",
+            "waiting_for_approval",
+            "interrupted",
+            "user_interrupted",
+        ]
+        .iter()
+        .any(|key| payload.get(key).is_some())
         || ["hookEventName", "hook_event_name"]
             .iter()
             .any(|k| payload.get(k).is_some_and(|v| v.as_str() != Some("Stop")))
@@ -89,8 +97,11 @@ fn waiting(text: &str) -> Option<()> {
 }
 
 fn non_daemon(call: &serde_json::Value) -> bool {
-    call["name"] == "run_command"
-        && call["args"].is_object()
+    // _call_is_daemon can only mark run_command as a daemon. Keep the
+    // strict args and flag shape for all tools, even in mixed batches.
+    call["name"].as_str().is_some_and(|name| {
+        !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    }) && call["args"].is_object()
         && call["args"]
             .get("IsDaemon")
             .is_none_or(|flag| flag == false)
