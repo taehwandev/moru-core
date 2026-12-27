@@ -351,7 +351,8 @@ def has_inflight_background_task(payload: dict) -> bool:
             calls = [item for item in (step.get("tool_calls") or []) if isinstance(item, dict)]
             pending_daemons = [_call_is_daemon(call) for call in calls]
         elif step_type == "SYSTEM_MESSAGE":
-            _settle_system_messages(content, running_tasks)
+            if running_tasks:
+                _settle_system_messages(content, running_tasks)
         elif step_type not in {"USER_INPUT", "CHECKPOINT", "CONVERSATION_HISTORY"}:
             if str(step.get("source") or "") in {"USER_EXPLICIT", "SYSTEM", "SYSTEM_SDK"}:
                 continue
@@ -363,6 +364,10 @@ def has_inflight_background_task(payload: dict) -> bool:
                     running_tasks.add(match.group(1).strip())
             else:
                 inflight_daemons.pop(idx, None)
+                # Cancellation and embedded system notices can only remove
+                # tasks. Avoid scanning tool output until a task is running.
+                if not running_tasks:
+                    continue
                 for match in _BG_TASK_KILLED_RE.finditer(content):
                     running_tasks.discard(match.group(1).strip())
                 if "<SYSTEM_MESSAGE>" in content:
