@@ -1771,7 +1771,7 @@ def _require_main_delivery_approval(inbox_id, approved_effect):
         raise ValueError("--approved-main-integration requires a linked inbox request and explicit git_write approval")
 
 
-def _inbox_deliveries(project, runs):
+def _inbox_deliveries(project, runs, *, accepted: str = ""):
     records = {row["runId"]: row for row in map(_read, _processed_requests(_hq(project) / "sub-requests"))
                if row and _id_or_none(row.get("runId"))}
     deliveries = []
@@ -1789,7 +1789,7 @@ def _inbox_deliveries(project, runs):
         finished = status.get("state") == "done" and status.get("closeout") not in UNFINISHED_CLOSEOUTS
         row = {"runId": chain[-1]}
         if approval is not None:
-            row.update(_verified_main_delivery(project, approval, status, chain[-1]))
+            row.update(_verified_main_delivery(project, approval, status, chain[-1], accepted=accepted))
         elif finished and requests[-1].get("isolation") != "readonly":
             committed = any(_EFFECT_RANK.get(req.get("approvedEffect"), -1) >= _EFFECT_RANK["git_write"]
                             for req in requests)
@@ -1800,23 +1800,44 @@ def _inbox_deliveries(project, runs):
     return deliveries
 
 
-def _verified_main_delivery(project, approval, status, run_id):
+def _target_main_ref(target: Path) -> tuple[str, str] | None:
+    """Resolve local refs/heads/main first; fall back to refs/remotes/origin/main only when local main is absent."""
+    for ref in ("refs/heads/main", "refs/remotes/origin/main"):
+        try:
+            sha = _git(target, "rev-parse", "--verify", ref).decode().strip()
+        except (OSError, RuntimeError, subprocess.TimeoutExpired):
+            continue
+        if sha:
+            return ref, sha
+    return None
+
+
+def _verified_main_delivery(project, approval, status, run_id, *, accepted: str = ""):
     target = Path(approval.get("targetRepo") or project).resolve()
-    ref = "refs/heads/main"
     tip = status.get("verifiedTip")
     if (_EFFECT_RANK.get(approval.get("approvedEffect"), -1) >= _EFFECT_RANK["git_write"]
             and status.get("state") == "done" and status.get("closeout") == "finished"
             and (status.get("coreFinish") or {}).get("verified") is True
             and not status.get("readOnly") and status.get("targetRepo") == str(target)
             and isinstance(tip, str) and re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", tip)):
-        try:
-            main = _git(target, "rev-parse", "--verify", ref).decode().strip()
-            _git(target, "--no-replace-objects", "merge-base", "--is-ancestor", tip, main)
-        except (OSError, RuntimeError, subprocess.TimeoutExpired):
-            pass
-        else:
-            return {"state": "main-integrated", "targetRepo": str(target), "reviewedSha": tip,
-                    "mainRef": ref, "mainSha": main}
+        resolved = _target_main_ref(target)
+        if resolved is not None:
+            ref, main = resolved
+            integrated = False
+            try:
+                _git(target, "--no-replace-objects", "merge-base", "--is-ancestor", tip, main)
+                integrated = True
+            except (OSError, RuntimeError, subprocess.TimeoutExpired):
+                if ref == "refs/remotes/origin/main":
+                    from agent_checkout_judgment import integration_evidence
+                    integrated = bool(integration_evidence(target, tip, ref))
+            if integrated:
+                return {"state": "main-integrated", "targetRepo": str(target), "reviewedSha": tip,
+                        "mainRef": ref, "mainSha": main}
+    if (accepted and tip is None
+            and status.get("state") == "done" and status.get("closeout") == "finished"
+            and not status.get("readOnly")):
+        return {"state": "main-unverified-legacy", "targetRepo": str(target), "accepted": accepted}
     raise ValueError(f"sub run {run_id} has no verified reviewed SHA on target local main; "
                      "complete the approved integration and verify it before closing as done")
 
@@ -2001,8 +2022,8 @@ def mark_inbox_done(project: Path, item_id: str, *, summary: str = "", state: st
     unfinished = _unfinished_runs(project, runs, live_targets) if state == "done" else []
     if len(live_targets) > 1:
         live_targets.discard("runtime")
-    deliveries = _inbox_deliveries(project, runs) if state == "done" else []
     accepted = " ".join((accept_unfinished or "").split())[:300]
+    deliveries = _inbox_deliveries(project, runs, accepted=accepted) if state == "done" else []
     if unfinished and not accepted:
         raise ValueError(f"sub runs of this request have not delivered yet: {', '.join(unfinished)}; send the remaining "
                          f"step with `followup --run <run>` (add --requested-effect/--approved-effect when the owner "

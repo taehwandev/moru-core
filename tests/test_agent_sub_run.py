@@ -2188,6 +2188,42 @@ class SubRunTests(unittest.TestCase):
         self.assertEqual(expected, result["deliveries"])
         self.assertEqual(expected, json.loads(done_path.read_text())["deliveries"])
 
+    def test_inbox_done_falls_back_to_origin_main_when_local_main_is_absent(self):
+        self.inbox_item()
+        self.git(self.project, "init", "-q", "-b", "develop")
+        commit = ("-c", "user.email=t@e", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m")
+        self.git(self.project, *commit, "base")
+        self.git(self.project, "checkout", "-qb", "worker")
+        self.git(self.project, *commit, "reviewed pr")
+        tip = self.git(self.project, "rev-parse", "HEAD").strip()
+        self.git(self.project, "update-ref", "refs/remotes/origin/main", tip)
+        folder = self._finished_sub_run(closeout="finished", coreFinish={"verified": True},
+                                        verifiedTip=tip, targetRepo=str(self.project))
+        processed = folder / "subreq-first.processed.json"
+        request = json.loads(processed.read_text())
+        processed.write_text(json.dumps({**request, "approvedMainIntegration": True,
+                                         "approvedEffect": "git_write"}))
+        result = sub.mark_inbox_done(self.project, "leadreq-h", record_only=True)
+        expected = [{"runId": "hqrun-a", "state": "main-integrated", "targetRepo": str(self.project),
+                     "reviewedSha": tip, "mainRef": "refs/remotes/origin/main", "mainSha": tip}]
+        self.assertEqual(expected, result["deliveries"])
+
+    def test_inbox_done_allows_legacy_missing_verified_tip_only_with_accept_unfinished(self):
+        self.inbox_item()
+        folder = self._finished_sub_run(closeout="finished", targetRepo=str(self.project))
+        processed = folder / "subreq-first.processed.json"
+        request = json.loads(processed.read_text())
+        processed.write_text(json.dumps({**request, "approvedMainIntegration": True,
+                                         "approvedEffect": "git_write"}))
+        with self.assertRaisesRegex(ValueError, "no verified reviewed SHA on target local main"):
+            sub.mark_inbox_done(self.project, "leadreq-h")
+        result = sub.mark_inbox_done(self.project, "leadreq-h", accept_unfinished="legacy PR #620 merged")
+        self.assertEqual(
+            [{"runId": "hqrun-a", "state": "main-unverified-legacy",
+              "targetRepo": str(self.project), "accepted": "legacy PR #620 merged"}],
+            result["deliveries"],
+        )
+
     def test_inbox_done_records_distinct_commit_and_uncommitted_delivery_scopes(self):
         self.inbox_item()
         folder = self._finished_sub_run(work_dir=None, closeout="finished")
