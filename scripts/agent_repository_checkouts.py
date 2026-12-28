@@ -289,7 +289,7 @@ def _hq_finished_continuation(work: Path, status: Path, row: dict, receipts: lis
     return False
 
 
-def _live_hq_worker(pid: object) -> bool:
+def _live_hq_worker(pid: object, completed_birth: object = None) -> bool:
     # ownerPid belongs to the shared dispatcher; only pid identifies this worker.
     if type(pid) is not int or pid <= 0:
         return False
@@ -298,8 +298,23 @@ def _live_hq_worker(pid: object) -> bool:
     except ProcessLookupError:
         return False
     except PermissionError:
-        pass
-    return True
+        return True
+    # kill(0) also succeeds for unreaped workers. Compare identity and state
+    # from one snapshot. ps cannot verify fractional seconds or legacy rows.
+    if not isinstance(completed_birth, str) or not re.fullmatch(
+            r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.000Z", completed_birth):
+        return True
+    try:
+        birth = datetime.fromisoformat(completed_birth[:-1])
+        result = subprocess.run(
+            ["/bin/ps", "-p", str(pid), "-o", "pid=,stat=,lstart="],
+            capture_output=True, text=True, timeout=1, env={"LC_ALL": "C", "TZ": "UTC"},
+        )
+        if result.returncode or result.stderr or len(result.stdout.splitlines()) != 1:
+            return True
+        return result.stdout.split() != [str(pid), "Z", *birth.strftime("%a %b %e %H:%M:%S %Y").split()]
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return True
 
 
 def hq_checkout_removal_hazard(checkout: Path) -> str:
@@ -346,7 +361,7 @@ def hq_checkout_removal_hazard(checkout: Path) -> str:
                 updated = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
                 if datetime.now(timezone.utc) - updated > timedelta(minutes=30):
                     continue
-            if _live_hq_worker(row.get("pid")):
+            if _live_hq_worker(row.get("pid"), row.get("pidStartedAt") if state == "done" else None):
                 return "a live process owns this HQ worktree"
     except (OSError, ValueError, TypeError, AttributeError, OverflowError):
         return "HQ checkout activity could not be verified"
