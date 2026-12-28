@@ -26,7 +26,14 @@ from pathlib import Path
 
 from agent_checkout_usage import checkout_busy
 from agent_repository_checkouts import checkout_removal_hazard, hq_checkout_removal_hazard
-from agent_checkout_judgment import default_integration_ref, protected_branch, retirement_allowed, verified_named_checkout
+from agent_checkout_judgment import (
+    default_integration_ref,
+    integration_evidence,
+    is_ancestor,
+    protected_branch,
+    retirement_allowed,
+    verified_named_checkout,
+)
 from claude_bash_git import git_subcommand
 from claude_scratch_checkout import throwaway_checkout
 
@@ -70,14 +77,18 @@ def checkout_removal_denial(tokens: list[str], cwd: Path, *, session: dict | Non
                 # Refused either way. Name the work above first: it says what to do.
                 if busy:
                     return f"Checkout {checkout} is in use or process inspection is unavailable."
-                if (Path(segment[0]).name == "git"
-                        and not throwaway_checkout(checkout)
-                        and _merged_into_main(checkout, session=session, run_cwd=run_cwd) is not True):
-                    return (
-                        f"This command deletes the checkout {checkout}, but its HEAD is "
-                        "not merged into the default integration branch. Merge its "
-                        "work first or leave the checkout in place."
+                if Path(segment[0]).name == "git" and not throwaway_checkout(checkout):
+                    merged, specific_reason = _checkout_merge_status(
+                        checkout, session=session, run_cwd=run_cwd
                     )
+                    if merged is not True:
+                        if specific_reason:
+                            return specific_reason
+                        return (
+                            f"This command deletes the checkout {checkout}, but its HEAD is "
+                            "not merged into the default integration branch. Merge its "
+                            "work first or leave the checkout in place."
+                        )
     return ""
 
 
@@ -195,45 +206,74 @@ def _git_output(checkout: Path, arguments: list[str]) -> str | None:
     return result.stdout.strip() if result.returncode == 0 else None
 
 
+def _local_default_integrated(main: Path, head: str, base: str, branch: str) -> bool:
+    """Accept integration into the local default branch when it is fast-forward ahead of origin."""
+    if not base.startswith("refs/remotes/origin/") or branch.startswith("release/"):
+        return False
+    if branch and protected_branch(main, branch, base):
+        return False
+    local_base = base.replace("refs/remotes/origin/", "refs/heads/", 1)
+    return is_ancestor(main, base, local_base) and bool(integration_evidence(main, head, local_base))
+
+
 def _merged_into_main(checkout: Path, *, session: dict | None, run_cwd: Path) -> bool | None:
     """Check a linked checkout against the default integration branch."""
+    merged, _ = _checkout_merge_status(checkout, session=session, run_cwd=run_cwd)
+    return merged
+
+
+def _checkout_merge_status(
+    checkout: Path, *, session: dict | None, run_cwd: Path
+) -> tuple[bool | None, str]:
+    """Check a linked checkout against the default integration branch with specific denial text."""
 
     if not (checkout / ".git").is_file():
-        return None
+        return None, ""
     if hq_checkout_removal_hazard(checkout):
-        return False
+        return False, ""
     common = _git_output(checkout, ["rev-parse", "--path-format=absolute", "--git-common-dir"])
     head = _git_output(checkout, ["rev-parse", "--verify", "HEAD"])
     if not common or not head:
-        return None
+        return None, ""
     main = Path(common).parent
     base = default_integration_ref(main)
     if not base:
-        return None
+        return None, ""
     branch = _git_output(checkout, ["symbolic-ref", "--short", "HEAD"]) or ""
     listing = _git_output(main, ["worktree", "list", "--porcelain", "-z"])
     if listing is None or any(block.startswith(f"worktree {checkout}\0") and
                               any(field.startswith(("locked", "prunable")) for field in block.split("\0"))
                               for block in listing.split("\0\0")):
-        return False
+        return False, ""
     status = _git_output(checkout, ["status", "--porcelain=v1", "--untracked-files=normal"])
     if status is None:
-        return False
+        return False, ""
     if status == "" and not checkout_removal_hazard(checkout):
         if branch and not branch.startswith("release/"):
             from agent_linked_checkout import registered_task, require_owned, require_quiet
             try:
                 if registered_task(main, checkout) != (branch, head):
-                    return False
+                    return False, ""
                 # Without any remote no other account can own the branch.
                 # The cleanup route and the leader still demand a proven owner.
                 if _git_output(main, ["remote"]) != "":
-                    require_owned(main, branch)
+                    try:
+                        require_owned(main, branch)
+                    except ValueError as exc:
+                        return (
+                            False,
+                            f"This command deletes the checkout {checkout}, but branch {branch} "
+                            f"ownership could not be verified ({exc}).",
+                        )
                 require_quiet(checkout)
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
-                return False
-        return retirement_allowed(main, head, base, branch=branch, session=session, run_cwd=run_cwd)
-    return verified_named_checkout(main, checkout, head, base, branch, session, run_cwd)
+                return False, ""
+        if retirement_allowed(main, head, base, branch=branch, session=session, run_cwd=run_cwd):
+            return True, ""
+        if _local_default_integrated(main, head, base, branch):
+            return True, ""
+        return False, ""
+    return verified_named_checkout(main, checkout, head, base, branch, session, run_cwd), ""
 
 
 def worktree_removal_targets(tokens: list[str], cwd: Path) -> list[Path]:
