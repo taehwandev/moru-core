@@ -31,6 +31,71 @@ class ShellRunTests(unittest.TestCase):
         assert_no_direct_notifications(Path(runner.__file__).read_text())
         assert_no_direct_notifications((SCRIPTS.parent / "native/checkout-identity/src/shell_run_process.rs").read_text())
 
+    def test_xcode_cwd_and_project_receipts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory).resolve()
+            project = home / ".moru/worktrees/test project"
+            project.mkdir(parents=True)
+            fake = home / "xcodebuild"
+            fake.write_text(
+                "#!/bin/sh\n"
+                'printf "%s\\n" "$PWD" "$MORU_SHELL_RUN_DIR" "$@"\n'
+                'pwd -P\nexit "$FAKE_EXIT"\n')
+            fake.chmod(0o700)
+            inputs = ["-project", str(project / "App.xcodeproj"), "-derivedDataPath", str(home / "Data $dir")]
+            for action, code, options in (("run", 0, []), ("start", 9, ["--cwd", "/"]),
+                                          ("run", 0, ["--cwd", "/", "--project", str(project.relative_to(home))])):
+                with self.subTest(action=action, options=options):
+                    command = [sys.executable, runner.__file__, action, "--name", "fixture", *options,
+                               "--", str(fake), *inputs]
+                    env = dict(os.environ, HOME=str(home), FAKE_EXIT=str(code), MORU_HQ_ATTEMPT_RUN_ID="hq-test")
+                    result = subprocess.run(command, cwd=project if action == "start" or not options else home,
+                                            env=env, capture_output=True, text=True, timeout=20, check=True)
+                    folder = Path(result.stdout.strip().split(" · ")[1])
+                    self.assertEqual(project / ".moru/shell-runs", folder.parent)
+                    summary, actual = runner.wait_run(project, folder.name, timeout=15)
+                    self.assertEqual(("failed" if code else "done", code), (summary["state"], actual))
+                    cwd = "/" if options else str(project)
+                    self.assertEqual([cwd, str(folder), *inputs, cwd], (folder / "output.log").read_text().splitlines())
+                    record = json.loads((folder / "status.json").read_text())
+                    self.assertEqual("hq-test", record["hqRunId"])
+                    if options:
+                        self.assertEqual(("/", folder.name), (record["executionCwd"], record["shellRunId"]))
+                    else:
+                        self.assertNotIn("executionCwd", record)
+
+    def test_only_root_is_accepted_before_dispatch(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(runner, "execute_native") as native, \
+                patch.object(runner.subprocess, "Popen") as launch, patch("sys.stderr", io.StringIO()):
+            link = Path(directory) / "link"
+            link.symlink_to("/")
+            for options in (["--cwd", "."], ["--cwd", directory], ["--cwd", str(link)], ["--cwd", "/tmp/.."]):
+                argv = ["runner", "start", "--name", "unsafe", *options, "--", "true"]
+                with self.subTest(options=options), patch.object(sys, "argv", argv), self.assertRaises(SystemExit) as err:
+                    runner.main()
+                self.assertEqual(2, err.exception.code)
+            native.assert_not_called()
+            launch.assert_not_called()
+
+    def test_cwd_bypasses_native_v1_without_rewriting_shell_text(self):
+        command = ["sh", "-c", 'printf "%s" "./a b"']
+        with patch.dict(os.environ, MORU_HQ_ATTEMPT_RUN_ID=""), patch.object(runner, "execute_native") as native, \
+                patch.object(runner, "run", return_value=0) as foreground, \
+                patch.object(runner, "start_detached", return_value=0) as background:
+            for action, dispatch in (("run", foreground), ("start", background)):
+                argv = ["runner", action, "--name", "probe"]
+                with patch.object(sys, "argv", [*argv, "--cwd", "/", "--", *command]):
+                    runner.main()
+                    native.assert_not_called()
+                    if action == "run":
+                        self.assertEqual(command, dispatch.call_args.args[0].command)
+                    else:
+                        dispatch.assert_called_once_with()
+                with patch.object(sys, "argv", [*argv, "--", *command]):
+                    runner.main()
+                    native.assert_called_once()
+                    native.reset_mock()
+
     def test_late_launch_does_not_restore_a_retired_checkout(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(runner, "execute") as execute:
             project = Path(tmp) / "gone"

@@ -130,9 +130,12 @@ def _launch(args, path, log, env):
     deadline = time.monotonic() + args.timeout if args.timeout else None
     try:
         stream = getattr(args, "passthrough", False)
+        cwd = getattr(args, "cwd", None)
+        if cwd:
+            env["PWD"] = cwd
         child = subprocess.Popen(args.command, stdout=None if stream else log,
                                  stderr=None if stream else subprocess.STDOUT,
-                                 env=env, start_new_session=True)
+                                 cwd=cwd, env=env, start_new_session=True)
     except OSError as error:
         print(f"[moru] launch failed (errno={error.errno})", file=log, flush=True)
         return "failed", 127 if isinstance(error, FileNotFoundError) else 126
@@ -190,8 +193,9 @@ def run(args, notifier=None):
     folder.mkdir(mode=0o700)
     path = folder / "status.json"
     now = _now()
+    location = {"executionCwd": args.cwd, "shellRunId": folder.name} if getattr(args, "cwd", None) else {}
     with os.fdopen(os.open(folder / "output.log", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as log:
-        _write_atomic(path, {"name": args.name, "state": "starting", "startedAt": now, "updatedAt": now,
+        _write_atomic(path, {**location, "name": args.name, "state": "starting", "startedAt": now, "updatedAt": now,
                              "log": "output.log", "ownerPid": os.getpid(),
                              "hqRunId": _current_hq_run_id(), "controlSupported": True}, create_parent=False)
         try:
@@ -360,6 +364,7 @@ def wait_run(project, shell_id, timeout=WAIT_SECONDS):
 
 
 def start_detached():
+    # Keep project resolution and queue disk checks in the caller's cwd. Only the payload moves.
     # The supervisor prints its receipt only after the initial status is durable.
     process = subprocess.Popen([sys.executable, __file__, "run", *sys.argv[2:]],
                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -438,8 +443,14 @@ def execute_native(argv):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="action", required=True)
-    start = commands.add_parser("run", aliases=["start"], help="run in the foreground, or use start to detach")
+    start = commands.add_parser(
+        "run", aliases=["start"], help="run in the foreground, or use start to detach",
+        epilog="For Xcode or simulator tools, invoke from the worktree with --cwd / before --. "
+               "Pass absolute project, workspace and output paths. Shell text is passed unchanged. "
+               "Use wait or stop from the original project. Its status.json records executionCwd and shellRunId.")
     start.add_argument("--project", type=Path, default=Path.cwd(), help="project status directory root")
+    # A fixed root cannot be redirected into a disposable checkout by a symlink or a queued rename.
+    start.add_argument("--cwd", choices=["/"], help="launch from the filesystem root (default inherits cwd)")
     start.add_argument("--name", required=True, type=label, help="short public display name, free of secrets")
     start.add_argument("--heavy", action="store_true", help="queue builds and suites; unknown scripts use check slots; trivial probes skip both")
     start.add_argument("--passthrough", action="store_true", help="inherit foreground stdout and stderr")
@@ -486,7 +497,8 @@ def main():
             parser.error("provide a command and a positive timeout if used")
         if args.quota_exit_code is not None and not 1 <= args.quota_exit_code <= 255:
             parser.error("quota exit code must be in 1..255")
-        if (not args.heavy and not args.passthrough and not lane(args.command, False)
+        # shell-run-v1 has no execution directory separate from its evidence root.
+        if (not args.cwd and not args.heavy and not args.passthrough and not lane(args.command, False)
                 and not command_kind(args.command) and args.project.is_dir() and (args.timeout or 0) <= 0xffffffff):
             if not os.environ.get("MORU_HQ_ATTEMPT_RUN_ID"):
                 execute_native([args.action, str(args.project), args.name, str(args.timeout or 0),
