@@ -24,6 +24,16 @@ def _read_git(root: Path, *args: str) -> str | None:
         return None
 
 
+def local_default_integrated(main: Path, head: str, base: str | None, branch: str) -> bool:
+    """Accept integration into the local default branch when it is fast-forward ahead of origin."""
+    if not base or not base.startswith("refs/remotes/origin/") or branch.startswith("release/"):
+        return False
+    if branch and protected_branch(main, branch, base):
+        return False
+    local_base = base.replace("refs/remotes/origin/", "refs/heads/", 1)
+    return is_ancestor(main, base, local_base) and bool(integration_evidence(main, head, local_base))
+
+
 def cleanup_command_verdict(cwd: Path, session: dict, command: str, tokens: list[str],
                             simple: bool) -> str:
     """Scope an active cleanup run after the ordinary checkout loss checks."""
@@ -76,9 +86,12 @@ def cleanup_command_verdict(cwd: Path, session: dict, command: str, tokens: list
             branch, head = registered_task(main, target)
             require_owned(main, branch)
             require_quiet(target)
+            base = default_integration_ref(main)
+            nonforced = len(args) == 3 or args[2] == "--"
             if (target == Path(top) or not _idle_sibling(Path(top), target)
                     or checkout_removal_hazard(target)
-                    or not integration_evidence(main, head, default_integration_ref(main))
+                    or not (integration_evidence(main, head, base)
+                            or (nonforced and local_default_integrated(main, head, base, branch)))
                     or registered_task(main, target) != (branch, head)):
                 return "deny"
             return "allow"
@@ -88,8 +101,15 @@ def cleanup_command_verdict(cwd: Path, session: dict, command: str, tokens: list
             tip = _read_git(main, "show-ref", "--verify", "--hash", "refs/heads/" + branch)
             from agent_linked_checkout import require_owned
             require_owned(main, branch)
-            if (tip and integration_evidence(main, tip, base)
-                    and tip == _read_git(main, "show-ref", "--verify", "--hash", "refs/heads/" + branch)):
+            if not tip:
+                return "deny"
+            if not integration_evidence(main, tip, base):
+                if args[1] != "-d" or not local_default_integrated(main, tip, base, branch):
+                    return "deny"
+                listing = _read_git(main, "worktree", "list", "--porcelain", "-z")
+                if not listing or f"branch refs/heads/{branch}" in listing.split("\0"):
+                    return "deny"
+            if tip == _read_git(main, "show-ref", "--verify", "--hash", "refs/heads/" + branch):
                 return "allow"
     except (OSError, ValueError, TypeError, AttributeError, KeyError, IndexError, RuntimeError, subprocess.SubprocessError):
         return "deny"

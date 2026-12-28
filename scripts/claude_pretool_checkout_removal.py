@@ -28,8 +28,7 @@ from agent_checkout_usage import checkout_busy
 from agent_repository_checkouts import checkout_removal_hazard, hq_checkout_removal_hazard
 from agent_checkout_judgment import (
     default_integration_ref,
-    integration_evidence,
-    is_ancestor,
+    local_default_integrated,
     protected_branch,
     retirement_allowed,
     verified_named_checkout,
@@ -206,16 +205,6 @@ def _git_output(checkout: Path, arguments: list[str]) -> str | None:
     return result.stdout.strip() if result.returncode == 0 else None
 
 
-def _local_default_integrated(main: Path, head: str, base: str, branch: str) -> bool:
-    """Accept integration into the local default branch when it is fast-forward ahead of origin."""
-    if not base.startswith("refs/remotes/origin/") or branch.startswith("release/"):
-        return False
-    if branch and protected_branch(main, branch, base):
-        return False
-    local_base = base.replace("refs/remotes/origin/", "refs/heads/", 1)
-    return is_ancestor(main, base, local_base) and bool(integration_evidence(main, head, local_base))
-
-
 def _merged_into_main(checkout: Path, *, session: dict | None, run_cwd: Path) -> bool | None:
     """Check a linked checkout against the default integration branch."""
     merged, _ = _checkout_merge_status(checkout, session=session, run_cwd=run_cwd)
@@ -270,7 +259,7 @@ def _checkout_merge_status(
                 return False, ""
         if retirement_allowed(main, head, base, branch=branch, session=session, run_cwd=run_cwd):
             return True, ""
-        if _local_default_integrated(main, head, base, branch):
+        if local_default_integrated(main, head, base, branch):
             return True, ""
         return False, ""
     return verified_named_checkout(main, checkout, head, base, branch, session, run_cwd), ""

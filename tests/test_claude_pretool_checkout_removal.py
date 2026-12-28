@@ -183,6 +183,59 @@ class UnsettledRunIsKeptTests(_Repository):
 
 
 class FinishedCleanCheckoutIsRemovableTests(_Repository):
+    def test_local_default_cleanup_requires_separate_nonforced_steps(self):
+        _git(self.main, "remote", "add", "origin", "https://example.invalid/r.git")
+        remote = "refs/remotes/origin/main"
+        _git(self.main, "update-ref", remote, "HEAD")
+        (self.task / "module.py").write_text("value = 2\n")
+        _git(self.task, "commit", "-qam", "task")
+        _write_registry(self.task, "completed")
+        worker = self.main / ".moru/worktrees/worker"
+        _git(self.main, "worktree", "add", "-qb", "worker", str(worker))
+        _write_preflight(worker, "removal-guard", command="cleanup")
+        evidence, = (worker / ".moru/runs").glob("*/preflight.json")
+        record = json.loads(evidence.read_text())
+        remove = f"git worktree remove {self.task}"
+        delete = "git branch -d owner/fix/task"
+        _git(self.main, "branch", "owner/fix/copy", "owner/fix/task")
+        copy = "git branch -d owner/fix/copy"
+
+        def check(command, expected="deny"):
+            with self.subTest(command=command, expected=expected):
+                _, out = _decide({"tool_name": "Bash", "cwd": str(worker), "session_id": "removal-guard",
+                                  "tool_input": {"command": command}})
+                output = json.loads(out)["hookSpecificOutput"] if out else {}
+                verdict = output.get("permissionDecision")
+                reason = output.get("permissionDecisionReason")
+                self.assertEqual(expected, verdict, reason)
+
+        record["route"]["request_classification"] = {"intent_envelope": {
+            "authority": "envelope", "effective_effect": "destructive", "schema_valid": True, "failures": []}}
+        evidence.write_text(json.dumps(record))
+        check(remove)
+        check(copy)
+        _git(self.main, "merge", "--ff-only", "owner/fix/task")
+        check(delete)
+        check(f"git worktree remove --force {self.task}")
+        check("git branch -D owner/fix/copy")
+        _write_registry(self.task, "running")
+        check(remove)
+        _write_registry(self.task, "completed")
+        with patch("agent_linked_checkout.authenticated_owner", return_value="other"):
+            check(remove)
+            check(copy)
+        _git(self.main, "update-ref", remote, _git(
+            self.main, "commit-tree", "HEAD~1^{tree}", "-p", "HEAD~1", "-m", "diverged").strip())
+        check(remove)
+        check(copy)
+        _git(self.main, "update-ref", remote, "HEAD~1")
+        check(remove, "allow")
+        _git(self.main, "worktree", "remove", str(self.task))
+        check(delete, "allow")
+        record["route"]["request_classification"]["intent_envelope"]["effective_effect"] = "git_write"
+        evidence.write_text(json.dumps(record))
+        check(delete)
+
     def test_worker_literal_cleanup(self):
         worker = self.main / ".moru/worktrees/worker"
         target = worker.parent / "finished"
