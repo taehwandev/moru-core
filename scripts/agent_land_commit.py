@@ -115,7 +115,7 @@ def land_commit(project: Path, run_id: str, *, message: str | None = None, remov
     removed = False
     if remove:
         try:
-            removed = sub._retire_landed_checkout(target, work, branch, tip, b"")
+            removed = sub._retire_landed_checkout(target, work, branch, tip, b"", owner=(project, landing["runId"]))
         except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired):
             # The commit landed; a cleanup refusal keeps the checkout for later retirement.
             removed = False

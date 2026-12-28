@@ -1,6 +1,7 @@
 """Synthetic lead inbox and Control receipt contract."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stdout
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -206,6 +207,7 @@ class InboxCompletionTests(unittest.TestCase):
                 cwd=self.project, text=True, timeout=10).strip()
 
         git("init", "-q", "-b", "main")
+        (self.project / ".git/info/exclude").write_text("/.moru/\n")
         git("commit", "-qm", "base", "--allow-empty")
         work = self.project / ".moru/worktrees/hq-subreq-a"
         branch = "test/feat/hq-subreq-a"
@@ -242,7 +244,43 @@ class InboxCompletionTests(unittest.TestCase):
         self.update(receipt, verdict="passed")
         self.assertTrue(self.cli("inbox-eligibility")["eligible"])
         self.assertFalse(self.done.exists())
-        self.assertTrue(self.auto()["done"])
+        retired = sub.retire_finished_checkout(self.project, "hqrun-a")
+        self.assertTrue(retired["worktreeRemoved"], retired)
+        self.assertFalse(work.exists())
+        pin = status.with_name("retired-finish.json")
+        binding = sub._read(pin)
+        archive = self.project / ".moru/cleanup-archives" / binding["archive"]
+        saved = archive / "runs" / core / "finish.json"
+        original = saved.read_bytes()
+        self.assertTrue(self.cli("inbox-eligibility")["eligible"])
+        pin.rename(pin.with_suffix(".missing"))
+        self.held()
+        pin.with_suffix(".missing").rename(pin)
+        saved.rename(saved.with_suffix(".missing"))
+        self.held()
+        saved.symlink_to(saved.with_suffix(".missing"))
+        self.held()
+        saved.unlink()
+        saved.write_bytes(original + b" ")
+        self.held()
+        for change in (dict(run_id="b" * 32), dict(hq_run_id="hqrun-b"),
+                       dict(project=str(self.project)), dict(verdict="failed"), dict(failures=["test"])):
+            with self.subTest(change=change):
+                sub._write_atomic(saved, {**json.loads(original), **change})
+                self.update(pin, sha256=hashlib.sha256(saved.read_bytes()).hexdigest())
+                self.held()
+        saved.write_bytes(original)
+        sub._write_atomic(pin, binding)
+        self.update(pin, archive="../" + binding["archive"])
+        self.held()
+        sub._write_atomic(pin, binding)
+        self.update(row, approvedMainIntegration=False)
+        self.held()
+        self.update(row, approvedMainIntegration=True)
+        with patch.object(sub, "_target_main_ref", return_value=("refs/remotes/origin/main", tip)):
+            self.held()
+        result = self.auto()
+        self.assertTrue(result["done"], result)
         delivery, = sub._read(self.done)["deliveries"]
         self.assertEqual(("main-integrated", "refs/heads/main", tip, tip),
                          tuple(delivery[k] for k in ("state", "mainRef", "mainSha", "reviewedSha")))

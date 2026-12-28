@@ -1136,7 +1136,7 @@ def _still_unpublished(work: Path, ref: str | None, status: dict[str, Any]) -> b
 
 
 def _retire_landed_checkout(root: Path, work: Path, branch: str, base: str, patch: bytes,
-                            *, receipt_current: Callable[[], bool] | None = None) -> bool:
+                            *, owner: tuple[Path, str], receipt_current: Callable[[], bool] | None = None) -> bool:
     """Retain unmerged commits and live work. Only undo the exact transferred patch, or drop changes whose content
     the integration branch already has."""
     try:
@@ -1184,7 +1184,10 @@ def _retire_landed_checkout(root: Path, work: Path, branch: str, base: str, patc
         return False
     if checkout_removal_hazard(work, count_changes=False):
         return False
-    archive_checkout_evidence(root, work, _git)
+    archive = archive_checkout_evidence(root, work, _git)
+    if archive:
+        from agent_inbox_completion import bind_retired_finish
+        bind_retired_finish(*owner, root, work, branch, base, archive)
     reason = "HQ carried checkout" if evidence.startswith("carried by ") else "HQ landed checkout"
     record_removal_attempt(root, work, reason, _git)
     force = []
@@ -1289,7 +1292,7 @@ def land_run(project: Path, run_id: str, *, remove: bool = True) -> dict[str, An
     removed = False
     if remove:
         try:
-            removed = _retire_landed_checkout(target_root, work_dir, branch, base, patch)
+            removed = _retire_landed_checkout(target_root, work_dir, branch, base, patch, owner=(project, landing["runId"]))
         except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired):
             # Transfer succeeded. A cleanup refusal must never prompt a second apply.
             removed = False
@@ -1522,7 +1525,7 @@ def retire_finished_checkout(project: Path, run_id: str, *, inspect_only: bool =
         keep = (not release and work_dir.parent == target_root / ".moru/worktrees"
                 and _still_unpublished(work_dir, ref, status))
         removed = not keep and _retire_landed_checkout(
-            target_root, work_dir, branch, head, b"", receipt_current=receipt_current)
+            target_root, work_dir, branch, head, b"", owner=(project, ordered_chain[-1]), receipt_current=receipt_current)
         _sweep_archives(target_root)
         if not removed and work_dir.is_dir() and _checkout_leftovers(work_dir):
             return kept(_UNPROVEN_CHANGES)

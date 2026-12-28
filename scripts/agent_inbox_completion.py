@@ -1,11 +1,12 @@
 """Owner: explicit HQ retries and automatic inbox completion.
-Allowed imports: stdlib, agent_sub_run and lead delegation readers.
+Allowed imports: stdlib, agent_sub_run, checkout and lead delegation readers.
 Forbidden imports: providers, lifecycle writers. Callers/tests: agent_sub_run, test_agent_inbox_completion.
 Verification: unittest test_agent_inbox_completion and test_agent_sub_run.
 """
 from contextlib import contextmanager
 import fcntl
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -109,7 +110,61 @@ def enqueue(project, folder, request, *, replaces=None):
         sub._write_atomic(path, request)
 
 
-def _finish(target, row, status):
+def _archive_bytes(archive, core):
+    path = archive / "runs" / core / "finish.json"
+    _require(path.resolve(strict=True) == path and path.is_file(), "invalid archived finish path")
+    with path.open("rb") as stream:
+        data = stream.read(sub.MAX_JSON_BYTES + 1)
+    _require(len(data) <= sub.MAX_JSON_BYTES, "oversized archived finish")
+    return data
+
+
+def bind_retired_finish(project, run, target, work, branch, tip, archive):
+    """Pin only the archive returned by this retirement, outside the archived checkout."""
+    if not isinstance(run, str) or not RUN.fullmatch(run) or work.parent != target / ".moru/worktrees":
+        return
+    status = _status(project, run)
+    core = status.get("coreRunId")
+    if (status.get("origin") != "lead_sub" or status.get("state") != "done"
+            or status.get("runId") != run or status.get("workDir") != str(work)
+            or not status.get("inboxId") or status.get("verifiedTip") != tip
+            or not isinstance(core, str) or not re.fullmatch(r"[a-f0-9-]{8,64}", core)):
+        return
+    path = sub._hq(project) / "runs" / run / "retired-finish.json"
+    try:
+        data = _archive_bytes(archive, core)
+    except (OSError, RuntimeError, ValueError):
+        return  # Missing or unsafe evidence cannot authorize later completion.
+    sub._write_atomic(path, dict(archive=archive.name, sha256=hashlib.sha256(data).hexdigest(),
+                                 project=str(project), workDir=str(work), branch=branch, tip=tip,
+                                 coreRunId=core, runId=run, inboxId=status.get("inboxId")),
+                      exclusive=True, create_parent=False)
+
+
+def _retired_finish(project, target, work, row, status, core):
+    from agent_checkout_retirement import inspect_checkout
+    run = status["runId"]
+    path = sub._hq(project) / "runs" / run / "retired-finish.json"
+    pin = sub._read(path) or {}
+    name, tip, branch = pin.get("archive"), status.get("verifiedTip"), pin.get("branch")
+    _require(isinstance(name, str) and re.fullmatch(re.escape(work.name) + r"-[a-z0-9_]{8}", name)
+             and isinstance(branch, str) and branch and row.get("branch", branch) == branch
+             and isinstance(tip, str) and re.fullmatch(r"[a-f0-9]{40}(?:[a-f0-9]{24})?", tip)
+             and inspect_checkout(target, work, branch, sub._git) == "absent", "invalid retirement")
+    archive = target / ".moru/cleanup-archives" / name
+    data = _archive_bytes(archive, core)
+    _require(pin == dict(archive=name, sha256=hashlib.sha256(data).hexdigest(),
+                         project=str(project), workDir=str(work), branch=branch, tip=tip,
+                         coreRunId=core, runId=run, inboxId=status.get("inboxId"))
+             and sub._read(archive / "retired-checkout.json") == dict(source=work.name, tip=tip),
+             "retired finish mismatch")
+    receipt = json.loads(data)
+    _require(isinstance(receipt, dict) and receipt.get("project") == str(work)
+             and receipt.get("schema_version") == 1, "invalid retired receipt")
+    return receipt
+
+
+def _finish(project, target, row, status, deliveries):
     core = status.get("coreRunId")
     finish = status.get("coreFinish") or {}
     _require(isinstance(core, str) and re.fullmatch(r"[a-f0-9-]{8,64}", core)
@@ -123,7 +178,16 @@ def _finish(target, row, status):
     evidence = str(base / "preflight.json")
     _require(base.resolve() == base and status.get("coreEvidence", evidence) == evidence
              and row.get("coreEvidence", evidence) == evidence, "finish location mismatch")
-    receipt = sub._read(base / "finish.json") or {}
+    if work != target and not os.path.lexists(work):
+        _require(any(d.get("runId") == status["runId"] and d.get("mainRef") == "refs/heads/main"
+                     and d.get("reviewedSha") == status.get("verifiedTip") for d in deliveries),
+                 "retired checkout requires verified local main")
+        try:
+            receipt = _retired_finish(project, target, work, row, status, core)
+        except (OSError, RuntimeError, RecursionError, ValueError):
+            raise ValueError("retired finish unavailable or invalid") from None
+    else:
+        receipt = sub._read(base / "finish.json") or {}
     _require(receipt.get("run_id") == core and receipt.get("hq_run_id") == status["runId"]
              and receipt.get("project", str(work)) == str(work) and not receipt.get("failures")
              and receipt.get("verdict") == "passed" and receipt.get("closeout", "finished") == "finished",
@@ -135,7 +199,7 @@ def _awaiting_permission(project, run):
     return path.resolve() == path and (sub._read(path) or {}).get("state") == "waiting"
 
 
-def _check_runs(project, item, roots):
+def _check_runs(project, item, roots, deliveries):
     hq = sub._hq(project)
     _require(not (hq / "sub-requests").is_symlink(), "invalid request directory")
     runs = sub._sub_runs_for(project, item)
@@ -171,7 +235,7 @@ def _check_runs(project, item, roots):
             previous, last = run, status
         _require(last.get("continuedBy") is None, "incomplete retry")
         _require(not _awaiting_permission(project, previous), "approval pending")
-        _finish(Path(target), rows[previous], last)
+        _finish(project, Path(target), rows[previous], last, deliveries)
     return runs
 
 
@@ -217,7 +281,7 @@ def _prepare(project, item, plan, summary):
     roots = goals.get("rootRunIds")
     _require(isinstance(roots, list) and roots and all(RUN.fullmatch(r) for r in roots), "invalid roots")
     record = sub._prepare_inbox_done(project, item, summary=summary)
-    runs = _check_runs(project, item, roots)
+    runs = _check_runs(project, item, roots, record.get("deliveries", []))
     folder = sub._hq(project) / "delegations"
     _require(not folder.is_symlink() and all(d["state"] == "done"
              and (sub._read(folder / (d["delId"] + ".done.json")) or {}).get("state") == "done"
