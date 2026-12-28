@@ -268,6 +268,72 @@ class InboxCompletionTests(unittest.TestCase):
         self.update(self.first[0], approvedMainIntegration=True, approvedEffect="git_write")
         self.held()
 
+    def test_unconfirmed_candidates_are_local_original_runs_only(self):
+        self.worker("b", previousRunId="hqrun-a")
+        self.update(self.first[1], continuedBy="hqrun-b")
+        self.worker("c")
+        self.update(self.worker("d")[0], inboxId="leadreq-other")
+        sub._write_atomic(self.folder / "subreq-pending.json", {"inboxId": self.item})
+        before = {path: path.read_bytes() for path in self.hq.rglob("*") if path.is_file()}
+        result = self.cli("inbox-eligibility")
+        self.assertEqual("goals not confirmed", result["reason"])
+        self.assertEqual(["hqrun-a", "hqrun-c"], result["candidateRootRunIds"])
+        self.assertEqual(before, {path: path.read_bytes() for path in self.hq.rglob("*") if path.is_file()})
+
+    def refuse_failure(self, reason):
+        with self.assertRaisesRegex(ValueError, reason):
+            sub.mark_inbox_done(self.project, self.item, state="failed", summary="blocked", record_only=True)
+        self.assertFalse(self.done.exists())
+
+    def test_wait_blocks_until_resolved_or_cancelled(self):
+        import agent_owner_wait as waits
+        self.confirm("a")
+        for kind in ("action", "decision"):
+            wait = self.cli("inbox-wait", "--question", kind, "--kind", kind)
+            self.assertEqual("owner wait pending", self.cli("inbox-eligibility")["reason"])
+            self.held()
+            self.refuse_failure("owner wait pending")
+            if kind == "action":
+                waits.resolve(self.project, wait["waitId"], "yes")
+            else:
+                self.cli("inbox-wait", "--cancel")
+            self.assertTrue(self.cli("inbox-eligibility")["eligible"])
+        sub._write_atomic(self.inbox / "leadreq-other.json", {"id": "leadreq-other"})
+        waits.wait(self.project, "leadreq-other", "unrelated")
+        self.assertTrue(self.auto()["done"])
+
+    def test_plans_and_unreported_work_require_explicit_final_failure(self):
+        self.cli("inbox-goals", "--more-planned")
+        self.assertEqual("more work planned", self.cli("inbox-eligibility")["reason"])
+        self.refuse_failure("more work planned")
+        self.confirm("a")
+        for state in ("decision_needed", "permission_needed", "running", None):
+            self.update(self.first[1], state=state)
+            self.refuse_failure("hqrun-a")
+        self.update(self.first[1], state="done")
+        sub._write_atomic(self.inbox / f".{self.item}.hand-other.json", {"sessionId": "other"})
+        self.refuse_failure("missing report")
+        self.cli("inbox-done", "--record-only", "--state", "failed", "--summary", "blocked",
+                 "--accept-unfinished", "work cancelled")
+        self.assertIn("work cancelled", sub._read(self.done)["summary"])
+        self.assertEqual("failed", self.auto()["state"])
+
+    def test_waiting_permission_on_current_tail_only(self):
+        self.confirm("a")
+        sub._write_atomic(self.first[1].with_name("permission.json"), {"state": "waiting"})
+        self.refuse_failure("approval pending")
+        self.assertEqual("approval pending", self.cli("inbox-eligibility")["reason"])
+        self.held()
+        self.update(self.first[1], state="failed", continuedBy="hqrun-b")
+        self.worker("b", replacesRunId="hqrun-a")
+        self.assertTrue(self.auto()["done"])
+
+    def test_pending_dispatch_and_project_block_failure(self):
+        sub._write_atomic(self.folder / "subreq-pending.json", {"inboxId": self.item})
+        self.refuse_failure("subreq-pending")
+        sub._write_atomic(self.hq / "delegations/delreq-one.json", {"parentInboxId": self.item})
+        self.refuse_failure("delegation pending")
+
     def test_failed_manual_receipt_preserved(self):
         sub.mark_inbox_done(self.project, self.item, state="failed", summary="blocked")
         before = self.done.read_bytes()

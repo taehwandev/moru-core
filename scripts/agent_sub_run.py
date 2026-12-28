@@ -1978,10 +1978,12 @@ def mark_inbox_done(project: Path, item_id: str, *, summary: str = "", state: st
                     handed_to: tuple[str, ...] = (), direct: str | None = None,
                     accept_unfinished: str | None = None, keep_checkouts: tuple[str, ...] = (),
                     record_only: bool = False, proof_file: str | None = None) -> dict[str, Any]:
-    record = _prepare_inbox_done(project, item_id, summary=summary, state=state, handed_to=handed_to,
-                                 direct=direct, accept_unfinished=accept_unfinished, keep_checkouts=keep_checkouts,
-                                 record_only=record_only, proof_file=proof_file)
-    _write_atomic(_hq(project) / "lead-inbox" / f"{item_id}.done.json", record, exclusive=True)
+    from agent_inbox_completion import open_request
+    with open_request(project, item_id, allow_closed=True) as done:
+        record = _prepare_inbox_done(project, item_id, summary=summary, state=state, handed_to=handed_to,
+                                     direct=direct, accept_unfinished=accept_unfinished, keep_checkouts=keep_checkouts,
+                                     record_only=record_only, proof_file=proof_file)
+        _write_atomic(done, record, exclusive=True)
     return {"id": item_id, "done": True, "state": state,
             **{k: record[k] for k in ("checkouts", "deliveries", "delegation", "direct") if k in record}}
 
@@ -2050,6 +2052,14 @@ def _prepare_inbox_done(project: Path, item_id: str, *, summary: str = "", state
     if len(live_targets) > 1:
         live_targets.discard("runtime")
     accepted = " ".join((accept_unfinished or "").split())[:300]
+    if state == "failed":
+        from agent_inbox_completion import failure_holds
+        holds = failure_holds(project, item_id, runs, silent, delegated)
+        if holds and not accepted:
+            raise ValueError(f"request still pending: {', '.join(holds)}; wait or give a final failure reason "
+                             "with --accept-unfinished")
+        if accepted:
+            summary = f"Final failure: {accepted}\n\n{summary}"
     deliveries = _inbox_deliveries(project, runs, accepted=accepted) if state == "done" else []
     if unfinished and not accepted:
         raise ValueError(f"sub runs of this request have not delivered yet: {', '.join(unfinished)}; send the remaining "
@@ -2348,7 +2358,7 @@ def _add_inbox_parsers(sub) -> None:
                       help="another session with a recorded handoff for this request (repeatable)")
     done.add_argument("--direct", help="the answer, for a request that needed no change (changes go to sub runs)")
     done.add_argument("--accept-unfinished", metavar="REASON",
-                      help="close as done although a sub run has not delivered, and say why (the CEO Room shows it)")
+                      help="explain an unfinished delivery or an explicit final failure despite pending work")
     checkout = done.add_mutually_exclusive_group()
     checkout.add_argument("--record-only", action="store_true", help="write the receipt without retiring checkouts")
     checkout.add_argument("--keep-checkout", action="append", default=[], metavar="RUN_ID:REASON",

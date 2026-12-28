@@ -314,7 +314,14 @@ its sub run sessions stay open until they have been idle for an extended period.
     If ownership remains unresolved, report the blocker. Use
     `--state failed --summary "<reason>"` when closing undelivered work
     whose records are consistent.
-  - If blocked, close with `--state failed --summary "<reason>"`.
+  - Keep pending approvals, planned work and outstanding reports open.
+    Use `inbox-eligibility --id <REQUEST_ID>` for the blocker and candidate
+    independent roots. Missing confirmation is a normal hold. Verify the scope
+    yourself before `inbox-goals --id <REQUEST_ID> --root <RUN_ID> --complete`
+    (repeat `--root` for each original goal). Use `--more-planned` instead
+    of `--complete` while more work is expected. Never confirm from candidates alone.
+    Only for a final failure despite pending work, include
+    `--accept-unfinished "<why no further work will follow>"` with `--state failed`.
   - A result flagged `⚠️` as unfinished (the run ended without a verified Moru
     finish) is not delivered work: follow up the remaining step and close the
     request only when it is done. `inbox-done` refuses `done` while a sub run is

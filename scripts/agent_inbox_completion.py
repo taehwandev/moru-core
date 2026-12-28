@@ -130,6 +130,11 @@ def _finish(target, row, status):
              "finish receipt mismatch")
 
 
+def _awaiting_permission(project, run):
+    path = sub._hq(project) / "runs" / run / "permission.json"
+    return path.resolve() == path and (sub._read(path) or {}).get("state") == "waiting"
+
+
 def _check_runs(project, item, roots):
     hq = sub._hq(project)
     _require(not (hq / "sub-requests").is_symlink(), "invalid request directory")
@@ -165,13 +170,48 @@ def _check_runs(project, item, roots):
                          or last.get("state") in RETRY), "invalid retry")
             previous, last = run, status
         _require(last.get("continuedBy") is None, "incomplete retry")
+        _require(not _awaiting_permission(project, previous), "approval pending")
         _finish(Path(target), rows[previous], last)
     return runs
 
 
+def _pending_owner(project, item):
+    from agent_owner_wait import _open_waits
+    return any(isinstance(row.get("question"), str) and row["question"].strip()
+               and row.get("kind", "decision") in ("decision", "action")
+               for row in _open_waits(project, item))
+
+
+def failure_holds(project, item, runs, silent, delegated):
+    plan = sub._read(sub._hq(project) / "lead-inbox" / f".{item}.goals.json") or {}
+    holds = []
+    if _pending_owner(project, item):
+        holds.append("owner wait pending")
+    if plan.get("id") == item and plan.get("morePlanned") is True:
+        holds.append("more work planned")
+    for root, (chain, status) in runs.items():
+        state = (status or {}).get("state")
+        if chain and _awaiting_permission(project, chain[-1]):
+            holds.append(f"{chain[-1]} (approval pending)")
+        elif state not in (*RETRY, "done"):
+            holds.append(f"{chain[-1] if chain else root} ({state or 'not reported'})")
+    holds.extend(f"{session} (missing report)" for session in silent)
+    holds.extend(f"{row['delId']} (delegation pending)" for row in delegated
+                 if row.get("state") not in (*RETRY, "done"))
+    return holds
+
+
+def _candidates(project, item):
+    # Pending request ids and continuation/replacement children are never goals.
+    runs = sub._sub_runs_for(project, item)
+    return sorted(root for root, (chain, _) in runs.items() if chain and RUN.fullmatch(root))
+
+
 def _prepare(project, item, plan, summary):
     import agent_lead_delegate as delegate
+    _require(not _pending_owner(project, item), "owner wait pending")
     goals = sub._read(plan) or {}
+    _require(not (goals.get("id") == item and goals.get("morePlanned") is True), "more work planned")
     _require(goals.get("id") == item and goals.get("complete") is True and goals.get("morePlanned") is False,
              "goals not confirmed")
     roots = goals.get("rootRunIds")
@@ -236,6 +276,11 @@ def handle(project, args):
         except (ValueError, RuntimeError, TypeError, AttributeError, KeyError) as error:
             if os.path.lexists(done):
                 return _closed(done, result)
+            if args.action == "inbox-eligibility":
+                try:
+                    result["candidateRootRunIds"] = _candidates(project, item)
+                except (ValueError, TypeError, AttributeError, KeyError):
+                    result.update(candidateRootRunIds=[], candidateError="invalid run evidence")
             return dict(result, reason=str(error) if isinstance(error, ValueError) else "invalid evidence")
 
 

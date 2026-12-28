@@ -73,7 +73,9 @@ def wait(project: Path, item_id: str, question: str, *, options: list[str] | Non
         if (not resolved.get("cancelled") and resolved.get("id") == existing.get("id")
                 and existing.get("requestId") == item_id and existing.get("question") == record["question"]):
             return {"waitId": existing["id"], "requestId": item_id, "alreadyResolved": True}
-    sub._write_atomic(sub._hq(project) / "owner-waits" / f"{record['id']}.json", record, exclusive=True)
+    from agent_inbox_completion import open_request
+    with open_request(project, item_id, allow_closed=True):
+        sub._write_atomic(folder / f"{record['id']}.json", record, exclusive=True)
     return {"waitId": record["id"], "requestId": item_id, "kind": kind}
 
 

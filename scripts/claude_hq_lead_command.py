@@ -228,11 +228,38 @@ def unproven_worktree_retirement(tokens: list[str]) -> str:
     return ""
 
 
+def _goal_effect(action: str, args: list[str]) -> str | None:
+    item = mode = None
+    roots = set()
+    tokens = iter(args)
+    for token in tokens:
+        if action == "inbox-goals" and token in ("--complete", "--more-planned") and not mode:
+            mode = token
+            continue
+        option, equals, value = token.partition("=")
+        if not equals:
+            value = next(tokens, "")
+        if option == "--id" and not item and re.fullmatch(r"leadreq-[A-Za-z0-9-]{1,64}", value):
+            item = value
+        elif (action == "inbox-goals" and option == "--root" and value not in roots
+              and re.fullmatch(r"hqrun-[A-Za-z0-9-]{1,64}", value)):
+            roots.add(value)
+        else:
+            return None
+    if not item:
+        return None
+    if action == "inbox-eligibility":
+        return "read_only"
+    return HQ_LEAD_CONTROL if mode == "--more-planned" or (mode == "--complete" and roots) else None
+
+
 def _effect(action: str, args: list[str]) -> str | None:
     flags: set[str] = set()
     choices: dict[str, frozenset[str]] = {}
     kind = "read_only"
     options = {arg.partition("=")[0] for arg in args if arg.startswith("-")}
+    if action in {"inbox-eligibility", "inbox-goals"}:
+        return _goal_effect(action, args)
     if action == "inbox":
         if args[:1] == ["show"]:
             args = args[1:]
