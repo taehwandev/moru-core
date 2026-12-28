@@ -1407,6 +1407,32 @@ class PromptCachingDedupeTests(unittest.TestCase):
             adapter.pre_tool(payload)
         self.assertEqual("/tmp/conv/transcript.jsonl", seen[0]["transcript_path"])
 
+    def test_runtime_harness_delivered_once_when_launched_via_moru_cli(self):
+        harness = "[Moru Zero-Footprint Runtime Harness]\nProject root: /repo/demo"
+        with tempfile.TemporaryDirectory() as tmp, patch.object(agy_hook_state, "MARKER_DIR", Path(tmp)), \
+                patch.object(adapter, "run_script", return_value=""):
+            payload = {"conversationId": "c-harness", "workspacePaths": [tmp], "lastUserInput": "hello"}
+            with patch.dict(os.environ, {
+                "MORU_CLI_LAUNCHED": "1",
+                "MORU_HARNESS_MODE": "injected",
+                "MORU_AGY_HARNESS_PROMPT": harness,
+            }, clear=False):
+                first = adapter.pre_invocation(payload)
+                second = adapter.pre_invocation({**payload, "lastUserInput": "follow-up"})
+            self.assertEqual(
+                [{"systemMessage": {"systemMessage": harness}}],
+                first.get("injectSteps"),
+            )
+            self.assertEqual({}, second)
+
+            with patch.dict(os.environ, {
+                "MORU_CLI_LAUNCHED": "0",
+                "MORU_HARNESS_MODE": "injected",
+                "MORU_AGY_HARNESS_PROMPT": harness,
+            }, clear=False):
+                skipped = adapter.pre_invocation({**payload, "conversationId": "c-harness-off"})
+            self.assertEqual({}, skipped)
+
 
 if __name__ == "__main__":
     unittest.main()

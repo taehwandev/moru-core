@@ -230,6 +230,22 @@ def _prompt_guidance_steps(payload: dict) -> list[dict]:
     return [{"systemMessage": {"systemMessage": text}}]
 
 
+def _runtime_harness_steps(payload: dict) -> list[dict]:
+    """Deliver the Moru CLI zero-footprint harness once per conversation when launched via `moru agy`."""
+    if (
+        os.environ.get("MORU_CLI_LAUNCHED", "").strip() != "1"
+        or os.environ.get("MORU_HARNESS_MODE", "").strip() != "injected"
+    ):
+        return []
+    harness = os.environ.get("MORU_AGY_HARNESS_PROMPT", "").strip()
+    if not harness:
+        return []
+    sid = session_id(payload)
+    if sid and already_delivered(sid, harness, "runtime_harness"):
+        return []
+    return [{"systemMessage": {"systemMessage": harness}}]
+
+
 def _required_docs_steps(payload: dict) -> list[dict]:
     try:
         import agy_required_docs_hook
@@ -244,10 +260,14 @@ def _required_docs_steps(payload: dict) -> list[dict]:
 def pre_invocation(payload: dict) -> dict:
     record_process_session(payload)
     try:
+        harness = _runtime_harness_steps(payload)
+    except Exception:  # noqa: BLE001 - harness delivery must never break route delivery
+        harness = []
+    try:
         guidance = _prompt_guidance_steps(payload)
     except Exception:  # noqa: BLE001 - fail open so required-doc delivery still runs
         guidance = []
-    steps = [*guidance, *_required_docs_steps(payload)]
+    steps = [*harness, *guidance, *_required_docs_steps(payload)]
     return {"injectSteps": steps} if steps else {}
 
 
