@@ -204,9 +204,11 @@ def _check_runs(project, item, roots, deliveries, *, revalidated=None, failed=()
     _require(not (hq / "sub-requests").is_symlink(), "invalid request directory")
     runs = sub._sub_runs_for(project, item)
     _require(roots and sorted(runs) == sorted(roots), "independent goals mismatch")
+    if revalidated:
+        from agent_inbox_revalidation import _read as strict_read
     rows = {}
     for path in (hq / "sub-requests").glob("subreq-*.json"):
-        row = sub._read(path) or {}
+        row = strict_read(path, {}, "request") if revalidated else sub._read(path) or {}
         if revalidated and row.get("previousRunId") == revalidated:
             _require(path.name in failed and row.get("inboxId") == item, "unaccounted followup")
         if row.get("inboxId") != item:
@@ -238,7 +240,11 @@ def _check_runs(project, item, roots, deliveries, *, revalidated=None, failed=()
                          or last.get("state") in RETRY), "invalid retry")
             previous, last = run, status
         _require(last.get("continuedBy") is None, "incomplete retry")
-        _require(not _awaiting_permission(project, previous), "approval pending")
+        permission = hq / "runs" / previous / "permission.json"
+        if revalidated and os.path.lexists(permission):
+            _require(strict_read(permission, {}, "permission")["state"] != "waiting", "approval pending")
+        else:
+            _require(not _awaiting_permission(project, previous), "approval pending")
         if previous != revalidated:
             _finish(project, Path(target), rows[previous], last, deliveries)
     return runs
@@ -276,7 +282,7 @@ def _candidates(project, item):
     return sorted(root for root, (chain, _) in runs.items() if chain and RUN.fullmatch(root))
 
 
-def _prepare(project, item, plan, summary):
+def _prepare(project, item, plan, summary, digest=None):
     import agent_lead_delegate as delegate
     _require(not _pending_owner(project, item), "owner wait pending")
     goals = sub._read(plan) or {}
@@ -285,8 +291,19 @@ def _prepare(project, item, plan, summary):
              "goals not confirmed")
     roots = goals.get("rootRunIds")
     _require(isinstance(roots, list) and roots and all(RUN.fullmatch(r) for r in roots), "invalid roots")
-    record = sub._prepare_inbox_done(project, item, summary=summary)
-    runs = _check_runs(project, item, roots, record.get("deliveries", []))
+    original, failed = None, set()
+    deliveries = []
+    if digest is not None:
+        from agent_inbox_revalidation import verified_pair
+        link = verified_pair(project, item, digest)
+        original = link["originalRunId"]
+        failed = {f"{req}.failed.json" for req in link["failedReqIds"]}
+        deliveries.append(link)
+    record = sub._prepare_inbox_done(project, item, summary=summary, revalidated=original)
+    if original:
+        record["revalidation"] = dict(linkSha256=digest, originalRunId=original, successorRunId=link["runId"])
+    deliveries.extend(record.get("deliveries", []))
+    runs = _check_runs(project, item, roots, deliveries, revalidated=original, failed=failed)
     folder = sub._hq(project) / "delegations"
     _require(not folder.is_symlink() and all(d["state"] == "done"
              and (sub._read(folder / (d["delId"] + ".done.json")) or {}).get("state") == "done"
@@ -309,13 +326,15 @@ def add_parsers(parsers):
         parser.add_argument("--id", required=True)
         parser.add_argument("--link", required=True, help="original:successor:sha:scope[:failedReqId...]")
     for action in ("inbox-goals", "inbox-eligibility", "inbox-auto-done"):
-        parser = parsers.add_parser(action)
+        parser = parsers.add_parser(action, allow_abbrev=action == "inbox-goals")
         parser.add_argument("--id", required=True)
         if action == "inbox-goals":
             parser.add_argument("--root", action="append", default=[], help="one independent original run, repeat for all")
             mode = parser.add_mutually_exclusive_group(required=True)
             mode.add_argument("--complete", action="store_true", help="lead confirms all goals and no further work planned")
             mode.add_argument("--more-planned", action="store_true")
+        else:
+            parser.add_argument("--revalidation-sha256", action="append", help="independently verified Control link SHA256")
         if action == "inbox-auto-done":
             parser.add_argument("--summary", required=True)
 
@@ -339,12 +358,18 @@ def handle(project, args):
             return goals
         summary = getattr(args, "summary", "")
         try:
-            record, runs = _prepare(project, item, plan, summary)
+            values = getattr(args, "revalidation_sha256", None)
+            _require(values is None or len(values) == 1, "expected one revalidation digest")
+            digest = values[0] if values else None
+            record, runs = _prepare(project, item, plan, summary, digest)
             if args.action == "inbox-auto-done":
                 _require(summary.strip(), "summary required")
-                fresh, current = _prepare(project, item, plan, summary)
+                fresh, current = _prepare(project, item, plan, summary, digest)
                 _require(current == runs and dict(record, doneAt=fresh["doneAt"]) == fresh, "evidence changed")
-                sub._write_atomic(done, fresh, exclusive=True)
+                if digest is not None:
+                    from agent_inbox_revalidation import verified_pair
+                    verified_pair(project, item, digest)
+                sub._write_atomic(done, fresh, exclusive=True, create_parent=False)
                 result.update(done=True, state="done")
             return dict(result, eligible=True, rootRunIds=list(runs))
         except FileExistsError:

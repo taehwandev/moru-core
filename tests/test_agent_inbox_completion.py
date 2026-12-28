@@ -191,6 +191,126 @@ class InboxCompletionTests(unittest.TestCase):
         self.update(self.pin, failedReqIds=[])
         self.rejected_link(action="inbox-verify-link")
 
+    def pinned(self):
+        self.link_fixture()
+        self.digest = self.cli("inbox-revalidate", "--link", self.link)["linkSha256"]
+        self.flags = ("--revalidation-sha256", self.digest)
+
+    def denied(self, *flags):
+        flags = flags or self.flags
+        self.assertFalse(self.cli("inbox-eligibility", *flags)["eligible"])
+        self.assertFalse(self.cli("inbox-auto-done", "--summary", "verified", *flags)["done"])
+        self.assertFalse(self.done.exists())
+
+    def test_explicit_link_receipt_is_exclusive_and_preserves_evidence(self):
+        self.pinned()
+        files = [*self.first, *self.second, self.failure, self.pin, self.inbox / f".{self.item}.goals.json"]
+        before = [p.read_bytes() for p in files]
+        self.held()
+        self.assertTrue(self.cli("inbox-eligibility", *self.flags)["eligible"])
+        self.assertFalse(self.done.exists())
+        self.assertFalse(self.auto()["done"])
+        args = sub._build_parser().parse_args(["inbox-auto-done", "--id", self.item, "--summary", "ok", *self.flags])
+        with ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(lambda _: completion.handle(self.project, args), range(2)))
+        self.assertCountEqual([False, True], [r["alreadyClosed"] for r in results])
+        self.assertTrue(all(r["done"] for r in results))
+        receipt = sub._read(self.done)
+        self.assertEqual(dict(linkSha256=self.digest, originalRunId="hqrun-a", successorRunId="hqrun-b"),
+                         receipt["revalidation"])
+        self.assertCountEqual(["hqrun-a", "hqrun-b"], receipt["delegation"]["runs"])
+        self.assertNotIn("unfinished", receipt)
+        self.assertEqual(before, [p.read_bytes() for p in files])
+
+    def test_explicit_link_rejects_forgery_and_foreign_request(self):
+        self.pinned()
+        for digest in ("", "0" * 64, self.digest.upper()):
+            self.denied(self.flags[0], digest)
+        self.denied(*self.flags, *self.flags)
+        original = self.pin.read_bytes()
+        for change in (dict(id="leadreq-other"), dict(schema=True), dict(failedReqIds=[]),
+                       dict(originalRunId="hqrun-c"), dict(mainSha="0" * 40), dict(hashes={})):
+            self.update(self.pin, **change)
+            self.denied(self.flags[0], hashlib.sha256(self.pin.read_bytes()).hexdigest())
+            self.pin.write_bytes(original)
+        self.update(self.failure, inboxId="leadreq-other")
+        self.denied()
+
+    def test_explicit_link_rechecks_leader_and_holds(self):
+        self.pinned()
+        with patch.dict(os.environ, MORU_SESSION_ID="dispatcher"):
+            self.denied()
+            self.update(self.hq / "owner.json", sessionId="dispatcher")
+            self.denied()
+        self.update(self.hq / "owner.json", sessionId="leader")
+        assignment = self.inbox / f".{self.item}.hq.json"
+        sub._write_atomic(assignment, dict(sessionId="other"))
+        self.denied()
+        self.update(assignment, sessionId="leader")
+        permission = self.first[1].with_name("permission.json")
+        sub._write_atomic(permission, dict(state="waiting"))
+        self.denied()
+        self.update(permission, state="resolved")
+        self.cli("inbox-wait", "--question", "confirm")
+        self.denied()
+        self.cli("inbox-wait", "--cancel")
+        sub._write_atomic(self.inbox / f".{self.item}.hand-other.json", dict(sessionId="other"))
+        self.denied()
+        sub._write_atomic(self.inbox / f".{self.item}.report-other.json", dict(summary="ok"))
+        self.assertTrue(self.cli("inbox-eligibility", *self.flags)["eligible"])
+        self.cli("inbox-goals", "--more-planned")
+        self.denied()
+        self.confirm("a", "b")
+        sub._write_atomic(self.folder / "subreq-g.failed.json", dict(sub._read(self.failure), reqId="subreq-g"))
+        self.denied()
+
+    def test_explicit_link_cannot_settle_an_independent_failure(self):
+        self.link_fixture()
+        third = self.worker("c")
+        self.confirm("a", "b", "c")
+        self.flags = ("--revalidation-sha256", self.cli("inbox-revalidate", "--link", self.link)["linkSha256"])
+        self.assertTrue(self.cli("inbox-eligibility", *self.flags)["eligible"])
+        self.update(third[2], verdict="failed")
+        self.denied()
+        self.update(third[2], verdict="passed")
+        self.update(third[1], closeout="unverified", coreFinish={"verified": False})
+        self.denied()
+
+    def test_explicit_link_rejects_corrupt_holds_and_foreign_delegation(self):
+        self.pinned()
+        permission = self.second[1].with_name("permission.json")
+        permission.write_text('{"state":"waiting","state":"resolved"}')
+        self.denied()
+        sub._write_atomic(permission, dict(state="resolved"))
+        wait = self.cli("inbox-wait", "--question", "approve")["waitId"]
+        resolution = self.hq / "owner-waits" / f"{wait}.resolved.json"
+        sub._write_atomic(resolution, dict(id="other"))
+        self.denied()
+        self.update(resolution, id=wait, cancelled=True)
+        delegated = self.hq / "delegations/delreq-one.processed.json"
+        sub._write_atomic(delegated, dict(parentInboxId=self.item))
+        receipt = delegated.with_name("delreq-one.done.json")
+        sub._write_atomic(receipt, dict(parentInboxId="leadreq-other", state="done"))
+        self.denied()
+        self.update(receipt, parentInboxId=self.item)
+        self.assertTrue(self.cli("inbox-eligibility", *self.flags)["eligible"])
+        (self.folder / "subreq-unreadable.failed.json").write_text("{")
+        self.denied()
+
+    def test_explicit_link_race_and_main_drift(self):
+        self.pinned()
+        prepare = completion._prepare
+        def race(*args):
+            result = prepare(*args)
+            self.update(self.second[2], verdict="failed")
+            return result
+        with patch.object(completion, "_prepare", race):
+            self.assertFalse(self.cli("inbox-auto-done", "--summary", "ok", *self.flags)["done"])
+        self.update(self.second[2], verdict="passed")
+        self.assertTrue(self.cli("inbox-eligibility", *self.flags)["eligible"])
+        sub._git(self.project, "branch", "-m", "other")
+        self.denied()
+
     def test_link_rejects_wrong_or_missing_proof(self):
         self.link_fixture()
         for link in (self.link.replace("hqrun-b", "hqrun-a"), self.link + ":subreq-f",

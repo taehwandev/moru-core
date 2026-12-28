@@ -1861,7 +1861,7 @@ def _verified_main_delivery(project, approval, status, run_id, *, accepted: str 
 
 
 def _unfinished_runs(project: Path, runs: dict[str, tuple[list[str], dict[str, Any] | None]],
-                     live_targets: set[str]) -> list[str]:
+                     live_targets: set[str], *, revalidated: str | None = None) -> list[str]:
     """`<id> (<why>)` for each of `runs` that has not delivered: not started yet, still working or waiting, or a
     writing run that ended without a verified Moru finish (its `closeout`). A read-only run never runs finish, so
     its closeout does not count; failed and stopped runs are the lead's to explain and do not block."""
@@ -1885,7 +1885,7 @@ def _unfinished_runs(project: Path, runs: dict[str, tuple[list[str], dict[str, A
         readonly = next((isolation[link] for link in reversed(chain) if link in isolation), None) == "readonly"
         if state in OPEN_RUN_STATES:
             left.append(f"{chain[-1]} ({state})")
-        elif state == "done" and not readonly:
+        elif state == "done" and not readonly and chain != [revalidated]:
             if closeout in UNFINISHED_CLOSEOUTS or (len(chain) > 1 and not closeout):
                 left.append(f"{chain[-1]} ({closeout or 'closeout not published'})")
     return left
@@ -1992,6 +1992,7 @@ def mark_inbox_done(project: Path, item_id: str, *, summary: str = "", state: st
 
 
 def _prepare_inbox_done(project: Path, item_id: str, *, summary: str = "", state: str = "done",
+                    revalidated: str | None = None,
                     handed_to: tuple[str, ...] = (), direct: str | None = None,
                     accept_unfinished: str | None = None, keep_checkouts: tuple[str, ...] = (),
                     record_only: bool = False, proof_file: str | None = None) -> dict[str, Any]:
@@ -2051,7 +2052,7 @@ def _prepare_inbox_done(project: Path, item_id: str, *, summary: str = "", state
                          f"`wait --for {item_id}`, or close it with --state failed")
     from agent_live_verification import LiveVerification
     live_targets = set(LiveVerification.targets(item.get("request")))
-    unfinished = _unfinished_runs(project, runs, live_targets) if state == "done" else []
+    unfinished = _unfinished_runs(project, runs, live_targets, revalidated=revalidated) if state == "done" else []
     if len(live_targets) > 1:
         live_targets.discard("runtime")
     accepted = " ".join((accept_unfinished or "").split())[:300]

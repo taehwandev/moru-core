@@ -13,12 +13,23 @@ hashes keys are inbox, goals, the two request IDs, both run IDs (status files),
 each failed request ID, finish and, for retired checkouts, retirement (official pin).
 runId is the successor. mainSha pins the exact local main snapshot. Recheck all
 independent holds separately. This evidence grants no execution or delivery rights.
+
+Control contract: only after independent HqReceiptState.revalidation returns
+linkVerified=true for this project and item, pass its linkSha256 as
+--revalidation-sha256 to inbox-eligibility and again to inbox-auto-done after
+eligibility. Use the same running leader context. A dispatcher without that
+authority must hold, never inject the owner session or retry without the option.
+The digest pins bytes and cannot authenticate Control. Keep receipts blocked
+until a closed-item verifier independently reconstructs the evidence and matches
+the item and revalidation.{linkSha256,originalRunId,successorRunId} to the link
+(successorRunId maps to runId). The open-only verifier rejects closed items.
 """
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+from types import SimpleNamespace
 
 import agent_inbox_completion as inbox
 from agent_inbox_completion import _require
@@ -172,3 +183,48 @@ def check_link(project, args, done):
         return dict(linkVerified=True, eligible=False, done=False, link=expected, linkSha256=hashes["link"])
     except (KeyError, AttributeError, TypeError, RecursionError):
         raise ValueError("incomplete revalidation evidence") from None
+
+
+def _check_hold_files(hq, item, link):
+    """Tolerant listing readers cannot distinguish missing and malformed holds."""
+    owner = _read(hq / "owner.json", {}, "owner")
+    _require(type(owner["schema"]) is int and owner["schema"] == 1
+             and owner["sessionId"] == link["leaderSessionId"], "invalid leader")
+    waits = hq / "owner-waits"
+    _require(not waits.is_symlink(), "invalid owner waits")
+    for path in waits.glob("wait-*.json"):
+        if path.name.endswith(".resolved.json"):
+            continue
+        wait = _read(path, {}, "wait")
+        if wait.get("requestId") == item and wait.get("kind", "decision") in ("decision", "action"):
+            resolved = _read(path.with_suffix(".resolved.json"), {}, "resolved")
+            _require(wait["id"] == path.stem == resolved["id"], "unresolved owner wait")
+    for path in (hq / "delegations").glob("delreq-*.json"):
+        if _read(path, {}, "delegation").get("parentInboxId") == item:
+            receipt = path.with_name(path.name.split(".")[0] + ".done.json")
+            row = _read(receipt, {}, "delegated")
+            _require(row.get("parentInboxId") == item and row.get("state") == "done", "unresolved delegation")
+
+
+def verified_pair(project, item, digest):
+    """Reconstruct the exact schema 1 link under the caller's inbox lock."""
+    folder = sub._hq(project) / "lead-inbox"
+    path = folder / f".{item}.revalidation.json"
+    try:
+        _require(re.fullmatch("[a-f0-9]{64}", digest) and leader_project(os.environ, project) == project,
+                 "invalid digest or leader")
+        hashes = {}
+        link = _read(path, hashes, "link")
+        _require(hashes["link"] == digest and type(link["schema"]) is int and link["schema"] == 1
+                 and link["id"] == item and link["project"] == str(project)
+                 and link["leaderSessionId"] == os.environ["MORU_SESSION_ID"].strip()
+                 and isinstance(link["failedReqIds"], list), "link mismatch")
+        spec = ":".join([link["originalRunId"], link["runId"], link["reviewedSha"], link["scopeSha256"],
+                         *link["failedReqIds"]])
+        args = SimpleNamespace(action="inbox-verify-link", id=item, link=spec)
+        _check_hold_files(folder.parent, item, link)
+        proof = check_link(project, args, folder / f"{item}.done.json")
+        _require(proof["linkSha256"] == digest and proof["link"] == link, "link changed")
+        return link
+    except (OSError, KeyError, TypeError, AttributeError, RecursionError):
+        raise ValueError("invalid revalidation evidence") from None
