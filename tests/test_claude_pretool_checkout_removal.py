@@ -329,7 +329,45 @@ class MergedCleanupWithoutRunTests(_Repository):
             _git(self.main, "remote", "add", "origin", "https://example.invalid/r.git")
             _git(self.main, "update-ref", "refs/remotes/origin/main", "HEAD")
             self.assertFalse(merged_worktree_removal(remove, self.main))
+            verdict, reason = self.decision(f"git worktree remove {self.task}")
+            self.assertEqual("deny", verdict)
+            self.assertIn("ownership could not be verified", reason)
+            self.assertNotIn("not merged into the default integration branch", reason)
         self.assertTrue(merged_worktree_removal(remove, self.main))
+
+    def test_clean_settled_worktree_merged_into_local_main_ahead_of_origin_is_allowed(self) -> None:
+        _write_registry(self.task, "completed")
+        origin_base = _git(self.main, "rev-parse", "HEAD").strip()
+        _git(self.main, "remote", "add", "origin", "https://example.invalid/r.git")
+        _git(self.main, "update-ref", "refs/remotes/origin/main", origin_base)
+        # Task branch commits work and merges locally into main without pushing to origin.
+        (self.task / "module.py").write_text("value = 2\n")
+        _git(self.task, "commit", "-qam", "local integrated work")
+        _git(self.main, "merge", "-q", "--no-edit", "owner/fix/task")
+        for flag in ("", "--force"):
+            with self.subTest(flag=flag):
+                self.assertIn(self.decision(f"git worktree remove {flag} {self.task}")[0], {"allow", "silent"})
+
+        # Negative control 1: unmerged commit on task branch stays denied even when local main is ahead.
+        (self.task / "module.py").write_text("value = 3\n")
+        _git(self.task, "commit", "-qam", "unmerged work")
+        self.assertEqual("deny", self.decision(f"git worktree remove {self.task}")[0])
+        _git(self.task, "reset", "-q", "--hard", "HEAD~1")
+
+        # Negative control 2: active run on locally merged worktree stays denied.
+        _write_registry(self.task, "running")
+        self.assertEqual("deny", self.decision(f"git worktree remove {self.task}")[0])
+        _write_registry(self.task, "completed")
+
+        # Negative control 3: diverged origin/main (not an ancestor of local main) stays denied.
+        _git(self.main, "checkout", "-q", "-b", "origin-diverge", origin_base)
+        (self.main / "other.py").write_text("x = 1\n")
+        _git(self.main, "add", "other.py")
+        _git(self.main, "commit", "-qm", "remote diverge")
+        diverged = _git(self.main, "rev-parse", "HEAD").strip()
+        _git(self.main, "checkout", "-q", "main")
+        _git(self.main, "update-ref", "refs/remotes/origin/main", diverged)
+        self.assertEqual("deny", self.decision(f"git worktree remove {self.task}")[0])
 
     def test_relative_git_cwd_is_applied_once(self) -> None:
         (self.main / "subdir").mkdir()
