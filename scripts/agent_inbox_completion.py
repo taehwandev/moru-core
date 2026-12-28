@@ -1,0 +1,245 @@
+"""Owner: explicit HQ retries and automatic inbox completion.
+Allowed imports: stdlib, agent_sub_run and lead delegation readers.
+Forbidden imports: providers, lifecycle writers. Callers/tests: agent_sub_run, test_agent_inbox_completion.
+Verification: unittest test_agent_inbox_completion and test_agent_sub_run.
+"""
+from contextlib import contextmanager
+import fcntl
+import hashlib
+import os
+from pathlib import Path
+import re
+
+import agent_sub_run as sub
+
+RUN = re.compile(r"hqrun-[A-Za-z0-9-]{1,64}")
+RETRY = ("failed", "stopped", "superseded")
+
+
+def _require(condition, reason):
+    if not condition:
+        raise ValueError(reason)
+
+
+@contextmanager
+def open_request(project, item, *, allow_closed=False):
+    """Serialize Core publishers on the existing inbox inode, without creating reader lock files."""
+    _require(sub._id_or_none(item) == item, "invalid inbox id")
+    sub._require_inbox_item(project, item)
+    folder = sub._hq(project) / "lead-inbox"
+    _require(folder.resolve() == folder, "invalid inbox directory")
+    with (folder / f"{item}.json").open("rb") as stream:
+        fcntl.flock(stream, fcntl.LOCK_EX)
+        _require(os.path.samestat(os.fstat(stream.fileno()), (folder / f"{item}.json").stat()), "inbox changed")
+        done = folder / f"{item}.done.json"
+        _require(allow_closed or not os.path.lexists(done), "inbox already closed")
+        yield done
+
+
+def _identity(project, item, target, run, status, row):
+    _require(status.get("origin") == "lead_sub" and status.get("inboxId") == item
+             and status.get("runId") == run and row.get("inboxId") == item
+             and row.get("runId") == run
+             and (row.get("previousRunId") or status.get("hqTaskId", row.get("reqId")) == row.get("reqId")),
+             "run identity mismatch")
+    for doc in (row, status):
+        for key in ("cwd", "requestingProject", "projectRoot"):
+            _require(doc.get(key, str(project)) == str(project), "project mismatch")
+        repo = doc.get("targetRepo", str(project))
+        _require(isinstance(repo, str) and Path(repo).is_absolute() and str(Path(repo).resolve()) == target,
+                 "target mismatch")
+
+
+def _status(project, run):
+    _require(isinstance(run, str) and RUN.fullmatch(run), "invalid run id")
+    path = sub._hq(project) / "runs" / run / "status.json"
+    _require(path.resolve() == path, "invalid status path")
+    return sub._read(path) or {}
+
+
+def _replacement(project, folder, request, prior):
+    item = request["inboxId"]
+    _require(re.fullmatch(r"leadreq-[A-Za-z0-9-]{1,64}", item), "invalid --for")
+    target = request.get("targetRepo", str(project))
+    chains = sub._sub_runs_for(project, item)
+    chain = next((ids for ids, _ in chains.values() if ids and ids[-1] == prior), None)
+    _require(chain and len(chain) < sub.MAX_CHAIN, "invalid predecessor chain")
+    rows = {r["runId"]: r for r in map(sub._read, sub._processed_requests(folder)) if r and r.get("runId") in chain}
+    previous = None
+    for run in chain:
+        status = _status(project, run)
+        _identity(project, item, target, run, status, rows.get(run, {}))
+        _require((status.get("previousRunId") or status.get("replacesRunId")) == previous, "invalid ancestor")
+        previous = run
+    _require(status.get("state") in RETRY and status.get("continuedBy") is None, "run not replaceable")
+    for path in folder.parent.glob("runs/*/status.json"):
+        other = sub._read(path) or {}
+        _require(prior not in (other.get("previousRunId"), other.get("replacesRunId"))
+                 and (other.get("runId") != prior or path.parent.name == prior), "conflicting successor")
+
+
+def enqueue(project, folder, request, *, replaces=None):
+    prior = replaces
+    previous = request.get("previousRunId")
+    item = request.get("inboxId")
+    if prior is not None:
+        _require(item and isinstance(prior, str) and RUN.fullmatch(prior), "--replaces requires --for and a valid run")
+        request["replacesRunId"] = prior
+    path = folder / (request["reqId"] + ".json")
+    if not item or (previous and not os.path.lexists(folder.parent / "lead-inbox" / f"{item}.json")):
+        if previous:
+            sub._close_decision(project, previous)
+        return sub._write_atomic(path, request)
+    with open_request(project, item):
+        if prior or previous:
+            parent = prior or previous
+            _require(not os.path.lexists(folder / f".{parent}.successor"), "successor reserved")
+            for candidate in folder.glob("subreq-*.json"):
+                if candidate.name.endswith(".failed.json"):
+                    continue
+                row = sub._read(candidate) or {}
+                _require(row.get("replacesRunId") != parent and (not prior or row.get("previousRunId") != parent),
+                         "successor already requested")
+            if prior:
+                _replacement(project, folder, request, prior)
+                latest = _status(project, prior)
+                _require(latest.get("state") in RETRY and latest.get("continuedBy") is None, "predecessor changed")
+            else:
+                sub._close_decision(project, previous)
+        sub._write_atomic(path, request)
+
+
+def _finish(target, row, status):
+    core = status.get("coreRunId")
+    finish = status.get("coreFinish") or {}
+    _require(isinstance(core, str) and re.fullmatch(r"[a-f0-9-]{8,64}", core)
+             and status.get("state") == "done" and status.get("closeout") == "finished"
+             and finish.get("verified") is True and finish.get("coreRunId", core) == core
+             and row.get("coreRunId", core) == core, "unverified finish")
+    work = Path(row.get("workDir") or target)
+    _require((status.get("workDir") or str(target)) == str(work) and
+             (work == target or work.parent == target / ".moru/worktrees"), "checkout mismatch")
+    base = work / ".moru/runs" / core
+    evidence = str(base / "preflight.json")
+    _require(base.resolve() == base and status.get("coreEvidence", evidence) == evidence
+             and row.get("coreEvidence", evidence) == evidence, "finish location mismatch")
+    receipt = sub._read(base / "finish.json") or {}
+    _require(receipt.get("run_id") == core and receipt.get("hq_run_id") == status["runId"]
+             and receipt.get("project", str(work)) == str(work) and not receipt.get("failures")
+             and receipt.get("verdict") == "passed" and receipt.get("closeout", "finished") == "finished",
+             "finish receipt mismatch")
+
+
+def _check_runs(project, item, roots):
+    hq = sub._hq(project)
+    _require(not (hq / "sub-requests").is_symlink(), "invalid request directory")
+    runs = sub._sub_runs_for(project, item)
+    _require(roots and sorted(runs) == sorted(roots), "independent goals mismatch")
+    rows = {}
+    for path in (hq / "sub-requests").glob("subreq-*.json"):
+        row = sub._read(path) or {}
+        if row.get("inboxId") != item:
+            continue
+        _require(isinstance(row.get("approvedMainIntegration", False), bool), "invalid main approval")
+        run = row.get("runId")
+        _require(path.name.endswith(".processed.json") and run and run not in rows, "pending or failed request")
+        rows[run] = row
+    _require(set(rows) == {run for chain, _ in runs.values() for run in chain}, "incomplete chain")
+    for path in (hq / "runs").glob("*/status.json"):
+        status = sub._read(path) or {}
+        if status.get("inboxId") == item and status.get("origin") == "lead_sub":
+            _require(path.parent.name in rows, "untracked run")
+    for root, (chain, _) in runs.items():
+        target = rows[root].get("targetRepo") or str(project)
+        _require(Path(target).is_absolute() and str(Path(target).resolve()) == target, "invalid target")
+        previous, last = None, {}
+        for run in chain:
+            row, status = rows[run], _status(project, run)
+            _identity(project, item, target, run, status, row)
+            _require(not (status.get("previousRunId") and status.get("replacesRunId"))
+                     and (status.get("previousRunId") or status.get("replacesRunId")) == previous
+                     and status.get("state") in (*RETRY, "done")
+                     and not os.path.lexists(hq / "sub-requests" / f".{run}.successor"), "unresolved run")
+            if previous:
+                _require(last.get("continuedBy") == run and (not row.get("replacesRunId")
+                         or last.get("state") in RETRY), "invalid retry")
+            previous, last = run, status
+        _require(last.get("continuedBy") is None, "incomplete retry")
+        _finish(Path(target), rows[previous], last)
+    return runs
+
+
+def _prepare(project, item, plan, summary):
+    import agent_lead_delegate as delegate
+    goals = sub._read(plan) or {}
+    _require(goals.get("id") == item and goals.get("complete") is True and goals.get("morePlanned") is False,
+             "goals not confirmed")
+    roots = goals.get("rootRunIds")
+    _require(isinstance(roots, list) and roots and all(RUN.fullmatch(r) for r in roots), "invalid roots")
+    record = sub._prepare_inbox_done(project, item, summary=summary)
+    runs = _check_runs(project, item, roots)
+    folder = sub._hq(project) / "delegations"
+    _require(not folder.is_symlink() and all(d["state"] == "done"
+             and (sub._read(folder / (d["delId"] + ".done.json")) or {}).get("state") == "done"
+             for d in delegate.delegations(project, item))
+             and not any((sub._read(p) or {}).get("parentInboxId") == item for p in folder.glob("delreq-*.failed.json")),
+             "delegation incomplete")
+    digest = hashlib.sha256((plan.parent / f"{item}.json").read_bytes()).hexdigest()
+    _require(sub._read(plan) == goals and goals.get("inboxSha256") == digest
+             and sorted(record["delegation"]["runs"]) == sorted(roots), "goals changed")
+    _require(all(hand.get("report") for hand in sub._handoff_rows(project, item, observe=False)), "missing report")
+    for delivery in record.get("deliveries", []):
+        if "mainRef" in delivery:
+            _require(delivery["mainRef"] == "refs/heads/main", "local main unverified")
+    return record, runs
+
+
+def add_parsers(parsers):
+    for action in ("inbox-goals", "inbox-eligibility", "inbox-auto-done"):
+        parser = parsers.add_parser(action)
+        parser.add_argument("--id", required=True)
+        if action == "inbox-goals":
+            parser.add_argument("--root", action="append", default=[], help="one independent original run, repeat for all")
+            mode = parser.add_mutually_exclusive_group(required=True)
+            mode.add_argument("--complete", action="store_true", help="lead confirms all goals and no further work planned")
+            mode.add_argument("--more-planned", action="store_true")
+        if action == "inbox-auto-done":
+            parser.add_argument("--summary", required=True)
+
+
+def handle(project, args):
+    item = args.id
+    result = {"id": item, "eligible": False, "alreadyClosed": False, "done": False}
+    with open_request(project, item, allow_closed=True) as done, sub._checkout_reads():
+        plan = done.parent / f".{item}.goals.json"
+        if os.path.lexists(done):
+            return _closed(done, result)
+        if args.action == "inbox-goals":
+            _require(not args.complete or args.root, "name every independent root")
+            _require(len(set(args.root)) == len(args.root) and all(RUN.fullmatch(r) for r in args.root), "invalid roots")
+            goals = {"id": item, "rootRunIds": args.root, "complete": args.complete, "morePlanned": args.more_planned}
+            goals["inboxSha256"] = hashlib.sha256((plan.parent / f"{item}.json").read_bytes()).hexdigest()
+            sub._write_atomic(plan, goals)
+            return goals
+        summary = getattr(args, "summary", "")
+        try:
+            record, runs = _prepare(project, item, plan, summary)
+            if args.action == "inbox-auto-done":
+                _require(summary.strip(), "summary required")
+                fresh, current = _prepare(project, item, plan, summary)
+                _require(current == runs and dict(record, doneAt=fresh["doneAt"]) == fresh, "evidence changed")
+                sub._write_atomic(done, fresh, exclusive=True)
+                result.update(done=True, state="done")
+            return dict(result, eligible=True, rootRunIds=list(runs))
+        except FileExistsError:
+            return _closed(done, result)
+        except (ValueError, RuntimeError, TypeError, AttributeError, KeyError) as error:
+            if os.path.lexists(done):
+                return _closed(done, result)
+            return dict(result, reason=str(error) if isinstance(error, ValueError) else "invalid evidence")
+
+
+def _closed(path, result):
+    row = sub._read(path) or {}
+    _require(row.get("id") == result["id"] and row.get("state") in sub.DONE_STATES, "invalid receipt")
+    return dict(result, alreadyClosed=True, done=row["state"] == "done", state=row["state"])

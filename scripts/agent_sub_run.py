@@ -220,7 +220,7 @@ def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[s
                     madang_ticket: bool | None = None, usage_budget: int | dict | None = None,
                     task_kind: str | None = None, owner_override: bool = False,
                     emit: Any = None, approved_main_integration: bool = False,
-                    approved_discard: list[str] | None = None) -> dict[str, Any]:
+                    approved_discard: list[str] | None = None, replaces: str | None = None) -> dict[str, Any]:
     """Write one sub request and wait briefly for Moru Control to accept it. `emit` takes the checked request
     instead of writing it (a delegation that starts at once carries it).
 
@@ -309,10 +309,13 @@ def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[s
         if not _id_or_none(inbox_id):
             raise ValueError("invalid inbox id")
         request["inboxId"] = inbox_id
+    if replaces is not None and (emit or owner_override):
+        raise ValueError("--replaces requires a fresh start without owner override")
     if emit:
         return emit(request)
     folder = _safe_dir(_hq(project) / "sub-requests")
-    _write_atomic(folder / f"{req_id}.json", request)
+    from agent_inbox_completion import enqueue
+    enqueue(project, folder, request, replaces=replaces)
     deadline = time.monotonic() + wait_seconds
     while time.monotonic() < deadline:
         done = _read(folder / f"{req_id}.processed.json")
@@ -416,9 +419,9 @@ def request_followup(project: Path, run_id: str, prompt: str, *, environ: dict[s
         request["approvedEffect"] = app_eff
     if approved_main_integration:
         request["approvedMainIntegration"] = True
-    _close_decision(project, last)
     folder = _safe_dir(_hq(project) / "sub-requests")
-    _write_atomic(folder / f"{req_id}.json", request)
+    from agent_inbox_completion import enqueue
+    enqueue(project, folder, request)
     deadline = time.monotonic() + wait_seconds
     while time.monotonic() < deadline:
         done = _read(folder / f"{req_id}.processed.json")
@@ -1731,7 +1734,7 @@ def _sub_runs_for(project: Path, item_id: str) -> dict[str, tuple[list[str], dic
         if run:
             accepted_by_run.setdefault(run, []).append(accepted)
         if request.get("inboxId") == item_id:
-            if run and request.get("previousRunId"):
+            if run and (request.get("previousRunId") or request.get("replacesRunId")):
                 followups.add(run)
             else:
                 found[run or stem] = ([], None)
@@ -1750,7 +1753,8 @@ def _sub_runs_for(project: Path, item_id: str) -> dict[str, tuple[list[str], dic
             records = accepted_by_run.get(run, [])
             if records and (len(records) != 1 or records[0].get("inboxId") != item_id
                             or records[0].get("requestingProject", str(project)) != str(project)
-                            or records[0].get("previousRunId") != previous):
+                            or (records[0].get("previousRunId") or records[0].get("replacesRunId")) != previous
+                            or (records[0].get("previousRunId") and records[0].get("replacesRunId"))):
                 raise _continuation_error(run)
             if previous and not records and (status or {}).get("state") != "permission_needed":
                 raise _continuation_error(run)
@@ -1974,6 +1978,18 @@ def mark_inbox_done(project: Path, item_id: str, *, summary: str = "", state: st
                     handed_to: tuple[str, ...] = (), direct: str | None = None,
                     accept_unfinished: str | None = None, keep_checkouts: tuple[str, ...] = (),
                     record_only: bool = False, proof_file: str | None = None) -> dict[str, Any]:
+    record = _prepare_inbox_done(project, item_id, summary=summary, state=state, handed_to=handed_to,
+                                 direct=direct, accept_unfinished=accept_unfinished, keep_checkouts=keep_checkouts,
+                                 record_only=record_only, proof_file=proof_file)
+    _write_atomic(_hq(project) / "lead-inbox" / f"{item_id}.done.json", record, exclusive=True)
+    return {"id": item_id, "done": True, "state": state,
+            **{k: record[k] for k in ("checkouts", "deliveries", "delegation", "direct") if k in record}}
+
+
+def _prepare_inbox_done(project: Path, item_id: str, *, summary: str = "", state: str = "done",
+                    handed_to: tuple[str, ...] = (), direct: str | None = None,
+                    accept_unfinished: str | None = None, keep_checkouts: tuple[str, ...] = (),
+                    record_only: bool = False, proof_file: str | None = None) -> dict[str, Any]:
     """Close one lead inbox request with its outcome for Moru Control to relay.
 
     A lead directs; it does not do the work itself. A request closes as done only when its work went to a sub run (see
@@ -2075,12 +2091,7 @@ def mark_inbox_done(project: Path, item_id: str, *, summary: str = "", state: st
     cleanup = _closeout_checkouts(project, related_ids, _keep_reasons(keep_checkouts, related_ids))
     if cleanup:
         record["checkouts"] = cleanup
-    _write_atomic(receipt_path, record, exclusive=True)
-    return {"id": item_id, "done": True, "state": state, **({"checkouts": cleanup} if cleanup else {}),
-            **({"deliveries": deliveries} if deliveries else {}),
-            **({"delegation": record["delegation"]}
-                                                             if "delegation" in record else {}),
-            **({"direct": reason} if reason else {})}
+    return record
 
 
 def _native_read(project: Path, operation: str, expected: type, **arguments: Any) -> Any:
@@ -2166,6 +2177,7 @@ def discuss(project: Path, inbox_id: str, question: str, runtimes: list[str], *,
 
 def _add_start_parser(sub, parse_usage_budget) -> None:
     start = sub.add_parser("start", help="start a sub run in the background by default")
+    start.add_argument("--replaces", metavar="RUN", help="fresh retry of a failed, stopped or superseded run with --for")
     start.add_argument("--runtime", required=True, choices=START_RUNTIMES,
                        help="auto lets Moru Control choose the runtime and model")
     start.add_argument("--task-kind", choices=TASK_KINDS, help="use ops for no-source maintenance such as stopping a server")
@@ -2278,6 +2290,13 @@ def _build_parser() -> argparse.ArgumentParser:
     land.add_argument("--message", help="with --commit: message for changes the sub run left uncommitted")
     land.add_argument("--keep-worktree", action="store_true", help="keep the sub run's worktree and branch")
     _add_retire_parsers(sub)
+    _add_inbox_parsers(sub)
+    return parser
+
+
+def _add_inbox_parsers(sub) -> None:
+    from agent_inbox_completion import add_parsers
+    add_parsers(sub)
     hand = sub.add_parser("hand", help="send a part of a request to another open session; it reports back")
     hand.add_argument("--for", dest="inbox_id", required=True)
     hand.add_argument("--session", required=True)
@@ -2334,7 +2353,6 @@ def _build_parser() -> argparse.ArgumentParser:
     checkout.add_argument("--record-only", action="store_true", help="write the receipt without retiring checkouts")
     checkout.add_argument("--keep-checkout", action="append", default=[], metavar="RUN_ID:REASON",
                           help="record why this finished run's unmerged checkout is kept (repeatable)")
-    return parser
 
 
 def _delegate_action(project: Path, args: argparse.Namespace) -> dict[str, Any]:
@@ -2398,7 +2416,22 @@ def _retire_action(project: Path, args: argparse.Namespace) -> dict[str, Any]:
     )
 
 
+def _manual_done(project, args):
+    if args.summary_file == args.proof_file == "-":
+        raise ValueError("use --summary when --proof-file reads stdin")
+    if args.summary_file:
+        text = sys.stdin.read() if args.summary_file == "-" else Path(args.summary_file).read_text(encoding="utf-8")
+    else:
+        text = args.summary or ""
+    with _checkout_reads():
+        return mark_inbox_done(project, args.id, summary=text, state=args.state,
+                                 handed_to=tuple(args.handed_to), direct=args.direct,
+                                 accept_unfinished=args.accept_unfinished, proof_file=args.proof_file,
+                                 keep_checkouts=tuple(args.keep_checkout), record_only=args.record_only)
+
+
 def main(argv: list[str] | None = None) -> int:
+    import agent_inbox_completion as completion
     args = _build_parser().parse_args(argv)
     try:
         project = resolve_project(args.project)
@@ -2410,7 +2443,7 @@ def main(argv: list[str] | None = None) -> int:
             brief = sys.stdin.read() if args.brief_file == "-" else Path(args.brief_file).read_text(encoding="utf-8")
             budget = 10.0 if args.wait is None else max(0.0, args.wait)
             deadline = time.monotonic() + budget
-            result: Any = request_sub_run(project, args.runtime, brief, wait_seconds=budget,
+            result: Any = request_sub_run(project, args.runtime, brief, wait_seconds=budget, replaces=args.replaces,
                                           isolation=args.isolation, inbox_id=args.inbox_id, terminal=args.terminal,
                                           target=args.target, requested_effect=args.requested_effect,
                                           approved_effect=args.approved_effect, approved_path=args.approved_path,
@@ -2463,15 +2496,17 @@ def main(argv: list[str] | None = None) -> int:
                     result["kept"] = kept
                 return _emit_run_result(project, result, request_snapshot=request_snapshot)
         elif args.action == "delegate":
-            result = _delegate_action(project, args)
+            with completion.open_request(project, args.inbox_id):
+                result = _delegate_action(project, args)
         elif args.action == "wait" and args.run_id:
             result = wait_run(project, args.run_id, timeout=args.timeout)
             return _emit_run_result(project, result)
         elif args.action in ("hand", "report", "wait"):
             import agent_lead_handoff as handoff
             if args.action == "hand":
-                result = handoff.hand_session(project, args.inbox_id, args.session,
-                                              handoff.read_text(args.brief_file))
+                brief = handoff.read_text(args.brief_file)
+                with completion.open_request(project, args.inbox_id):
+                    result = handoff.hand_session(project, args.inbox_id, args.session, brief)
             elif args.action == "report":
                 result = handoff.report(project, args.inbox_id, handoff.read_text(args.summary_file),
                                         session=args.session)
@@ -2494,18 +2529,10 @@ def main(argv: list[str] | None = None) -> int:
             result = owner_wait.handle(project, args)
         elif args.action == "inbox":
             result = _inbox_action(project, args)
+        elif args.action == "inbox-done":
+            result = _manual_done(project, args)
         else:
-            if args.summary_file == args.proof_file == "-":
-                raise ValueError("use --summary when --proof-file reads stdin")
-            if args.summary_file:
-                text = sys.stdin.read() if args.summary_file == "-" else Path(args.summary_file).read_text(encoding="utf-8")
-            else:
-                text = args.summary or ""
-            with _checkout_reads():
-                result = mark_inbox_done(project, args.id, summary=text, state=args.state,
-                                         handed_to=tuple(args.handed_to), direct=args.direct,
-                                         accept_unfinished=args.accept_unfinished, proof_file=args.proof_file,
-                                         keep_checkouts=tuple(args.keep_checkout), record_only=args.record_only)
+            result = completion.handle(project, args)
     except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
         print(f"sub run {args.action} failed: {error}", file=sys.stderr)
         return 1
