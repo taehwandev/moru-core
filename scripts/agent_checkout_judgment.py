@@ -26,12 +26,18 @@ def _read_git(root: Path, *args: str) -> str | None:
 
 def local_default_integrated(main: Path, head: str, base: str | None, branch: str) -> bool:
     """Accept integration into the local default branch when it is fast-forward ahead of origin."""
+    return _local_default_proof(main, head, base, branch) is not None
+
+
+def _local_default_proof(main: Path, head: str, base: str | None, branch: str) -> tuple[str, str] | None:
     if not base or not base.startswith("refs/remotes/origin/") or branch.startswith("release/"):
-        return False
+        return None
     if branch and protected_branch(main, branch, base):
-        return False
+        return None
     local_base = base.replace("refs/remotes/origin/", "refs/heads/", 1)
-    return is_ancestor(main, base, local_base) and bool(integration_evidence(main, head, local_base))
+    if is_ancestor(main, base, local_base) and (proof := integration_evidence(main, head, local_base)):
+        return local_base, proof
+    return None
 
 
 def cleanup_command_verdict(cwd: Path, session: dict, command: str, tokens: list[str],
@@ -240,6 +246,16 @@ def retirement_evidence(root: Path, tip: str, base: str | None, branch: str,
     if not base or branch.startswith('release/') or protected_branch(root, branch, base):
         return None
     return carried_evidence(root, tip, branch, excluded)
+
+
+def automatic_retirement_proof(root: Path, tip: str, base: str | None, branch: str, *,
+                               allow_local: bool) -> tuple[str, str] | None:
+    """Keep the effective merge ref with its proof. Local fallback never proves publication."""
+    if not base or not branch:
+        return None
+    if evidence := retirement_evidence(root, tip, base, branch):
+        return base, evidence
+    return _local_default_proof(root, tip, base, branch) if allow_local else None
 
 
 def protected_branch(root: Path, branch: str, base: str | None) -> bool:

@@ -1142,11 +1142,11 @@ def _retire_landed_checkout(root: Path, work: Path, branch: str, base: str, patc
         from agent_checkout_retirement import inspect_checkout, record_removal_attempt
     except ImportError:
         return False
-    from agent_checkout_judgment import (default_integration_ref, integration_evidence,
-                                         local_release_is_integrated, retirement_evidence)
+    from agent_checkout_judgment import automatic_retirement_proof, default_integration_ref, local_release_is_integrated
     ref = default_integration_ref(root)
     release = branch.startswith("release/")
-    found = retirement_evidence(root, base, ref, branch)
+    allow_local = receipt_current is not None and not patch
+    found = automatic_retirement_proof(root, base, ref, branch, allow_local=allow_local)
     if (not found
             or (release and not local_release_is_integrated(root, branch, base))
             or _git(work, "rev-parse", "HEAD").decode().strip() != base
@@ -1164,22 +1164,25 @@ def _retire_landed_checkout(root: Path, work: Path, branch: str, base: str, patc
             return False
         require_owned(root, branch)
         require_quiet(work)
-    if patch:
+    effective_ref, evidence = found
+    local_only = effective_ref != ref
+    if patch or local_only:
         from agent_checkout_usage import checkout_busy
         if checkout_busy(work):
             return False
+    if patch:
         if _git(work, "diff", "--cached", "--binary", base, "--", ".", ":(exclude).moru") != patch:
             return False
         _git(work, "apply", "--reverse", "--index", "--whitespace=nowarn", "-", stdin=patch)
     leftovers = _checkout_leftovers(work, renames=False)
-    if leftovers and (patch or not _leftovers_published(work, ref, leftovers)):
+    if leftovers and (patch or local_only or not _leftovers_published(work, ref, leftovers)):
         return False
     if receipt_current is not None and not receipt_current():
         return False
     if checkout_removal_hazard(work, count_changes=False):
         return False
     archive_checkout_evidence(root, work, _git)
-    reason = "HQ carried checkout" if found.startswith("carried by ") else "HQ landed checkout"
+    reason = "HQ carried checkout" if evidence.startswith("carried by ") else "HQ landed checkout"
     record_removal_attempt(root, work, reason, _git)
     force = []
     if leftovers:
@@ -1191,11 +1194,18 @@ def _retire_landed_checkout(root: Path, work: Path, branch: str, base: str, patc
         if force or registered_task(root, work) != (branch, base) or not _idle_sibling(root, work):
             return False
         require_quiet(work)
+    if (inspect_checkout(root, work, branch, _git) != "attached"
+            or (local_only and (_checkout_leftovers(work, renames=False)
+                                or receipt_current is None or not receipt_current()))
+            or _git(work, "rev-parse", "HEAD").decode().strip() != base
+            or automatic_retirement_proof(root, base, default_integration_ref(root), branch,
+                                          allow_local=local_only) != found):
+        return False
     _git(root, "worktree", "remove", *force, str(work))
-    ref = default_integration_ref(root)
     branch_ref = "refs/heads/" + branch
-    evidence = retirement_evidence(root, base, ref, branch)
-    if (not evidence or _git(root, "rev-parse", "--verify", branch_ref).decode().strip() != base
+    if (automatic_retirement_proof(root, base, default_integration_ref(root), branch,
+                                   allow_local=local_only) != found
+            or _git(root, "rev-parse", "--verify", branch_ref).decode().strip() != base
             or (release and not local_release_is_integrated(root, branch, base))):
         return False
     if evidence != "ancestry":
@@ -1204,13 +1214,13 @@ def _retire_landed_checkout(root: Path, work: Path, branch: str, base: str, patc
         _git(root, "update-ref", "-d", branch_ref, base)
         return inspect_checkout(root, work, branch, _git) == "absent"
     delete = ("-c", f"branch.{branch}.remote=.", "-c",
-              f"branch.{branch}.merge={ref}", "branch", "-d", branch)
+              f"branch.{branch}.merge={effective_ref}", "branch", "-d", branch)
     try:
         _git(root, *delete)
     except RuntimeError:
-        if (_git(root, "rev-parse", "--verify", "refs/heads/" + branch).decode().strip() != base
-                or default_integration_ref(root) != ref
-                or integration_evidence(root, base, ref) != "ancestry"):
+        if (automatic_retirement_proof(root, base, default_integration_ref(root), branch,
+                                       allow_local=local_only) != found
+                or _git(root, "rev-parse", "--verify", branch_ref).decode().strip() != base):
             raise
         _git(root, *delete)
     return inspect_checkout(root, work, branch, _git) == "absent"
@@ -1480,12 +1490,13 @@ def retire_finished_checkout(project: Path, run_id: str, *, inspect_only: bool =
                     attempts[attempt_id] = attempt["state"]
             settle_checkout_runs(work_dir, attempts)
         head = _git(work_dir, "rev-parse", "HEAD").decode().strip()
-        from agent_checkout_judgment import default_integration_ref, local_release_is_integrated, retirement_evidence
+        from agent_checkout_judgment import automatic_retirement_proof, default_integration_ref, local_release_is_integrated
         release = branch.startswith("release/")
         if release and not local_release_is_integrated(target_root, branch, head):
             return kept("release branch is remote-backed or lacks verified integration")
         ref = default_integration_ref(target_root)
-        if not retirement_evidence(target_root, head, ref, branch):
+        proof = automatic_retirement_proof(target_root, head, ref, branch, allow_local=True)
+        if not proof or (proof[0] != ref and _checkout_leftovers(work_dir, renames=False)):
             return kept(UNMERGED_CHECKOUT)
         from agent_repository_checkouts import checkout_removal_hazard
         reason = checkout_removal_hazard(work_dir, count_changes=False)

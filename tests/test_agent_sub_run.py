@@ -1359,7 +1359,7 @@ class SubRunTests(unittest.TestCase):
         self.assertFalse(work.exists())
         self.assertEqual("", self.git(self.project, "branch", "--list", branch))
 
-    def test_retire_preserves_commits_only_on_local_main(self):
+    def local_main_checkout(self):
         branch = "tester/feat/hq-subreq-9"
         work = self.retire_setup(branch=branch)
         self.git(self.project, "remote", "add", "origin", str(self.project))
@@ -1369,9 +1369,82 @@ class SubRunTests(unittest.TestCase):
         self.git(work, "-c", "user.email=t@e", "-c", "user.name=t",
                  "commit", "-qm", "unpublished task")
         self.git(self.project, "merge", "--ff-only", branch)
-        result = sub.retire_finished_checkout(self.project, "hqrun-9")
-        self.assertFalse(result["worktreeRemoved"], result)
+        return work, branch
+
+    def test_retire_local_main_retries_only_after_release_with_current_receipt(self):
+        work, branch = self.local_main_checkout()
+        remote = self.git(self.project, "rev-parse", "origin/main")
+        receipt = self.hq / "sub-requests/subreq-9.processed.json"
+        original = receipt.read_text()
+        with (work / "unpublished").open():
+            self.assertFalse(sub.retire_finished_checkout(self.project, "hqrun-9")["worktreeRemoved"])
+        receipt.write_text(json.dumps(dict(json.loads(original), reqId="subreq-other")))
+        self.assertFalse(sub.retire_finished_checkout(self.project, "hqrun-9")["worktreeRemoved"])
+        receipt.write_text(original)
+        self.git(self.project, "worktree", "lock", str(work))
+        self.assertFalse(sub.retire_finished_checkout(self.project, "hqrun-9")["worktreeRemoved"])
+        self.git(self.project, "worktree", "unlock", str(work))
+        (work / "scratch").touch()
+        self.assertFalse(sub.retire_finished_checkout(self.project, "hqrun-9")["worktreeRemoved"])
+        (work / "scratch").unlink()
+        git, attempts = sub._git, []
+
+        def observe(root, *args, **kwargs):
+            if args[-3:] == ("branch", "-d", branch):
+                attempts.append(args)
+                if len(attempts) == 1:
+                    raise RuntimeError("branch busy")
+            if args[:2] == ("worktree", "remove"):
+                self.assertEqual(("worktree", "remove", str(work)), args)
+            return git(root, *args, **kwargs)
+
+        with patch.object(sub, "_git", observe):
+            result = sub.retire_finished_checkout(self.project, "hqrun-9")
+        self.assertTrue(result["worktreeRemoved"], result)
+        self.assertEqual(2, len(attempts))
+        for args in attempts:
+            self.assertIn(f"branch.{branch}.merge=refs/heads/main", args)
+        self.assertFalse(work.exists())
+        self.assertNotIn(str(work), self.git(self.project, "worktree", "list", "--porcelain"))
+        self.assertEqual("", self.git(self.project, "branch", "--list", branch))
+        self.assertEqual(remote, self.git(self.project, "rev-parse", "origin/main"))
+
+    def test_retire_local_main_requires_fast_forward_from_origin(self):
+        work, branch = self.local_main_checkout()
+        other = self.git(self.project, "-c", "user.email=t@e", "-c", "user.name=t",
+                         "commit-tree", "HEAD~2^{tree}", "-p", "HEAD^", "-m", "diverged").strip()
+        self.git(self.project, "update-ref", "refs/remotes/origin/main", other)
+        self.assertFalse(sub.retire_finished_checkout(self.project, "hqrun-9")["worktreeRemoved"])
         self.assertTrue(work.exists())
+        self.assertTrue(self.git(self.project, "branch", "--list", branch))
+
+    def test_retire_local_main_rechecks_tip_before_and_after_removal(self):
+        import agent_checkout_retirement as retirement
+        work, branch = self.local_main_checkout()
+        tip = self.git(work, "rev-parse", "HEAD").strip()
+        previous = self.git(work, "-c", "user.email=t@e", "-c", "user.name=t",
+                            "commit-tree", "HEAD^{tree}", "-p", "HEAD^", "-m", "other tip").strip()
+        ref = "refs/heads/" + branch
+
+        def move_tip(*args, **kwargs):
+            self.git(self.project, "update-ref", ref, previous, tip)
+
+        with patch.object(retirement, "record_removal_attempt", move_tip):
+            self.assertFalse(sub.retire_finished_checkout(self.project, "hqrun-9")["worktreeRemoved"])
+        self.assertTrue(work.exists())
+        self.git(self.project, "update-ref", ref, tip, previous)
+        git = sub._git
+
+        def move_after_remove(root, *args, **kwargs):
+            result = git(root, *args, **kwargs)
+            if args[:2] == ("worktree", "remove"):
+                move_tip()
+            return result
+
+        with patch.object(sub, "_git", move_after_remove):
+            self.assertFalse(sub.retire_finished_checkout(self.project, "hqrun-9")["worktreeRemoved"])
+        self.assertFalse(work.exists())
+        self.assertEqual(previous, self.git(self.project, "rev-parse", ref).strip())
 
     def test_replaced_draft_retirement(self):
         for case in ("covered", "stopped", "different request", "unpublished", "outside files",
