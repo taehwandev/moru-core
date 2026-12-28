@@ -258,6 +258,13 @@ def _effect(action: str, args: list[str]) -> str | None:
     choices: dict[str, frozenset[str]] = {}
     kind = "read_only"
     options = {arg.partition("=")[0] for arg in args if arg.startswith("-")}
+    if action in {"inbox-revalidate", "inbox-verify-link"}:
+        if (len(args) == 4 and args[0] == "--id" and args[2] == "--link"
+                and re.fullmatch(r"leadreq-[A-Za-z0-9-]{1,64}", args[1])
+                and re.fullmatch(r"(?:hqrun-[A-Za-z0-9-]{1,64}:){2}[a-f0-9]{40}(?:[a-f0-9]{24})?:"
+                                 r"[a-f0-9]{64}(?::subreq-[A-Za-z0-9-]{1,64})*", args[3])):
+            return HQ_LEAD_CONTROL
+        return None
     if action in {"inbox-eligibility", "inbox-goals"}:
         return _goal_effect(action, args)
     if action == "inbox":

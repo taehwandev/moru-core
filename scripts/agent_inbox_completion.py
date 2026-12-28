@@ -199,7 +199,7 @@ def _awaiting_permission(project, run):
     return path.resolve() == path and (sub._read(path) or {}).get("state") == "waiting"
 
 
-def _check_runs(project, item, roots, deliveries):
+def _check_runs(project, item, roots, deliveries, *, revalidated=None, failed=()):
     hq = sub._hq(project)
     _require(not (hq / "sub-requests").is_symlink(), "invalid request directory")
     runs = sub._sub_runs_for(project, item)
@@ -207,9 +207,13 @@ def _check_runs(project, item, roots, deliveries):
     rows = {}
     for path in (hq / "sub-requests").glob("subreq-*.json"):
         row = sub._read(path) or {}
+        if revalidated and row.get("previousRunId") == revalidated:
+            _require(path.name in failed and row.get("inboxId") == item, "unaccounted followup")
         if row.get("inboxId") != item:
             continue
         _require(isinstance(row.get("approvedMainIntegration", False), bool), "invalid main approval")
+        if path.name in failed:
+            continue
         run = row.get("runId")
         _require(path.name.endswith(".processed.json") and run and run not in rows, "pending or failed request")
         rows[run] = row
@@ -235,7 +239,8 @@ def _check_runs(project, item, roots, deliveries):
             previous, last = run, status
         _require(last.get("continuedBy") is None, "incomplete retry")
         _require(not _awaiting_permission(project, previous), "approval pending")
-        _finish(project, Path(target), rows[previous], last, deliveries)
+        if previous != revalidated:
+            _finish(project, Path(target), rows[previous], last, deliveries)
     return runs
 
 
@@ -299,6 +304,10 @@ def _prepare(project, item, plan, summary):
 
 
 def add_parsers(parsers):
+    for action in ("inbox-revalidate", "inbox-verify-link"):
+        parser = parsers.add_parser(action, allow_abbrev=False)
+        parser.add_argument("--id", required=True)
+        parser.add_argument("--link", required=True, help="original:successor:sha:scope[:failedReqId...]")
     for action in ("inbox-goals", "inbox-eligibility", "inbox-auto-done"):
         parser = parsers.add_parser(action)
         parser.add_argument("--id", required=True)
@@ -316,6 +325,9 @@ def handle(project, args):
     result = {"id": item, "eligible": False, "alreadyClosed": False, "done": False}
     with open_request(project, item, allow_closed=True) as done, sub._checkout_reads():
         plan = done.parent / f".{item}.goals.json"
+        if args.action in ("inbox-revalidate", "inbox-verify-link"):
+            from agent_inbox_revalidation import check_link
+            return check_link(project, args, done)
         if os.path.lexists(done):
             return _closed(done, result)
         if args.action == "inbox-goals":

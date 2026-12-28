@@ -68,6 +68,11 @@ class TargetProtectionTests(unittest.TestCase):
                 check = f"{prefix} inbox-eligibility --id leadreq-test"
                 goals = f"{prefix} inbox-goals --id leadreq-test"
                 complete = goals + " --root hqrun-a --root=hqrun-b --complete"
+                link = f"{prefix} inbox-revalidate --id leadreq-test --link hqrun-a:hqrun-b:{'a'*40}:{'b'*64}:subreq-f"
+                verify = link.replace("inbox-revalidate", "inbox-verify-link")
+                for invalid in (link + " --approved-effect git_write", verify + "; touch x",
+                                link.replace("subreq-f", "../other"), f"echo x | {link}"):
+                    self.assertIsNone(gate.hq_lead_effect(invalid, cwd=project))
                 for rejected in (check + " --complete", check + " --id leadreq-other", goals,
                                  goals + " --complete", goals + " --more-planned --more-planned",
                                  complete + " --more-planned", complete + " --root hqrun-a",
@@ -76,7 +81,8 @@ class TargetProtectionTests(unittest.TestCase):
                                  f"echo x | {check}", f"{prefix} inbox-auto-done --id leadreq-test --summary x"):
                     with self.subTest(rejected=rejected):
                         self.assertIsNone(gate.hq_lead_effect(rejected, cwd=project))
-                for command in (check, complete, goals + " --more-planned", intake, start, f"{prefix} status --run-id hqrun-test", close):
+                for command in (check, complete, link, verify, goals + " --more-planned", intake, start,
+                                f"{prefix} status --run-id hqrun-test", close):
                     for cwd in (project, subdir):
                         with self.subTest(cwd=cwd, command=command):
                             self.assertEqual(project.resolve(), gate.hq_lead_effect(command, cwd=cwd)[1])

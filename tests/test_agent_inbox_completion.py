@@ -1,9 +1,10 @@
 """Synthetic lead inbox and Control receipt contract."""
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -132,6 +133,143 @@ class InboxCompletionTests(unittest.TestCase):
         self.assertTrue(self.auto()["alreadyClosed"])
         self.assertEqual(before, self.done.read_bytes())
         self.assertCountEqual(["hqrun-a", "hqrun-b"], sub._read(self.done)["delegation"]["runs"])
+
+    def link_fixture(self):
+        env = patch.dict(os.environ, MORU_SESSION_ID="leader")
+        env.start()
+        self.addCleanup(env.stop)
+        sub._write_atomic(self.hq / "owner.json", dict(schema=1, state="running", kind="leader", sessionId="leader"))
+        sub._git(self.project, "init", "-q", "-b", "main")
+        sub._git(self.project, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                 "-c", "commit.gpgSign=false", "-c", "core.hooksPath=/dev/null", "commit", "--allow-empty", "-qm", "test")
+        self.tip = sub._git(self.project, "rev-parse", "HEAD").decode().strip()
+        effect = dict(approvedEffect="local_write", requestedEffect="local_write")
+        self.update(self.first[0], prompt="check terminal recovery", isolation="worktree", **effect)
+        self.update(self.first[1], closeout="unverified", coreFinish={"verified": False}, **effect)
+        self.failure = self.folder / "subreq-f.failed.json"
+        sub._write_atomic(self.failure, dict(reqId="subreq-f", previousRunId="hqrun-a", inboxId=self.item,
+                          error="missing checkout", failedAt="2026-12-20", prompt="retry", isolation="worktree",
+                          targetRepo=str(self.project), requestingProject=str(self.project), **effect))
+        files = [self.inbox / f"{self.item}.json", self.first[0], self.failure]
+        inputs = "\n".join(hashlib.sha256(p.read_bytes()).hexdigest() for p in files)
+        scope = hashlib.sha256(inputs.encode()).hexdigest()
+        prompt = f"Revalidate {self.item} hqrun-a {self.tip} {scope} subreq-f\nCheck terminal recovery"
+        self.second = self.worker("b", prompt=prompt, **effect)
+        self.update(self.second[0], isolation="worktree")
+        self.update(self.second[1], verifiedTip=self.tip, **effect)
+        self.update(self.second[2], schema_version=1, project=str(self.project), failures=[], missed_gates=[],
+                    request_intake={"request": prompt})
+        self.confirm("a", "b")
+        self.link = f"hqrun-a:hqrun-b:{self.tip}:{scope}:subreq-f"
+        self.pin = self.inbox / f".{self.item}.revalidation.json"
+
+    def rejected_link(self, link=None, action="inbox-revalidate"):
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(1, sub.main(["--project", str(self.project), action, "--id", self.item,
+                                         "--link", link or self.link]))
+        self.assertFalse(self.done.exists())
+
+    def test_link_only_and_replay(self):
+        self.link_fixture()
+        before = [p.read_bytes() for p in (*self.first, self.failure)]
+        result = self.cli("inbox-revalidate", "--link", self.link)
+        self.assertTrue(result["linkVerified"])
+        self.assertFalse(result["eligible"] or result["done"])
+        self.assertEqual(result, self.cli("inbox-verify-link", "--link", self.link))
+        self.assertEqual(["subreq-f"], result["link"]["failedReqIds"])
+        self.assertEqual(hashlib.sha256(self.pin.read_bytes()).hexdigest(), result["linkSha256"])
+        self.assertEqual({"inbox", "goals", "subreq-a", "subreq-b", "subreq-f", "hqrun-a", "hqrun-b", "finish"},
+                         set(result["link"]["hashes"]))
+        self.assertEqual(before, [p.read_bytes() for p in (*self.first, self.failure)])
+        self.held()
+        with self.assertRaises(ValueError):
+            self.replace()
+        self.rejected_link()
+        self.second[2].write_bytes(self.second[2].read_bytes() + b" ")
+        self.rejected_link(action="inbox-verify-link")
+        self.second[2].write_bytes(self.second[2].read_bytes().rstrip())
+        self.update(self.pin, failedReqIds=[])
+        self.rejected_link(action="inbox-verify-link")
+
+    def test_link_rejects_wrong_or_missing_proof(self):
+        self.link_fixture()
+        for link in (self.link.replace("hqrun-b", "hqrun-a"), self.link + ":subreq-f",
+                     self.link.rsplit(":", 1)[0], self.link.replace(self.tip, "0" * 40)):
+            self.rejected_link(link)
+        row, status, receipt = self.second
+        for path, fields in (
+            (row, dict(inboxId="leadreq-other")), (status, dict(targetRepo="/other")),
+            (row, dict(prompt="independent success")), (row, dict(ownerOverride=True)),
+            (status, dict(verifiedTip="0" * 40)), (status, dict(state="running")),
+            (status, dict(continuedBy="hqrun-a")), (self.first[1], dict(continuedBy="hqrun-b")),
+            (self.failure, dict(previousRunId="hqrun-b")), (self.failure, dict(runId="hqrun-x")),
+            (receipt, dict(hq_run_id="hqrun-a")), (receipt, dict(missed_gates=["tests"])),
+            (receipt, dict(request_intake={"request": "other"})), (receipt, dict(verdict="failed")),
+            (self.first[0], dict(prompt="different goal")), (self.hq / "owner.json", dict(state="stopped"))):
+            with self.subTest(path=path, fields=fields):
+                saved = path.read_bytes()
+                self.update(path, **fields)
+                self.rejected_link()
+                path.write_bytes(saved)
+        with patch.dict(os.environ, MORU_SESSION_ID="worker"):
+            self.rejected_link()
+        self.update(row, approvedEffect="git_write")
+        self.update(status, approvedEffect="git_write")
+        self.rejected_link()
+        self.assertFalse(self.pin.exists())
+
+    def test_link_without_failed_followup(self):
+        self.link_fixture()
+        self.failure.rename(self.project / "unrelated.json")
+        inputs = "\n".join(hashlib.sha256(p.read_bytes()).hexdigest()
+                           for p in (self.inbox / f"{self.item}.json", self.first[0]))
+        scope = hashlib.sha256(inputs.encode()).hexdigest()
+        prompt = f"Revalidate {self.item} hqrun-a {self.tip} {scope}\nCheck terminal recovery"
+        self.update(self.second[0], prompt=prompt)
+        self.update(self.second[2], request_intake={"request": prompt})
+        result = self.cli("inbox-revalidate", "--link", f"hqrun-a:hqrun-b:{self.tip}:{scope}")
+        self.assertEqual([], result["link"]["failedReqIds"])
+        self.held()
+
+    def test_link_keeps_holds(self):
+        self.link_fixture()
+        with patch.object(sub, "_handoff_rows", return_value=[{"sessionId": "silent"}]):
+            self.rejected_link()
+        self.cli("inbox-goals", "--more-planned")
+        self.rejected_link()
+        self.confirm("a", "b")
+        permission = self.second[1].with_name("permission.json")
+        sub._write_atomic(permission, dict(state="waiting"))
+        self.rejected_link()
+        sub._write_atomic(permission, dict(state="resolved"))
+        extra = self.worker("c", "running")
+        self.rejected_link()
+        self.confirm("a", "b", "c")
+        self.rejected_link()
+        self.update(extra[1], state="done")
+        sub._write_atomic(self.folder / "subreq-g.failed.json", dict(sub._read(self.failure), reqId="subreq-g"))
+        self.rejected_link()
+        self.assertFalse(self.pin.exists())
+
+    def test_link_race_and_main(self):
+        import agent_inbox_revalidation as links
+        self.link_fixture()
+        snapshot = links._snapshot
+
+        def changed(*args):
+            result = snapshot(*args)
+            self.update(self.second[1], updatedAt="changed")
+            return result
+
+        with patch.object(links, "_snapshot", changed):
+            self.rejected_link()
+        sub._git(self.project, "branch", "-m", "other")
+        self.rejected_link()
+        sub._git(self.project, "checkout", "--orphan", "main")
+        sub._git(self.project, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                 "-c", "commit.gpgSign=false", "-c", "core.hooksPath=/dev/null", "commit", "--allow-empty", "-qm", "other")
+        self.rejected_link()
+        self.assertFalse(self.pin.exists())
 
     def test_unrelated_success_and_open_states(self):
         self.worker("b")
