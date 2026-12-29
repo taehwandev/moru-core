@@ -140,8 +140,12 @@ class ActiveStopTests(unittest.TestCase):
                  "os.execv(sys.argv[1], sys.argv[1:])")
         for runtime in RUNTIMES:
             self.start_run(runtime)
-            from test_native_stop_history import historical
+            from test_native_stop_history import historical, save
+            from test_native_stop_interrupted import interrupted
             historical(self, "running", active_run=True)
+            foreign = json.loads(self.registry.read_bytes())["runs"][0]
+            interrupted(self, "missing", active=True)
+            save(self.registry, [foreign, *json.loads(self.registry.read_bytes())["runs"]])
             self.add_retired_run()
             self.assertGreater(self.registry.stat().st_size, 256)
             before = snapshot(self.base, self.project)

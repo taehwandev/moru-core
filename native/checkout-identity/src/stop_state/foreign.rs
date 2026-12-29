@@ -15,7 +15,6 @@ impl RetainedPacket {
     // participate in retained turn-boundary matching. Require an unambiguous
     // foreign binding, never age.
     pub(super) fn require_foreign(
-        self,
         root: &Path,
         path: &Path,
         row: &Value,
@@ -43,8 +42,29 @@ impl RetainedPacket {
         {
             return None;
         }
+        let dir = path.parent()?;
+        // Python selects active and completed rows separately. For an
+        // interruption, _matches rejects a distinct session in the preflight
+        // before consulting any checkpoint. Require the run id in both the
+        // canonical filename and the evidence itself for this proof.
+        if row["state"] == "interrupted"
+            && owner != session
+            && evidence["agent_run_id"] == id
+            && snapshot["schema_version"].as_u64()? == 1
+            && hex(row["route_fingerprint"].as_str()?, 64)
+            && hex(row["request_fingerprint"].as_str()?, 64)
+        {
+            Self::no_publication(dir)?;
+            let checkpoint = dir.join("continuation.json");
+            if missing(&checkpoint)? {
+                return Some(());
+            }
+            let meta = fs::symlink_metadata(checkpoint).ok()?;
+            return (meta.is_file() && meta.permissions().mode() & 0o077 == 0).then_some(());
+        }
+        let packet = Self::read(dir, id)?;
         let digest = CapsuleBinding::fingerprint(&json!({"kind":"preflight", "record":snapshot}))?;
-        (self.0["binding"]
+        (packet.0["binding"]
             == json!({
                 "kind":"preflight_snapshot", "filename":"preflight.json",
                 "file_sha256":format!("{:x}", Sha256::digest(raw.as_bytes())),
@@ -53,7 +73,7 @@ impl RetainedPacket {
         .then_some(())
     }
 
-    pub(super) fn read(dir: &Path, id: &str) -> Option<Self> {
+    fn no_publication(dir: &Path) -> Option<()> {
         for name in [
             "publication.json",
             "pending-publication.json",
@@ -61,6 +81,11 @@ impl RetainedPacket {
         ] {
             missing(&dir.join(name))?.then_some(())?;
         }
+        Some(())
+    }
+
+    pub(super) fn read(dir: &Path, id: &str) -> Option<Self> {
+        Self::no_publication(dir)?;
         let checkpoint = dir.join("continuation.json");
         let meta = fs::symlink_metadata(&checkpoint).ok()?;
         if !meta.is_file() || meta.permissions().mode() & 0o077 != 0 {

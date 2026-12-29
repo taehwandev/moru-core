@@ -133,7 +133,7 @@ def opts_in(path: Path) -> bool:
     # global-vs-project question to support.global_state so they cannot drift.
     if is_host_config_dir(path):
         return False
-    if any(is_project_state_dir(path / name) for name in (".moru", STATE_DIR)):
+    if is_project_state_dir(path / STATE_DIR):
         return True
     for name in OPT_IN_FILES:
         try:
@@ -148,17 +148,15 @@ def opts_in(path: Path) -> bool:
 def find_project_root(cwd: Path) -> Path | None:
     """The repository that owns ``cwd``, preferring a Git root over a marker.
 
-    Collecting every opt-in ancestor rather than returning the first one lets
-    ``prefer_git_root`` reject a documentation subdirectory that opts in but is
-    not the repository. Must stay identical to
-    claude_pretool_gate.find_project_root.
+    An opted-in documentation directory can be shadowed by its repository.
+    Nothing above the first opted-in Git root can win.
     """
     candidates: list[Path] = []
     for candidate in (cwd, *cwd.parents):
         if opts_in(candidate):
             candidates.append(candidate)
-        if candidate == candidate.parent:
-            break
+            if (candidate / ".git").exists():
+                break
     return prefer_git_root(candidates)
 
 

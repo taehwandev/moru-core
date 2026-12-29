@@ -416,7 +416,7 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "claude-stop-gate",
-      "remaining": "Rust completes quiet and settled Stop callbacks, including verified foreign running claims, scoped interruptions, settled finish snapshots and retired completed run directories, retained history of other sessions and scans of up to 96 linked checkouts, and interrupts one matching run that has reconciled scope, no remaining work or blockers and unchanged Git state. Port active-run continuation, checkpoint updates, close markers and mailbox acknowledgement.",
+      "remaining": "Rust completes quiet and settled Stop callbacks including interrupted rows with a distinct session proven by stamped v2 preflight, verified foreign running claims, scoped interruptions, settled finish snapshots, retired completed directories, up to 96 linked checkouts and one matching run with reconciled scope, no remaining work or blockers and unchanged Git state. Port active-run continuation, checkpoint updates, close markers and mailbox acknowledgement. Linux and installed acceptance remain open.",
       "verification": {}
     },
     {
@@ -457,7 +457,7 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "codex-stop-gate",
-      "remaining": "Rust completes quiet and settled Stop callbacks, including verified foreign running claims, scoped interruptions, settled finish snapshots and retired completed run directories, and the quiet active interruption through the shared unit 22 owner. Port active continuation, task acknowledgement and Codex Stop decisions.",
+      "remaining": "Rust shares unit 22's quiet and settled Stop checks including stamped interruptions of other sessions, verified foreign running claims, scoped interruptions, settled finish snapshots, retired completed directories and the quiet active interruption. Port active continuation, checkpoint updates, task acknowledgement and Codex Stop decisions. Linux and installed acceptance remain open.",
       "verification": {}
     },
     {

@@ -460,14 +460,16 @@ fn check_history(
     }
     for row in retained {
         if preview {
-            // Reject missing or oversized evidence and invalid checkpoints
-            // cheaply. Only read and bind these preflights under both locks.
+            // Only the locked preflight can tell whether an interruption
+            // needs a checkpoint. Blocked rows always need one.
             let path = claim_path(root, row)?;
             State::safe_path(root, &path)?;
             let meta = fs::symlink_metadata(&path).ok()?;
             (meta.is_file() && meta.len() <= 1024 * 1024).then_some(())?;
             remaining = remaining.checked_sub(meta.len())?;
-            RetainedPacket::read(path.parent()?, row["run_id"].as_str()?)?;
+            if row["state"] == "blocked" {
+                RetainedPacket::read(path.parent()?, row["run_id"].as_str()?)?;
+            }
         } else {
             quiet_claim(root, row, identity.0, identity.1, &mut remaining, claim)?;
         }
@@ -571,7 +573,7 @@ fn quiet_claim(
     // without writing for this state. Keep all other local history conservative.
     let scoped = run["state"] == "interrupted" && own;
     if run["state"] != "completed" && !(running && own) && !scoped {
-        return RetainedPacket::read(path.parent()?, id)?.require_foreign(
+        return RetainedPacket::require_foreign(
             root,
             &path,
             run,

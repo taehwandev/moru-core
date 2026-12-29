@@ -66,6 +66,16 @@ class ForeignStopTests(unittest.TestCase):
             saved = receipt.read_bytes()
             (c.trap / "python3").unlink()
 
+            import agent_published_checkout as checkout
+            for tip in (None, json.loads(saved)["local_checkout"]["base"]):
+                with patch.object(checkout, "primary_checkout", return_value=c.project), \
+                        patch.object(checkout, "_read_git", return_value=tip) as read, \
+                        patch.object(checkout, "default_integration_ref") as default:
+                    self.assertEqual("", checkout.local_checkout_notice(peer, receipt.with_name("preflight.json")))
+                    read.assert_called_once_with(peer, "rev-parse", "--verify", "HEAD")
+                    default.assert_not_called()
+                    self.assertFalse(marker.exists())
+
             def files():
                 return snapshot(c.base, c.project) | snapshot(c.base, peer)
 

@@ -78,7 +78,7 @@ checkout.
 Registry rows are filtered before these limits apply. `cancelled`, `failed`
 and `reconcile_required` rows are skipped because neither Python Stop path
 visits them. Duplicate evidence keys or run IDs select Python. Except for
-the settled interruption described below, a `paused`,
+the two interruption cases below, a `paused`,
 `resuming`, `interrupted` or `blocked` row is quiet only when its preflight
 names another session, its private checkpoint of at most 24 KiB is bound to
 those exact preflight bytes, and no publication record exists beside it. Every
@@ -93,6 +93,16 @@ leaves later publication checks and the active interruption transaction intact.
 The registry text read before the source check must be
 unchanged under both locks.
 
+An `interrupted` row cannot supply an active or completed binding. Python's
+`record_turn_boundary` checks its session before looking at any checkpoint.
+Under lock Rust can exclude a distinct session from the canonical v2 preflight
+when its run ID, project, command, generation and snapshot fingerprints agree
+with the registry. Publication records still force replay. The checkpoint can
+be absent or a private regular file. Its contents never authorize this decision.
+An unstamped preflight still needs the bound packet proof. An interruption of
+the current session still needs a settled scoped packet. Neither exception
+permits a reminder, checkpoint refresh, marker or acknowledgement in Rust.
+
 Claude's legacy edit marker must be absent, already covered by a newer/equal
 finished/settled marker, or already reported by a newer/equal stop-blocked marker.
 An exact repeated Claude Stop can suppress a duplicate legacy reminder. Indexed
@@ -105,6 +115,61 @@ hyphen/underscore session id up to 128 bytes and at most 64 KiB JSON. Unsupporte
 inputs/arguments preserve Python behavior. The selected project must have an
 ordinary local `.moru` directory, distinct from global state, proving it is the
 same opted-in nearest Git root selected by the Python adapters.
+
+## Stamped interruption replay
+
+On macOS ARM64, seed 74242 selected 220 distinct turn ends per runtime,
+retaining repeated sessions. Both variants started each pair with the same
+checkout state. The 72-hour window ended at 2026-12-29
+10:20 UTC. The collector used Claude Stop summaries (32 MB tails, excluding
+subagents) and Codex task completions (1.5 MB tails), requiring a surviving Git
+root. The frozen sample covered 56 Claude and 149 Codex session/root pairs.
+
+The copies had 32 registries, 489 preflights and 485 checkpoints. All sampled
+roots had registries. Same-session, same-generation preflights and checkpoints
+survived locally for 91 Claude and 19 Codex events. These are later snapshots.
+Historical Git contents, global queues, approvals and hook flags could not be
+reconstructed. The replay remapped checkout identities and bindings, preserved
+local marker ordering and used synthetic Git peers, quiet mailboxes and the
+outside hook profiles with ordinary Stop payloads. This estimates admission on
+retained state only.
+
+| First isolated reason | Claude before → after | Codex before → after |
+| --- | ---: | ---: |
+| Other session's interrupted checkpoint | 8 → 0 | 23 → 0 |
+| Missing interrupted preflight behind that checkpoint | 0 → 3 | 0 → 0 |
+| Unreported edits requiring a block | 14 → 14 | 0 → 0 |
+| Completed preflight over 1 MiB | 2 → 2 | 10 → 10 |
+| Possible checkout notice | 0 → 0 | 3 → 3 |
+| Own reviewing interruption, blocked row or matching running peer | 0 → 0 | 3 → 3 |
+| **Native** | **193 → 201** | **184 → 204** |
+
+Isolation tested unreported edits first, then registry subsets. The 31 foreign
+checkpoint cases comprised 21 stale hashes, seven detailed work records and
+three pending mutations. Three also lacked another interruption's preflight.
+The combined share rose from 377/440 to 405/440 (+6.36 percentage points).
+
+The Python trap counted invocations even with soft fail enabled. For timing,
+the baseline (`6f295288`) and candidate release launchers ran in alternating
+order on the shuffled events with real Python available. The harness restored
+file bytes, modes and marker times outside the timer. All 440
+pairs agreed on exit, stdout, stderr and file changes, including 14 blocks.
+The 28 newly native events also matched forced Python with no file changes.
+
+| Median wall ms | Claude | Codex | Combined |
+| --- | ---: | ---: | ---: |
+| Native at each revision | 84.63 → 72.00 | 80.41 → 73.22 | 82.37 → 72.79 |
+| Replayed at each revision | 911.57 → 801.11 | 930.81 → 1039.48 | 928.87 → 819.05 |
+| Same 35 calls still replayed | 832.90 → 801.11 | 1066.99 → 1039.48 | 960.53 → 819.05 |
+| Same 28 newly native calls | 969.77 → 80.16 | 903.09 → 66.07 | 912.66 → 67.46 |
+
+Python stops root discovery at the nearest eligible Git root. Codex defers
+project search imports until a non-Git fallback and interruption imports until
+active evidence exists. An unchanged or missing HEAD skips default branch
+discovery for checkout notices. Across the same 35 Python replays on synthetic
+checkouts, Git calls fell from 131 to 41. The timings reflect shared host
+load. The share met the delivery threshold. The retained
+replay median did not fall by 25%. Linux and installation remain unverified.
 
 ## Completed directory replay
 

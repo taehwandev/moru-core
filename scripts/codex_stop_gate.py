@@ -20,18 +20,11 @@ import sys
 from pathlib import Path
 
 try:
-    from agent_project_search import instruction_files, project_markers
     from agent_runtime_session import resolve_runtime_evidence
-    from agent_run_interruption import record_turn_boundary
-    from support.global_state import prefer_git_root
     from support.setup_config_files import read_json
     from support.stable_launcher import stable_launcher_path
 except ImportError:  # pragma: no cover - only a broken installation reaches this
-    instruction_files = None
-    project_markers = None
-    prefer_git_root = None
     resolve_runtime_evidence = None
-    record_turn_boundary = None
     read_json = None
     stable_launcher_path = None
 
@@ -55,14 +48,16 @@ def gate_enabled() -> bool:
 
 
 def find_project_root(cwd: Path) -> Path | None:
-    if instruction_files is None or project_markers is None or prefer_git_root is None:
+    # .git is itself a project marker. Only non-Git paths need the full
+    # instruction and marker search to select their nearest candidate.
+    for candidate in (cwd, *cwd.parents):
+        if (candidate / ".git").exists():
+            return candidate
+    try:
+        from agent_project_search import find_project_root as nearest_project
+    except ImportError:
         return None
-    candidates = [
-        candidate
-        for candidate in (cwd, *cwd.parents)
-        if instruction_files(candidate) or project_markers(candidate)
-    ]
-    return prefer_git_root(candidates)
+    return nearest_project(cwd)
 
 
 def pending_publication_stop(root: Path, session_id: str, payload: dict) -> int:
@@ -138,6 +133,7 @@ def decide(payload: dict) -> int:
     if evidence is None:
         return pending_publication_stop(root, session_id, payload)
 
+    from agent_run_interruption import record_turn_boundary
     from agent_mailbox_task import continuation_reason
     reason = continuation_reason(payload, "codex")
     if reason:
@@ -156,7 +152,7 @@ def decide(payload: dict) -> int:
     ):
         record_block(root, session_id)
         return continue_closeout(closeout_reason(root, evidence))
-    if record_turn_boundary is not None and record_turn_boundary(root, "codex", session_id, evidence):
+    if record_turn_boundary(root, "codex", session_id, evidence):
         return allow()
 
     if not stop_signal_ready({**payload, "stop_hook_active": False},

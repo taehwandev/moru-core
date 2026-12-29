@@ -66,10 +66,6 @@ def primary_checkout(project):
 
 def local_checkout_notice(project, evidence):
     """Notice a normal finish → commit → integration without creating delivery debt."""
-    from agent_execution_capsule_state import atomic_write_json
-    from agent_publication_admission import PublicationAdmission
-    from agent_repository_checkouts import checkout_removal_hazard
-
     marker = evidence.with_name("retirement-notified.json")
     if marker.exists():
         return ""
@@ -82,9 +78,17 @@ def local_checkout_notice(project, evidence):
                 or not isinstance(base, str) or not _OID.fullmatch(base)):
             return ""
         root = primary_checkout(project)
+        if not root:
+            return ""
         tip = _read_git(project, "rev-parse", "--verify", "HEAD")
-        default = default_integration_ref(root) if root else None
-        if (not root or not tip or tip == base or not default or protected_branch(root, branch, default)
+        # No new commit can be integrated. Avoid probing every default ref
+        # for every matching receipt on an unchanged or unborn checkout.
+        if not tip or tip == base:
+            return ""
+        from agent_repository_checkouts import checkout_removal_hazard
+
+        default = default_integration_ref(root)
+        if (not default or protected_branch(root, branch, default)
                 or _read_git(project, "rev-list", "--parents", "-1", "HEAD") != f"{tip} {base}"
                 or _read_git(root, "symbolic-ref", "--quiet", "HEAD") != default.replace(
                     "refs/remotes/origin/", "refs/heads/", 1)
@@ -92,6 +96,9 @@ def local_checkout_notice(project, evidence):
                 or inspect_checkout(root, project, branch, _read_git) != "attached"
                 or checkout_removal_hazard(project)):
             return ""
+        from agent_execution_capsule_state import atomic_write_json
+        from agent_publication_admission import PublicationAdmission
+
         refusal = PublicationAdmission.refusal(project, evidence, "git_write")
         # When Core is its own rules checkout, the fast-forward itself changes
         # the rules digest. Only notify for the exact verified tree at this tip.
