@@ -200,14 +200,9 @@ def transition_run(
     path = registry_path(project)
     with project_state_lock(project), state_lock(path):
         payload = _read_registry(path)
-        candidates = [
-            run for run in payload["runs"] if _matches_evidence(run, project, evidence_path)
-        ]
-        if run_id:
-            candidates = [run for run in candidates if run.get("run_id") == run_id]
-        if not candidates:
+        target = _latest_binding(payload["runs"], project, evidence_path, run_id)
+        if target is None:
             return None
-        target = candidates[-1]
         current_state = str(target.get("state") or "")
         if current_state in SETTLED_RUN_STATES:
             # A completed or cancelled run is historical evidence. A late
@@ -428,14 +423,9 @@ def resume_run_for_closeout(
     path = registry_path(project)
     with project_state_lock(project), state_lock(path):
         payload = _read_registry(path)
-        candidates = [
-            run for run in payload["runs"] if _matches_evidence(run, project, evidence_path)
-        ]
-        if run_id:
-            candidates = [run for run in candidates if run.get("run_id") == run_id]
-        if not candidates:
+        target = _latest_binding(payload["runs"], project, evidence_path, run_id)
+        if target is None:
             return None
-        target = candidates[-1]
         if target.get("state") not in RESUMABLE_FOR_CLOSEOUT_RUN_STATES:
             return None
         if not _canonical_evidence_available(project, target):
@@ -816,6 +806,26 @@ def latest_run_id(project: Path, evidence_path: Path) -> str | None:
         return str(matches[-1]["run_id"]) if matches and matches[-1].get("run_id") else None
 
 
+def _latest_binding(
+    runs: list[dict[str, Any]], project: Path, evidence_path: Path, run_id: str | None,
+) -> dict[str, Any] | None:
+    """Resolve the requested path once per locked registry read, never across writes."""
+    key = None
+    latest = None
+    for run in runs:
+        recorded = str(run.get("evidence_key") or "")
+        if recorded:
+            if key is None:
+                key = _evidence_key(project, evidence_path)
+            if recorded != key:
+                continue
+        elif not _matches_evidence(run, project, evidence_path):
+            continue
+        if not run_id or run.get("run_id") == run_id:
+            latest = run
+    return latest
+
+
 def registered_run(
     project: Path,
     evidence_path: Path,
@@ -828,13 +838,8 @@ def registered_run(
     if _registry_unreadable(path):
         return None
     with project_state_lock(project), state_lock(path):
-        matches = [
-            run
-            for run in _read_registry(path)["runs"]
-            if _matches_evidence(run, project, evidence_path)
-            and (not run_id or run.get("run_id") == run_id)
-        ]
-        return dict(matches[-1]) if matches else None
+        match = _latest_binding(_read_registry(path)["runs"], project, evidence_path, run_id)
+        return dict(match) if match is not None else None
 
 
 def active_run_conflict(
