@@ -132,14 +132,18 @@ def publication_hold(
     if depth >= 3 or wrappers > 4:
         return "unreadable"
     command = without_passive_heredocs(command)
-    read = read_substitutions(
-        command, lambda body: publication_hold(body, depth + 1, root, cwd, wrappers), "publishes"
-    )
-    if read is None:
-        return "unreadable"
-    command, verdict = read
-    if verdict == "publishes":
-        return "publishes"
+    verdict = ""
+    # Only $(...) can change this pass. The segment reader below still
+    # checks backticks, process substitution, redirects and wrappers.
+    if "$(" in command:
+        read = read_substitutions(
+            command, lambda body: publication_hold(body, depth + 1, root, cwd, wrappers), "publishes"
+        )
+        if read is None:
+            return "unreadable"
+        command, verdict = read
+        if verdict == "publishes":
+            return "publishes"
     segments = raw_command_segments(command, drop_redirect_targets=True)
     if segments is None:
         return "unreadable"

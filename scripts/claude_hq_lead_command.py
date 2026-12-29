@@ -24,7 +24,6 @@ import shlex
 import shutil
 from pathlib import Path
 
-from agent_project_search import load_registry, registry_project_path
 from claude_bash_moru_scripts import allowlisted_cli_args
 from claude_bash_readonly import _is_hq_lead_cli, _trusted_installed_executable
 from claude_bash_syntax import (
@@ -391,6 +390,12 @@ def _leader_root(raw: str, cwd: Path | None) -> Path | None:
             current = cwd.resolve(strict=True)
             if _current_checkout(project, current):
                 return project if leader_project(os.environ, current) == project else None
+        # Only cross-checkout leader claims need the discovery registry.
+        # A missing reader must not grant an HQ exemption.
+        try:
+            from agent_project_search import load_registry, registry_project_path
+        except ImportError:
+            return None
         for entry in load_registry().get("projects", []):
             path = registry_project_path(entry)
             if path is not None and path.resolve() == project:
