@@ -252,6 +252,13 @@ possible process signals, build or test invocations and foreground CLI
 workers. A match replays the entire input once, including earlier stages
 of a compound command. Python owns the verdict and any denial lesson.
 
+An occurrence of `kill` inside literal `skill` can pass the signal check
+only if it accounts for every normalized match and every stage starts with
+a known direct program. Shells, wrappers, substitutions and uncertain quoting
+still replay. A standalone dot at the end or before a separator has no
+script operand. A following filename, even across a newline, still needs
+worker inspection. These exceptions leave the other guards in place.
+
 With a session ID, check the working directory selected for the callback
 and up to eleven parents. An HQ owner marker or an uncertain lookup
 requires Python, which knows the leader's narrower allowlist. The bound
@@ -293,6 +300,10 @@ the submitted command.
   separate exits. Replay those possibilities. Mutation and unknown effect
   follow the same activity path once isolation and entry succeed. The unknown
   effect explanation matters when policy or entry fails, which Python handles.
+  A leading `python3 -c` can preserve newlines in a single quoted operand.
+  Bound compounds reuse the checked Git listing, ancestry and revision
+  queries and numeric sed print ranges. A formatted Git stash listing
+  uses the reader path with one bounded format option.
 * Steps 11–12. Check the command directory, then the writable segments'
   operands, including values after `=`, embedded slash candidates before and
   after quote removal, environment variables and home paths. Follow links
@@ -320,7 +331,55 @@ the submitted command.
   Never replay after a write starts. A later call can repair a missing index
   entry without replacing a peer's bytes.
 
-### Replay evidence
+### Bash replay comparison against `2817a0d3`
+
+Rebuild the 24-hour window ending 2026-12-29 10:15 UTC from execution
+records in sorted file order, Claude Bash first and Codex CommandExecution
+second. Shuffle with seed 836128 and keep the first 1,774 distinct nonblank
+alias and command pairs. Freeze their order for both builds. Use only
+aggregate results. The earlier sample below was unavailable. This rebuild
+gave a different baseline, so compare only the same rows across builds.
+
+The first declining check and the Python result split the 1,002 replays
+as follows. Only silent calls were eligible.
+
+| First decline | Silent | Denied | Note | Newly native |
+| --- | ---: | ---: | ---: | ---: |
+| Raw command guard | 284 | 17 | 1 | 68 |
+| Other program | 152 | 17 | 0 | 0 |
+| Git | 101 | 0 | 0 | 5 |
+| Heredoc | 89 | 5 | 0 | 0 |
+| Worker check | 46 | 2 | 0 | 16 |
+| Python program | 35 | 0 | 0 | 0 |
+| File descriptor | 34 | 4 | 0 | 0 |
+| Sed | 33 | 0 | 0 | 7 |
+| Multiline operand | 24 | 2 | 0 | 4 |
+| Other checks | 146 | 10 | 0 | 0 |
+| Total | 944 | 57 | 1 | 100 |
+
+Run the paired callback procedure below in both layouts. On macOS ARM64
+the local release completed 872 of 1,774 calls in each, up from 772
+(43.52% to 49.15%, a gain of 5.64 percentage points before rounding).
+All previous native completions remained native. There were 645 reads
+and 227 silent non-reads, including 54 compounds. Claude supplied 113
+reads and 22 of 266 silent non-reads, Codex 532 reads and 205 of 575
+silent non-reads. All 3,548 pairs matched in streams, exit status and
+effects. The other 902 calls per layout, including 57 denials and one
+note, replayed before effects. Linux and installed behavior remain open.
+
+Use the release launcher test binary with
+`python3 -B tests/native_bound_scope_differential.py BINARY`. Run
+`--guards --count 25000 --part N` for parts 0–7 across both aliases,
+absent and writable runs, ordinary and leader sessions. Check termination,
+build, foreground CLI, visible worker and leader policy even for compounds.
+Of 200,000 cases, 18,307 passed the read checks and none hid a Python
+guard. All 100,000 leader cases replayed. Run
+`--chains --count 12500 --part N` for parts 0–15. Of 200,000 scope
+comparisons, 58,748 matched and 141,252 replayed. With
+`--sample SAMPLE --parts 1`, 758 matched and 1,016 replayed.
+Neither scope run had a mismatch.
+
+### Earlier replay evidence
 
 Use the fixed-cwd sample below without excluding words or path locations.
 Run the two hook-app profiles against an isolated HOME and the same absolute

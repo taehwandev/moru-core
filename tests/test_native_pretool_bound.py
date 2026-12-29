@@ -14,6 +14,41 @@ SUPERVISOR = "python3 tools/agent_shell_run.py start --name local -- "
 
 
 class BoundScope(unittest.TestCase):
+    def test_stash_display_stays_a_listing(self):
+        for runtime in edits.RUNTIMES:
+            g, flags = checkout(self, runtime)
+            g.parity(bash(g, "git stash list --format='%gd %gs' | head"), native=True, **flags)
+            for tail in ("drop --format=%gd", "list --format=", "list --format=%gd --out=bad",
+                         "list --format=" + "x" * 257, "list --format=%gd+%gs",
+                         "list --format=%gd && git stash clear", "list --format=$(pwd)"):
+                g.check_path(bash(g, "git stash " + tail), **flags)
+
+    def test_reader_stages_keep_the_activity_contract(self):
+        for runtime in edits.RUNTIMES:
+            g, flags = checkout(self, runtime, "linked")
+            for command in (
+                "git rev-list --count main..HEAD && probe result",
+                "git merge-base --is-ancestor main HEAD || probe result",
+                "git ls-tree -r --name-only HEAD | probe result",
+                "git ls-files --stage | probe result",
+                "probe result | sed -n '1,12p'",
+                "sed -n 1,20p src/model.rs && probe result",
+            ):
+                with self.subTest(runtime=runtime, command=command):
+                    g.effects(bash(g, command), **flags)
+            (g.project / "alias").symlink_to(g.source)
+            for command in (
+                "git rev-list --count --out=out HEAD && probe result",
+                "git merge-base --is-ancestor --exec=tool HEAD || probe result",
+                "git ls-tree -r --name-only HEAD --textconv | probe result",
+                "git ls-files --stage -Otool | probe result",
+                "probe result | sed -n '1,12w out'", "probe result | sed -n '1,12p;w out'",
+                "sed -n 1,20p src/model.rs -i && probe result",
+                "sed -n 1,20p alias && probe result", "sed -n 10,1p src/model.rs && probe result",
+            ):
+                with self.subTest(runtime=runtime, command=command):
+                    g.check_path(bash(g, command), **flags)
+
     def test_both_runtimes_and_checkout_types(self):
         for runtime in edits.RUNTIMES:
             for layout in ("linked", "active"):

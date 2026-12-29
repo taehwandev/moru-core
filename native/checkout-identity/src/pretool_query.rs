@@ -182,6 +182,17 @@ fn git_query(rest: &[&str], cwd: &Path, local: bool) -> Option<&'static str> {
         | ["worktree", "list", "--porcelain" | "-v" | "--verbose"]
         | ["worktree", "list", "--porcelain", "-z"] => Some("git"),
         ["status", args @ ..] if status_args(args) => Some("git"),
+        ["stash", "list", format]
+            if format.strip_prefix("--format=").is_some_and(|value| {
+                !value.is_empty()
+                    && value.len() <= 256
+                    && value
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"% :,_-./".contains(&b))
+            }) =>
+        {
+            Some("git")
+        }
         ["reflog", "show"]
         | ["stash", "list"]
         | ["remote", "-v"]

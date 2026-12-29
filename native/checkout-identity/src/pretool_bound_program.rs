@@ -139,6 +139,22 @@ impl Program {
             {
                 Some("unknown")
             }
+            "sed" if matches!(args, ["-n", range, ..] if range.contains(',')) => {
+                // Verify the program as a stdin filter and inspect each
+                // literal input separately without joining quoted filenames.
+                let range = args[1];
+                if !range
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || b",p".contains(&b))
+                {
+                    return None;
+                }
+                crate::pretool_files::FileQuery::stdin_filter(&format!("sed -n {range}"))?;
+                for path in &args[2..] {
+                    crate::pretool_files::FileQuery::input(cwd, path, false)?;
+                }
+                Some("read_only")
+            }
             "git" | "sed" | "sort" | "find" | "uniq" | "awk"
                 if argv.iter().all(|s| {
                     s.bytes()
@@ -152,7 +168,17 @@ impl Program {
                     }
                     if !matches!(
                         tail.first(),
-                        Some(&"status" | &"log" | &"diff" | &"show" | &"rev-parse")
+                        Some(
+                            &"status"
+                                | &"log"
+                                | &"diff"
+                                | &"show"
+                                | &"rev-parse"
+                                | &"rev-list"
+                                | &"merge-base"
+                                | &"ls-files"
+                                | &"ls-tree"
+                        )
                     ) {
                         return None;
                     }
