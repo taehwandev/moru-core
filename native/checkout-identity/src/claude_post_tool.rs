@@ -7,6 +7,8 @@ mod active;
 pub(crate) use active::Opening;
 #[path = "claude_post_idle.rs"]
 mod idle;
+#[path = "claude_post_non_runner.rs"]
+mod non_runner;
 #[path = "claude_post_target.rs"]
 mod target;
 use crate::{
@@ -24,13 +26,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub(super) fn observe(raw: &[u8], sources_current: impl FnOnce() -> bool) -> Option<bool> {
+pub(super) fn observe(raw: &[u8], verify_sources: impl FnOnce(bool) -> bool) -> Option<bool> {
     let text = std::str::from_utf8(raw).ok()?;
     let payload = PythonJson::parse_with_diagnostic(text, Some(640), None).ok()??;
     let tool = payload["tool_name"].as_str().unwrap_or_default();
     match payload["hook_event_name"].as_str()? {
         "SessionStart" if payload["source"].as_str()? == "compact" => {
-            return sources_current().then_some(true)
+            return verify_sources(false).then_some(true)
         }
         "PostToolUse" => {}
         "PostToolUseFailure" => {
@@ -47,6 +49,7 @@ pub(super) fn observe(raw: &[u8], sources_current: impl FnOnce() -> bool) -> Opt
         }
         _ => return None,
     }
+    let sources_current = || verify_sources(tool == "Bash");
     if matches!(tool, "Read" | "Grep" | "Glob") {
         return sources_current().then_some(true);
     }
@@ -68,6 +71,7 @@ pub(super) fn observe(raw: &[u8], sources_current: impl FnOnce() -> bool) -> Opt
     if !non_test(command)
         && !crate::observed_test_runners::excludes_tests(command)
         && !non_runner_chain(command)
+        && !non_runner::excludes(command)
     {
         return idle::unbound(&payload, session, sources_current);
     }
@@ -273,7 +277,10 @@ mod tests {
     fn edits_decline_without_source_io_and_observations_require_it() {
         for tool in ["Edit", "Write", "MultiEdit", "NotebookEdit"] {
             let input = format!(r#"{{"hook_event_name":"PostToolUse","tool_name":"{tool}"}}"#);
-            assert_eq!(observe(input.as_bytes(), || panic!("hashed sources")), None);
+            assert_eq!(
+                observe(input.as_bytes(), |_| panic!("hashed sources")),
+                None
+            );
         }
         for command in [
             "python3 -B -m unittest test_fixture",
@@ -285,7 +292,7 @@ mod tests {
                 "session_id": "example", "tool_input": {"command": command},
             });
             assert_eq!(
-                observe(input.to_string().as_bytes(), || panic!("hashed sources")),
+                observe(input.to_string().as_bytes(), |_| panic!("hashed sources")),
                 None
             );
         }
@@ -296,7 +303,8 @@ mod tests {
             })
             .to_string();
             let mut checked = false;
-            let outcome = observe(input.as_bytes(), || {
+            let outcome = observe(input.as_bytes(), |bash| {
+                assert_eq!(bash, tool == "Bash");
                 checked = true;
                 false
             });

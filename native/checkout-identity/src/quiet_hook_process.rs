@@ -28,7 +28,13 @@ pub(crate) fn run(launcher: &OsString, args: &[OsString]) -> i32 {
         [name] if name == "claude-continuation-hook" => {
             let adapter = "claude-continuation-hook";
             return bounded_callback(launcher, args, adapter, |raw| {
-                claude_post_tool::observe(raw, || CallbackGuard::root(launcher, adapter).is_some())
+                claude_post_tool::observe(raw, |bash| {
+                    if bash {
+                        CallbackGuard::bash_post_ready(launcher)
+                    } else {
+                        CallbackGuard::root(launcher, adapter).is_some()
+                    }
+                })
             });
         }
         [name, event] if name == "claude-continuation-hook" && event == "session-start" => {

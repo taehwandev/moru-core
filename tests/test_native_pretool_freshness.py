@@ -45,13 +45,13 @@ class ImportContractTests(unittest.TestCase):
             self.assertEqual(set(sources) - {"scripts/unrelated.py"},
                              contract._closure(root, sources, "scripts/claude_pretool_gate.py", {}))
             (root / "scripts/policy/lazy.py").write_text("__import__(target)")
-            for script in ("codex_pretool_gate", "claude_prompt_hook", "agent_mailbox_hook",
+            for script in ("codex_pretool_gate", "claude_continuation_hook", "claude_prompt_hook", "agent_mailbox_hook",
                            "support/codex_statusline_setup",
                            "claude_statusline", "agy_statusline", "grok_statusline"):
                 (root / "scripts" / f"{script}.py").write_text("import claude_pretool_gate")
             rows = []
             contract.emit_membership(root, pretool_contract(root)[0], rows)
-            self.assertEqual(8, len(rows))
+            self.assertEqual(9, len(rows))
             self.assertTrue(all(row.endswith("= SOURCES;") for row in rows))
 
 
@@ -133,6 +133,35 @@ class NativePretoolFreshnessTests(FreshnessFixture):
             # Invalid JSON emits a warning and normally records a wall-clock
             # lesson. Use the built-in no-user-store test mode for this case.
             self.compare(alias, b" {bad json\n", MORU_UNDER_UNITTEST="1", MORU_STATE_HOME="")
+
+    def test_bash_post_source_closure_and_import_shadow(self):
+        alias = "claude-continuation-hook"
+        state = self.project / ".moru"
+        for name in (".state.lock.lock", ".run-registry.json.lock", "run-registry.json"):
+            path = state / name
+            self.addCleanup(path.unlink, missing_ok=True)
+            path.write_bytes(b'{"schema_version": 1, "runs": []}' if name.endswith(".json") else b"")
+        self.change("figma-handoff/figma_parse.py")
+        for event in ("PostToolUse", "PostToolUseFailure"):
+            payload = request(self.project, hook_event_name=event)
+            self.assert_route(alias, payload, native=True)
+            self.assertEqual(SILENT, self.compare(alias, payload)[0])
+            self.assert_route(alias, dict(payload, tool_name="Read"), native=False)
+        for name in ("claude_continuation_hook.py", "agent_observed_tests.py",
+                     "agent_runtime_session.py", "support/launcher_python.py"):
+            source = self.source / "scripts" / name
+            old, stamp = source.read_bytes(), source.stat()
+            try:
+                source.write_bytes(old.replace(b'"""', b"'''", 2))
+                os.utime(source, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+                self.assert_route(alias, payload, native=False)
+            finally:
+                source.write_bytes(old)
+        self.assert_route(alias, payload, native=True)
+        shadow = self.source / "scripts" / "shlex.py"
+        self.addCleanup(shadow.unlink)
+        shadow.touch()
+        self.assert_route(alias, payload, native=False)
 
     def test_codex_wrapper_drift_is_entry_specific(self):
         self.change("codex_pretool_gate.py")

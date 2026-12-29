@@ -26,6 +26,15 @@ impl CallbackGuard {
         selected
     }
 
+    pub(crate) fn bash_post_ready(launcher: &OsStr) -> bool {
+        validate(
+            launcher,
+            "claude-continuation-hook",
+            &mut None,
+            contract::CLAUDE_POST_BASH,
+        )
+    }
+
     pub(crate) fn prompt_root(launcher: &OsStr, runtime: &str) -> Option<PathBuf> {
         let sources = match runtime {
             "claude" => contract::CLAUDE_PROMPT,

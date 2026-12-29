@@ -381,6 +381,7 @@ def emit_membership(root, sources, rows):
     edges = {}
     for name, entry in (
         ("CLAUDE_PRETOOL", "scripts/claude_pretool_gate.py"),
+        ("CLAUDE_POST_BASH", "scripts/claude_continuation_hook.py"),
         ("CODEX_PRETOOL", "scripts/codex_pretool_gate.py"),
         ("CLAUDE_PROMPT", "scripts/claude_prompt_hook.py"),
         ("CODEX_PROMPT", "scripts/agent_mailbox_hook.py"),
