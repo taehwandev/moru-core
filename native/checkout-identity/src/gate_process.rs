@@ -3,13 +3,14 @@
 //! verification: isolated dual-run parity and rejection checks.
 #[path = "gate_binding.rs"]
 mod binding;
+#[path = "gate_session.rs"]
+mod session;
 #[path = "gate_state.rs"]
 mod state;
 #[path = "finish_test_gate_validator.rs"]
 mod tests_gate;
 use crate::{
-    next_process::session::NextSession, pretool_guard::CallbackGuard,
-    runtime_identity::RuntimeIdentity,
+    next_process::session::NextSession, pretool_guard::CallbackGuard, python_text::PythonText,
 };
 use serde_json::{json, Value};
 use std::{env, ffi::OsString, path::Path, time::Instant};
@@ -142,23 +143,12 @@ impl Request {
 
 pub(crate) fn run(launcher: &OsString, args: &[OsString]) -> Option<i32> {
     let start = Instant::now();
-    for (key, _) in env::vars_os() {
-        let key = key.to_str()?;
-        if key.starts_with("GIT_")
-            || (key.starts_with("MORU_") && !matches!(key, "MORU_HOME" | "MORU_LAUNCHER_BACKEND"))
-        {
-            return None;
-        }
-    }
+    let (runtime, id) = session::Session::current()?;
     let root = CallbackGuard::root(launcher, "git")?;
     let project = env::current_dir().ok()?;
-    let (runtime, id) = RuntimeIdentity::current()??;
-    if runtime != "codex" || id != env::var("CODEX_THREAD_ID").ok()? {
-        return None;
-    }
     let path = NextSession::discover_for(&project, runtime, &id)??;
     let request = Request::parse(args, &project, &root, &path)?;
-    let prepared = state::Transaction::prepare(&project, &root, &path, &id, &request)?;
+    let prepared = state::Transaction::prepare(&project, &root, &path, (runtime, &id), &request)?;
     Some(prepared.commit(request, start))
 }
 
@@ -186,7 +176,7 @@ fn skills(route: &Value) -> Option<Vec<String>> {
 }
 
 fn valid_text(s: &str) -> bool {
-    s.trim() == s && s.is_ascii() && s.len() <= 8192 && !s.contains(char::is_control)
+    s.trim_matches(PythonText::whitespace) == s && s.chars().count() <= 8192
 }
 fn plain(name: &str) -> bool {
     matches!(

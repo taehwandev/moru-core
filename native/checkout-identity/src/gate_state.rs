@@ -34,7 +34,7 @@ pub(super) struct Transaction {
 fn pretty(mut v: Value) -> Option<String> {
     v.sort_all_objects();
     let bytes = serde_json::to_string_pretty(&v).ok()?;
-    bytes.is_ascii().then(|| bytes + "\n")
+    Some(crate::python_text::PythonText::escape_json_unicode(&bytes) + "\n")
 }
 
 fn replace(dir: &File, name: &str, bytes: &str) -> io::Result<()> {
@@ -47,7 +47,7 @@ impl Transaction {
         project: &Path,
         root: &Path,
         path: &Path,
-        id: &str,
+        identity: (&str, &str),
         req: &Request,
     ) -> Option<Self> {
         let folder = path.parent()?;
@@ -96,7 +96,7 @@ impl Transaction {
         if matches.next().is_some() {
             return None;
         }
-        let b = Binding::verify(project, root, path, id, run, &ledger, &packet)?;
+        let b = Binding::verify(project, root, path, identity, run, &ledger, &packet)?;
         let drift = Binding::drift(project, root, &packet["drift"]["required_docs_sha256"])?;
         if preflight != Binding::read(path)? {
             return None;
@@ -106,7 +106,7 @@ impl Transaction {
             && drift["project"]["worktree_signature"]
                 != "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         {
-            return None;
+            Binding::prose_preview(project)?;
         }
         let mut states = json!({});
         for key in ["project", "rules"] {

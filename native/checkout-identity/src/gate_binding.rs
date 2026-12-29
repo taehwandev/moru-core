@@ -49,6 +49,53 @@ impl Binding {
         ))
     }
 
+    // Only prove an empty advisory. Source edits, custom rules and over-25-path
+    // notices need the full Python preview.
+    pub(super) fn prose_preview(project: &Path) -> Option<()> {
+        for name in [".agents/structure-rules.json", ".moru/structure-rules.json"] {
+            if !matches!(project.join(name).symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+            {
+                return None;
+            }
+        }
+        let (rules, status) = Git::git(
+            project,
+            &["ls-tree", "HEAD", "--", ".agents/structure-rules.json"],
+            512,
+        )?;
+        if status != 0 || !rules.is_empty() {
+            return None;
+        }
+        let (raw, status) = Git::git(
+            project,
+            &[
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--no-renames",
+                "--untracked-files=all",
+            ],
+            65536,
+        )?;
+        let records = std::str::from_utf8(&raw).ok()?.strip_suffix('\0')?;
+        if status != 0 || records.split('\0').count() > 25 {
+            return None;
+        }
+        for row in records.split('\0') {
+            let name = row.get(3..)?;
+            if !matches!(row.get(..3)?, " M " | "M  " | "A  " | "?? ")
+                || !name
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"_./-".contains(&c))
+                || !matches!(Path::new(name).extension()?.to_str()?, "md" | "mdx")
+                || !project.join(name).symlink_metadata().ok()?.is_file()
+            {
+                return None;
+            }
+        }
+        Some(())
+    }
+
     pub(super) fn ignored(project: &Path, folder: &Path) -> Option<bool> {
         let path = folder.join("continuation.json");
         Some(Git::git(project, &["check-ignore", "-q", "--", path.to_str()?], 128)?.1 == 0)
@@ -225,7 +272,7 @@ impl Binding {
         project: &Path,
         root: &Path,
         path: &Path,
-        id: &str,
+        identity: (&str, &str),
         run: &Value,
         ledger: &Value,
         packet: &Value,
@@ -234,7 +281,9 @@ impl Binding {
         let p: Value = serde_json::from_str(&bytes).ok()?;
         let rid = path.parent()?.file_name()?.to_str()?;
         let relative = path.strip_prefix(project).ok()?.to_str()?;
-        let session = json!({"runtime":"codex","session_id":id});
+        let (runtime, id) = identity;
+        super::session::Session::settled(path, &p, runtime, id)?;
+        let session = json!({"runtime":runtime,"session_id":id});
         let class = &p["route"]["request_classification"];
         let envelope = &class["intent_envelope"];
         let generation = run["resume_generation"].as_u64()?;
