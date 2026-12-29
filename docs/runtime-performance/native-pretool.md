@@ -190,8 +190,8 @@ Process cleanup and macOS time need OS metadata access where a sandbox blocks
 those read-only queries. Raw data is ignored `.moru/performance/native-pretool.json`;
 artifacts/receipts are ignored `.moru/native/`. Source integration, actual local
 activation and a future portable release require separate readbacks. Revert
-this unit or select Python to restore legacy callbacks. Complex and write
-callbacks still require Python during this stage.
+this unit or select Python to restore legacy callbacks. The cases below extend
+this earlier query path to ordinary activity on a bound run.
 
 ## Bound Bash decisions for units 20 and 24
 
@@ -208,7 +208,7 @@ The file effects column excludes diagnostic and denial records listed below.
 
 | Step | Inputs and checks, in order | Possible result | File effects |
 | --- | --- | --- | --- |
-| 1. Callback | Alias, source binding, original bytes, event and tool. Python `main` reads JSON. | Native query or local script return, otherwise replay original input once. Blank or non-object input passes in Python. Malformed JSON warns. | Existing native script activity described below. |
+| 1. Callback | Alias, source binding, original bytes, event and tool. Python `main` reads JSON. | Native query or bound activity return, otherwise replay original input once. Blank or non-object input passes in Python. Malformed JSON warns. | Bound activity described below. |
 | 2. Entry | Auto-start setting, runtime, tool, session and cwd. Clear pending output. For Codex use the newest matching execution in the bounded transcript tail. | Probe when enabled. A missing eligible writable entry can start and retry after the first decision. An active binding needs no new start. | A successful start writes workflow state. |
 | 3. Process **Text** | Enabled Bash guard strips passive heredocs and checks broad process termination. | Deny unsafe termination. | None |
 | 4. Runner | Unless `MORU_SHELL_RUN_DIR` is set, `agent_build_guard.shell_kind` checks words, wrappers, shell bodies, active heredocs, substitutions and queue lane. Select the shell. | Queue a denial with separate runner instructions for a single test or a queued build or suite. No elapsed-time cutoff. Continue checking the original command. | No job starts. |
@@ -243,14 +243,122 @@ decisions use a Claude policy note or Codex approval state and denial until
 approval. A transcript can suppress a repeated note.
 A silent result alone cannot prove that the two activity files were written.
 
-Python takes `.moru/.state.lock.lock` then `.moru/.run-registry.json.lock`
-for a registry snapshot. It releases lookup locks before recording activity. The existing Rust
-two-word script case requires a proven source, checkout, binding, empty claims
-and safe record paths. It holds both existing locks through revalidation and
-writes. Other commands retain the Python path. No command text is executed
-during classification.
+### Guards shared by Bash reads and bound commands
 
-### Non-read coverage screen
+Both aliases screen the full command before choosing a reader or looking
+up a writable run. A lookup can be a read to the kind classifier while
+another Python guard follows the wrapper into its arguments. Rust defers
+possible process signals, build or test invocations and foreground CLI
+workers. A match replays the entire input once, including earlier stages
+of a compound command. Python owns the verdict and any denial lesson.
+
+With a session ID, check the working directory selected for the callback
+and up to eleven parents. An HQ owner marker or an uncertain lookup
+requires Python, which knows the leader's narrower allowlist. The bound
+path confirms the same directory and checks for the marker under lock
+before recording activity. The source checks for both aliases include
+the four Python guards and the queue classifier.
+
+On a local macOS ARM64 build, 170 distinct commands plus three repeated
+with a leader marker exposed 173 silent passes for Claude and 160 for Codex
+before the fix. Python only holds foreground CLI workers for Claude. After
+the fix all 346 alias comparisons matched, as did 21 additional variants
+in both ordinary and leader sessions for each alias (84 comparisons).
+`test_native_pretool_guards` checks exact replay, neighboring native reads,
+absent and active runs, linked checkouts and Codex transcript selection.
+
+### Native completion on a bound run
+
+A projection of steps 8–12 is useful only when the whole callback can finish.
+The process keeps the original bytes until every guard has passed. The existing
+query owner runs first where applicable. The second path covers a main session
+in a canonical checkout on a permitted topic with required workflow entry.
+Codex must confirm the same directory from its transcript. Neither alias runs
+the submitted command.
+
+* Steps 3–7. Check the process signal on normalized input. Inspect program
+  positions for builds, tests and workers, including script and wrapper forms.
+  Replay when a worker, leader, runner replacement or closeout delivery could
+  apply. Exclude background requests, agent IDs, conflicting environment
+  settings and unsupported payloads. A settings or credential word alone
+  changes no verdict. Stage advice needs a Git stage or commit segment.
+  The optional step 28 Bash firewall checks secret environment references.
+  Replay a match before writing because Python applies it after inner effects.
+* Steps 8–10. Split quoted arguments and operators, including pipelines,
+  conditionals and line breaks. Resolve a leading `cd … &&`, normalize proven
+  scratch redirects, then apply leading Git `-C` directories in order. Check
+  executable identities and the Python script in the relevant directories.
+  A read can exclude its operands or end the callback without activity.
+  Start, runtime control, bootstrap, HQ, scratch helper and removal have
+  separate exits. Replay those possibilities. Mutation and unknown effect
+  follow the same activity path once isolation and entry succeed. The unknown
+  effect explanation matters when policy or entry fails, which Python handles.
+* Steps 11–12. Check the command directory, then the writable segments'
+  operands, including values after `=`, embedded slash candidates before and
+  after quote removal, environment variables and home paths. Follow links
+  before walking missing parents. Check policy, project versus global state,
+  home configuration and the first 8,192 characters of opt-in documents.
+  Prefer the nearest opted-in Git root to a plain marker. An external path
+  without another governed owner is eligible. A second owner, unresolved
+  expansion requiring declared and primary roots, ambiguous temporary
+  checkout, loop or unreadable path needs Python. No guessed root is used.
+* Steps 13–23. Exclude cleanup, protected branches and overrides, stage
+  actions, unsafe Git options and extended project policies. Follow publication
+  through the supported shell runner payloads. Replay other wrappers, uploads,
+  substitutions, unparsed text and any case needing a note, settlement,
+  question or denial. The gate binds the full Python source contract.
+* Steps 24–27. Acquire the existing project state lock and then the registry
+  lock. Require a unique canonical session match, fresh generation-zero
+  writable evidence, matching fingerprints and no outstanding path claims.
+  Release the lookup locks to recheck scope and isolation. Acquire them again
+  in order and compare the selected row and evidence. An unrelated peer may
+  change state. Missing or busy locks go to Python to wait before any effect.
+  Python releases its lookup locks before recording activity. Rust holds
+  both through the prepared writes to avoid a stale admission. Bash consumes
+  no new-file budget or Edit checkpoint. Refresh the empty marker first,
+  append the UTF-8 project with LF only if absent, then return silent success.
+  Never replay after a write starts. A later call can repair a missing index
+  entry without replacing a peer's bytes.
+
+### Replay evidence
+
+Use the fixed-cwd sample below without excluding words or path locations.
+Run the two hook-app profiles against an isolated HOME and the same absolute
+fixture paths for normal and forced Python launches. Preserve the background
+flag and alternate the two launch orders. Restore files between each pair
+and prime timestamped denial lessons where needed. A Python trap separately
+requires a silent native completion with identical effects, or one replay of
+the original bytes with no prior effect. Check stdout, stderr, exit status,
+activity touches and resulting file bytes. Never execute the command.
+
+| macOS ARM64 local release | Compared | Silent non-reads | Native Claude | Native Codex | Native total | Compound among native | Differences |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Linked topic | 1,774 | 815 | 12/225 | 204/590 | 216 (26.50%) | 45 | 0 |
+| Primary topic | 1,774 | 815 | 12/225 | 204/590 | 216 (26.50%) | 45 | 0 |
+
+The shared guards reduced native completions from 227 to 216 of 815 silent
+non-reads. In each layout a further 611 reads completed natively, bringing
+the total to 827 of 1,774 calls (46.62%). Python handled the other 947.
+
+For each layout run `python3 -B tests/native_bound_replay.py SAMPLE LAYOUT`
+with `LAYOUT` set to `linked` or `active`. Use `--parts 18 --part N` for
+shorter runs and sum the counters across parts. This is one sample in two
+layouts. It establishes local parity on these fixtures. It gives no installed
+or Linux acceptance.
+
+For the scope differential pass the launcher unit test binary to
+`python3 -B tests/native_bound_scope_differential.py BINARY --part N --count 21000`
+for N from 0 to 15, then use `--sample SAMPLE --parts 1` on the frozen rows.
+Compare kind, effective and Git working directories, simplicity and ordered
+governed roots with Python, including the process, worker, runner and open
+publication guards. On generated inputs 234,848 projections matched and
+101,152 replayed. On recorded inputs 592 matched and 1,182 replayed.
+These projection counts include reads and multi-root results. They do not
+count as native completions. In an isolated build, removing one guard at a
+time made each of 43 corresponding replay checks fail. The Rust tests also
+change a claim between lookups and interrupt the activity pair.
+
+### Earlier non-read coverage screen at `16b2cd5d`
 
 A second sample used the first 1,774 unique calls from a seeded shuffle
 (836128) of Claude Bash and Codex CommandExecution events over the 24 hours
@@ -287,10 +395,10 @@ counts describe this design's exclusions. The fixed-cwd remainder
 includes 13 expansion candidates, 8 worker or shell matches, 19 possible
 stage hints, 39 runner or sub-run commands and 62 others in first-match order.
 This estimate precedes the remaining checks. Unknown effects alone did not exclude
-a command. Neither profile reached the minimum, so the non-read Rust grammar
-and authority boundary remain unchanged.
+a command. This screen did not reach the minimum. The current implementation above
+replaces the screen with checks of actual governed owners.
 
-### Python lookup cost and parity
+### Python lookup cost and parity at `16b2cd5d`
 
 On POSIX a bare executable keeps its basename through PATH lookup. Reject
 a non-Python name before searching for an interpreter. The digest exception
