@@ -77,6 +77,33 @@ def claiming_runs(project: Path) -> list[dict]:
 
 
 class AgentRunRegistryTests(unittest.TestCase):
+    def test_binding_resolution_is_local_to_one_locked_read(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            project = Path(directory).resolve()
+            state = project / ".moru"
+            state.mkdir()
+            evidence = state / "preflight.json"
+            first, second = state / "first", state / "second"
+            first.touch()
+            second.touch()
+            evidence.symlink_to(first)
+            key = agent_run_registry._binding_key
+            rows = [{"run_id": str(i), "evidence_key": key(project, first)} for i in range(300)]
+            rows.append({"run_id": "other", "evidence_key": key(project, second)})
+            registry_path(project).write_text(json.dumps({
+                "schema_version": agent_run_registry.SCHEMA_VERSION, "runs": rows,
+            }))
+            lookup = agent_run_registry.registered_run
+            with patch.object(agent_run_registry, "_binding_key", wraps=key) as resolve:
+                self.assertEqual("299", lookup(project, evidence)["run_id"])
+                self.assertEqual(1, resolve.call_count)
+                self.assertEqual("0", lookup(project, evidence, run_id="0")["run_id"])
+                evidence.unlink()
+                evidence.symlink_to(second)
+                self.assertIsNone(lookup(project, evidence, run_id="0"))
+                self.assertEqual("other", lookup(project, evidence)["run_id"])
+                self.assertEqual(4, resolve.call_count)
+
     def test_reads_never_scaffold_state_in_a_marker_only_directory(self) -> None:
         """A registry read against a directory with no runtime state must not
         create one.
