@@ -6,6 +6,24 @@ type: ai-generated
 
 # Native file-query pretool classification
 
+## Reader options in units 20 and 24
+
+Python checks shell syntax and each segment before returning a read verdict. The native subset requires known options and input positions.
+
+| Program | Native leading flags | Values and operands |
+| --- | --- | --- |
+| du | ahkmscHx | d takes a depth, t a threshold with optional k/M/G. Paths optional. |
+| df | ahikmHP | No option values. Paths optional. |
+| lsof | nPla | p takes a numeric PID. Paths optional. Device cache options replay. |
+| sort | nruhfVbg | Input paths or a pipeline. Python also rejects bundled o/T and abbreviations of output, temporary-directory and compress-program. |
+
+These rows allow repeated and combined short options. A value consumes the rest of the cluster or the next word. Decimal values are bounded at one million. After `--`, option-looking operands still replay. Unknown switches and misplaced values replay the entire command.
+Separate grammars retain argument order. Find takes literal roots then tests for type, name, path, depth, age, size or emptiness, boolean connectors, print and prune. Python rejects delete, fls and exec, ok or fprint prefixes. Ripgrep accepts N and attached numeric m alongside its existing switches. Sed stays limited to numeric print ranges. Git accepts qualified -C directories, --no-optional-locks, combined grep flags nliFEIw, two rev-parse tips and selected listing and diff modes. Python checks unsafe abbreviations and pager arguments before subcommand rules. Git configuration and remote checks remain in Python.
+
+Only literal locale, terminal, timezone and display assignments in `read_stage` pass. The only redirections are trailing descriptor duplication from stderr to stdout and discard to /dev/null with the existing extra-argument checks. Standalone assignments, computed values and heredocs replay. The classifier never interprets a script.
+
+Codex selects the matching transcript workdir first. Check the whole input for firewall, worker and removal effects, then verify each stage against possible directories, PATH and filesystem prefixes. A missing input cannot bypass a dangling sibling link. The launcher still needs fresh bound sources. Python resolves project roots and checks removal evidence before the read return. Active-run mutation checks and registry writes stay outside this native path.
+
 ## Scope and contract
 
 The next ordered increment expands the shared Claude/Codex pretool classifier.
