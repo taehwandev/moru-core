@@ -525,15 +525,19 @@
       "subject_exclusion": true,
       "required_priority": 40,
       "request_any": [
-        "\\b(?:photo-?real(?:istic|ism)?|live[- ]action)\\b.{0,35}\\b(?:videos?|images?|photos?|stills?|shots?|clips?|films?|footages?|frames?)\\b",
-        "\\b(?:videos?|images?|photos?|stills?|shots?|clips?|films?|footages?|frames?)\\b.{0,35}\\b(?:photo-?real(?:istic|ism)?|live[- ]action)\\b",
-        "(?:실사(?:풍)?|포토리얼).{0,24}(?:영상|비디오|이미지|사진|스틸|샷|클립|프레임)",
-        "(?:영상|비디오|이미지|사진|스틸|샷|클립|프레임).{0,24}(?:실사(?:풍)?|포토리얼)"
+        "(?<!non-)(?<!non )(?<!non)(?<!not )(?<!un)\\b(?:photo-?real(?:istic|ism)?|live[- ]action)\\b.{0,35}\\b(?:videos?|images?|photos?|stills?|shots?|clips?|films?|footages?|frames?)\\b",
+        "\\b(?:videos?|images?|photos?|stills?|shots?|clips?|films?|footages?|frames?)\\b.{0,35}(?<!non-)(?<!non )(?<!non)(?<!not )(?<!un)\\b(?:photo-?real(?:istic|ism)?|live[- ]action)\\b",
+        "(?<!비)(?<!비 )(?:실사(?:풍)?|포토리얼).{0,24}(?:영상|비디오|이미지|사진|스틸|샷|클립|프레임)",
+        "(?:영상|비디오|이미지|사진|스틸|샷|클립|프레임).{0,24}(?<!비)(?<!비 )(?:실사(?:풍)?|포토리얼)"
       ],
       "request_all": [
         [
           "\\b(?:ai|ai[- ]generated|generative|gen-?ai|prompts?|prompting|text[- ]to[- ]video|image[- ]to[- ]video|text[- ]to[- ]image|t2v|i2v|t2i|keyframes?|first[- ]frames?|cinematography|shot[- ](?:list|prompt|review)|frame[- ]review|directing|generat(?:e|ing|ed|ion))\\b",
-          "(?:AI|생성형|프롬프트|첫\\s*프레임|프레임\\s*검수|샷\\s*(?:프롬프트|검수|연출|생성)|촬영\\s*(?:디렉팅|연출|프롬프트)|(?:영상|비디오|이미지|사진|스틸|샷)\\s*(?:생성|제작))"
+          "\\b(?:create|creating|make|making)\\s+(?:an?\\s+)?(?:(?:ai|ai[- ]generated|generative|gen-?ai)\\s+)?(?:photo-?real(?:istic|ism)?|live[- ]action)\\s+(?:videos?|images?|photos?|stills?|shots?|clips?|films?|footages?|frames?)\\b",
+          "(?:AI|생성형|프롬프트|첫\\s*프레임|프레임\\s*검수|샷\\s*(?:프롬프트|검수|연출|생성)|촬영\\s*(?:디렉팅|연출|프롬프트)|(?:영상|비디오|이미지|사진|스틸|샷|클립)\\s*(?:을|를)?\\s*(?:생성|제작|만들))"
+        ],
+        [
+          "(?s)^(?!.*(?:\\b(?:ui|ux|upload(?:er|ing|ed|s)?|download(?:er|ing|ed|s)?|player|gallery|thumbnail|cropper|resiz(?:e|ing|ed)|compress(?:ion|ing)?|transcod(?:e|er|ing)|encod(?:e|er|ing)|ffmpeg|component|modal|layout|endpoint|api|storage|s3)\\b|업로드|다운로드|플레이어|재생기|갤러리|썸네일|컴포넌트|레이아웃|인코딩|트랜스코딩|리사이즈|크롭|파이프라인|(?:UI|화면|페이지|폼|모달|카드|버튼|기능)\\s*구현))"
         ]
       ],
       "doc_sets": ["photorealistic_ai_video_media"],

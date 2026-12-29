@@ -28,6 +28,9 @@ class PhotorealisticAiVideoRoutingTests(unittest.TestCase):
 
     def test_korean_and_english_photorealistic_ai_media_requests_require_entrypoint_only(self):
         cases = [
+            "실사 이미지 만들어줘",
+            "실사 영상 만들어 줘",
+            "Create a photorealistic image",
             "실사 AI 영상 샷 프롬프트와 프레임 검수",
             "실사 AI 이미지 생성 프롬프트 작성해줘",
             "생성형 실사 영상 첫 프레임 검수 및 보정",
@@ -73,6 +76,8 @@ class PhotorealisticAiVideoRoutingTests(unittest.TestCase):
             ("web", "Add hero banner image and CSS fade animation"),
             (None, "영상 썸네일 카드 레이아웃 패딩 조정"),
             (None, "실사 사진 업로드 폼과 썸네일 카드 구현"),
+            (None, "실사 AI 영상 업로드 UI 구현"),
+            ("web", "Build a photorealistic AI video upload UI"),
             ("web", "Upload and resize photorealistic product photos"),
             ("web", "Build a gallery page for photorealistic images"),
             # General code / backend / media processing
@@ -82,6 +87,8 @@ class PhotorealisticAiVideoRoutingTests(unittest.TestCase):
             ("server", "Parse video metadata JSON payload"),
             ("server", "영상 인코딩 파이프라인 오류 수정"),
             # Non-photorealistic / stylized / 2D / 3D / anime / illustration
+            (None, "비실사 이미지 생성"),
+            (None, "Generate non-photorealistic AI images"),
             (None, "Generate anime-style AI video clip"),
             (None, "애니메이션 스타일 AI 영상 프롬프트 작성"),
             (None, "Create pixel-art game sprite images with AI"),
@@ -97,6 +104,7 @@ class PhotorealisticAiVideoRoutingTests(unittest.TestCase):
             with self.subTest(platform=platform, request=request):
                 route = self.route(request, platform=platform)
                 self.assertNotIn(SKILL, route["required_docs"])
+                self.assertNotIn(SKILL, route["docs"])
 
     def test_skill_card_is_compact_english_and_provider_neutral(self):
         skill_text = (ROOT / SKILL).read_text(encoding="utf-8")
