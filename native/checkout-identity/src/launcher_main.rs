@@ -113,6 +113,7 @@ mod manifest_process;
 mod next_process;
 mod next_verification;
 mod observed_test_runners;
+mod operator_review;
 mod overhead_aggregate;
 mod overhead_cli;
 mod overhead_clock;
@@ -405,7 +406,7 @@ fn main() {
     if args.first().is_some_and(|arg| arg == "lessons-compact") {
         exit(completion_process::lesson_compaction_cli::LessonCompactionCli::run(&launcher, &args));
     }
-
+    operator_review::dispatch(&launcher, &args);
     if args.first().is_some_and(|a| a == "agent-mailbox") {
         finish(mailbox_status_process::MailboxStatusProcess::run(
             &launcher, &args,

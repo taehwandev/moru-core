@@ -71,7 +71,7 @@ The checkout unit is integrated as native source in local main. The common
 launcher bridge connects native ingress while retaining Python delegation for
 the remaining legacy commands. Two statusline entrypoints share a native
 renderer. Python branches remain in partially native pretool, quiet mailbox,
-quiet/settled Stop, next and prepared-status paths. Twenty-eight primary boundaries now have implementation
+quiet/settled Stop, next and prepared-status paths. All 33 primary boundaries now have implementation
 coverage, all involving native work (including partial entry/discovery,
 launcher, pretool, mailbox callback/CLI, Stop, next, status and work-card listing).
 The latest native extensions add no new timing claim; earlier measurements remain historical.
@@ -92,8 +92,8 @@ listed file on each call.
 The ancillary manifest checker and offline Figma validator engines add
 implementation coverage for units 36–37 and 40. The native session aggregation
 used by the overhead reporter adds partial supporting coverage for unit 46.
-The ledger records native implementation coverage for 79 of 84 units. Seventy-eight
-are partial and one needs revalidation. Another 4 are planned and one has an
+The ledger records native implementation coverage for 80 of 84 units. Seventy-nine
+are partial and one needs revalidation. Another 3 are planned and one has an
 unresolved external ownership boundary. The earlier
 [startup batch](runtime-performance/startup-paths.md) remains below the frequent-path
 20% target. The [mailbox batch](runtime-performance/mailbox-paths.md) reaches that
@@ -208,7 +208,7 @@ records whole-command measurements, slower paths and rejected candidates.
 | 20 | `scripts/claude_pretool_gate.py` | claude-pretool-gate | Partial native plain-query callback | Exact deferral/error/fallback parity; complex/write branches remain Python |
 | 21 | `scripts/claude_statusline.py` | claude-statusline | Shared native renderer on performance branch | Repeated-call latency with context/state/delivery correctness |
 | 22 | `scripts/claude_stop_gate.py` | claude-stop-gate | Partial native quiet/settled Stop | Quiet interruption of one settled active run is native. Preserve active continuation, legacy edits, indexed projects and mailbox ack |
-| 23 | `scripts/codex_operator_review.py` | operator-review | Python candidate | Permission and negative-authority regressions before latency |
+| 23 | `scripts/codex_operator_review.py` | operator-review | Partial native resolution CLI, Python pretool request | Session, expiry, standing approval, lock contention and no replay after writes |
 | 24 | `scripts/codex_pretool_gate.py` | codex-pretool-gate | Partial native plain-query callback | Codex metadata boundary and no-Python query execution; other branches retain Python |
 | 25 | `scripts/codex_stop_gate.py` | codex-stop-gate | Partial native quiet Stop | Exact active evidence/authority handling and mailbox ack through Python |
 | 26 | `scripts/project-discover.py` | project-discover | Partial native traversal/facts/root lookup; Python compatibility retained | Same formats/ranking/bounds/symlinks; native-only supported CLI |
