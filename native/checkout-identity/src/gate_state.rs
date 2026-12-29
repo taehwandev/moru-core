@@ -69,30 +69,7 @@ impl Transaction {
         // Probe the checkpoint lock without waiting under the claim locks.
         // Its actual transaction begins after ledger publication and output.
         let probe = State::lock(&folder.join(".checkpoint-transaction.lock"))?;
-        for item in fs::read_dir(folder).ok()? {
-            let item = item.ok()?;
-            if !matches!(
-                item.file_name().to_str()?,
-                "preflight.json"
-                    | "gate-evidence.json"
-                    | "continuation.json"
-                    | "timings.jsonl"
-                    | "compaction-user-words.json"
-                    | "required-docs-delivered.json"
-                    | "required-docs-delivered.json.lock"
-                    | "required-docs-payload-hash.json"
-                    | "sub-run-binding.json"
-                    | "sub-run-owner.claim"
-                    | "sub-run-rebind.claim"
-                    | ".sub-run-owner.claim.lock"
-                    | ".checkpoint-transaction.lock"
-                    | ".gate-evidence.json.lock"
-            ) || !item.file_type().ok()?.is_file()
-                || item.metadata().ok()?.nlink() != 1
-            {
-                return None;
-            }
-        }
+        Self::check_files(folder)?;
         let preflight = Binding::read(path)?;
         let current = Binding::read(&state.join("run-registry.json"))?;
         let mut registry: Value = serde_json::from_str(&current).ok()?;
@@ -103,7 +80,8 @@ impl Transaction {
         let mut ledger: Value = serde_json::from_str(&original).ok()?;
         let raw_packet = Binding::read(&folder.join("continuation.json"))?;
         let packet: Value = serde_json::from_str(&raw_packet).ok()?;
-        if raw_packet != packet.to_string()
+        if raw_packet.len() > 23 * 1024
+            || raw_packet != packet.to_string()
             || packet.as_object()?.len() != 10
             || packet["checkpoint"].as_object()?.len() != 5
         {
@@ -135,12 +113,11 @@ impl Transaction {
             states[key] = drift[key].clone();
             states[key].as_object_mut()?.remove("worktree_signature");
         }
-        let mut fields = req.fields.clone();
-        fields["execution_capsule_binding"] = json!(b.digest);
-        for (name, evidence) in &req.entries {
-            let mut entry = json!({"created_at":Binding::now()?,"gate":name,"status":"SUCCESS","source":"manual",
-              "evidence":evidence,"fields":fields});
-            if name == "tests" {
+        for mut entry in req.validated(&b.route, project, root)? {
+            entry["created_at"] = json!(Binding::now()?);
+            entry["fields"]["execution_capsule_binding"] = json!(b.digest);
+            let name = entry["gate"].as_str()?;
+            if matches!(name, "tests" | "source docs") {
                 entry["reuse_snapshot"] = json!({"schema_version":1,"project":project,"rules":root,"session":b.session,"states":states});
             }
             ledger["entries"].as_array_mut()?.push(entry);
@@ -179,6 +156,34 @@ impl Transaction {
             packet,
             timings,
         })
+    }
+
+    fn check_files(folder: &Path) -> Option<()> {
+        for item in fs::read_dir(folder).ok()? {
+            let item = item.ok()?;
+            if !matches!(
+                item.file_name().to_str()?,
+                "preflight.json"
+                    | "gate-evidence.json"
+                    | "continuation.json"
+                    | "timings.jsonl"
+                    | "compaction-user-words.json"
+                    | "required-docs-delivered.json"
+                    | "required-docs-delivered.json.lock"
+                    | "required-docs-payload-hash.json"
+                    | "sub-run-binding.json"
+                    | "sub-run-owner.claim"
+                    | "sub-run-rebind.claim"
+                    | ".sub-run-owner.claim.lock"
+                    | ".checkpoint-transaction.lock"
+                    | ".gate-evidence.json.lock"
+            ) || !item.file_type().ok()?.is_file()
+                || item.metadata().ok()?.nlink() != 1
+            {
+                return None;
+            }
+        }
+        Some(())
     }
 
     fn claim(state: &Path) -> Option<Vec<File>> {

@@ -16,8 +16,7 @@ use std::{env, ffi::OsString, path::Path, time::Instant};
 
 struct Request {
     batch: bool,
-    entries: Vec<(String, String)>,
-    fields: Value,
+    entries: Vec<(String, String, Value, String)>,
 }
 impl Request {
     fn parse(args: &[OsString], project: &Path, rules: &Path, evidence: &Path) -> Option<Self> {
@@ -61,84 +60,31 @@ impl Request {
             }
             record = items.remove(0);
         }
-        let name = record["gate"].as_str()?;
-        if name != "tests" {
-            let mut entries = Vec::new();
-            for item in std::iter::once(record).chain(items) {
-                let name = item["gate"].as_str()?;
-                let text = item["evidence"].as_str()?;
-                if item
+        let mut entries = Vec::new();
+        for item in std::iter::once(record).chain(items) {
+            let name = item["gate"].as_str()?;
+            let text = item.get("evidence").map_or(Some(""), Value::as_str)?;
+            let fields = item.get("fields").cloned().unwrap_or_else(|| json!({}));
+            let source = item.get("source").map_or(Some("manual"), Value::as_str)?;
+            if item.as_object()?.keys().any(|k| {
+                !matches!(
+                    k.as_str(),
+                    "gate" | "status" | "fields" | "evidence" | "source"
+                )
+            }) || item.get("status").is_some_and(|v| v != "SUCCESS")
+                || entries.iter().any(|(gate, _, _, _)| gate == name)
+                || !matches!(source, "manual" | "agent" | "codex" | "worker")
+                || !valid_text(text)
+                || fields
                     .as_object()?
-                    .keys()
-                    .any(|k| !matches!(k.as_str(), "gate" | "status" | "fields" | "evidence"))
-                    || item.get("fields").is_some_and(|v| v != &json!({}))
-                    || item.get("status").is_some_and(|v| v != "SUCCESS")
-                    || !matches!(name, "baseline" | "measure")
-                    || entries.iter().any(|(gate, _)| gate == name)
-                    || text.trim() != text
-                    || text.is_empty()
-                    || text.len() > 512
-                    || !text.is_ascii()
-                    || text.contains(char::is_control)
-                {
-                    return None;
-                }
-                entries.push((name.to_owned(), text.to_owned()));
+                    .values()
+                    .any(|v| !v.as_str().is_some_and(|s| valid_text(s) && !s.is_empty()))
+            {
+                return None;
             }
-            return Some(Self {
-                batch,
-                entries,
-                fields: json!({}),
-            });
+            entries.push((name.to_owned(), text.to_owned(), fields, source.to_owned()));
         }
-        if !items.is_empty() {
-            return None;
-        }
-        if record
-            .as_object()?
-            .keys()
-            .any(|k| !matches!(k.as_str(), "gate" | "status" | "fields" | "evidence"))
-            || record["gate"] != "tests"
-            || record.get("status").is_some_and(|s| s != "SUCCESS")
-        {
-            return None;
-        }
-        let evidence = record.get("evidence").map_or(Some(""), Value::as_str)?;
-        let fields = &record["fields"];
-        let check = fields["check"].as_str()?;
-        let result = fields["result"].as_str()?;
-        if fields.as_object()?.len() != 2
-            || [check, result, evidence].iter().any(|s| {
-                s.trim() != *s || !s.is_ascii() || s.len() > 512 || s.contains(char::is_control)
-            })
-            || ![
-                "python3 -m unittest ",
-                "cargo test ",
-                "pytest ",
-                "npm test ",
-            ]
-            .iter()
-            .any(|prefix| check.starts_with(prefix))
-            || !check
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b" -_./:".contains(&b))
-            || !result
-                .strip_suffix(" tests passed, exit 0")
-                .or_else(|| result.strip_suffix(" tests passed"))?
-                .parse::<u32>()
-                .is_ok_and(|n| n > 0)
-            || tests_gate::validate(
-                &json!({"evidence":format!("test/check run: {check}; result: {result}"),"fields":fields}),
-            )?["failures"]
-                != json!([])
-        {
-            return None;
-        }
-        Some(Self {
-            batch,
-            entries: vec![("tests".into(), evidence.into())],
-            fields: fields.clone(),
-        })
+        Some(Self { batch, entries })
     }
     fn output(&self, route: &Value, ledger: &Value) -> Option<(String, String)> {
         let first = &self.entries[0].0;
@@ -147,7 +93,7 @@ impl Request {
                 "gate-batch\n- {} gate evidence entries recorded",
                 self.entries.len()
             );
-            for (name, _) in &self.entries {
+            for (name, ..) in &self.entries {
                 h.push_str(&format!("\n- recorded gate: {name}"))
             }
             h
@@ -158,7 +104,7 @@ impl Request {
         if self
             .entries
             .iter()
-            .any(|(name, _)| !gates.iter().any(|g| g == name))
+            .any(|(name, ..)| !gates.iter().any(|g| g == name))
         {
             return None;
         }
@@ -169,7 +115,7 @@ impl Request {
                 .as_array()?
                 .iter()
                 .any(|e| e["gate"] == name)
-                && !self.entries.iter().any(|(n, _)| n == name)
+                && !self.entries.iter().any(|(n, ..)| n == name)
             {
                 remaining.push(name)
             }
@@ -180,10 +126,12 @@ impl Request {
             let hint=match *g{
                 "review hook"=>"review hook: the review hook records it; run review once after the gates before it",
                 "commit readiness"=>"commit readiness: finish derives it from the current review while reviewed bytes are unchanged; record nothing",
+                "tests"=>"Required fields for tests: check, result (or structured counts: executed, passed, failed, skipped, exit_code; passed>0, failed=0, exit_code=0 passes with some skipped)",
                 "source docs"=>"Required fields for source docs: required_docs, source, takeaway",
                 "alignment brief"=>"Required fields for alignment brief: shared_understanding, possible_differences, assumptions, checkpoint (user_visible_before_edits)",
                 "retrospective check"=>&format!("Required fields for retrospective check: skills_checked (loaded: {skills}), outcome (no_reusable_gap|no_skill_used|reusable_gap), observation (not_needed|recorded), alignment_evidence, causal_assessment, learning_decision, memory_decision (stored|not_needed), memory_reason"),
-                "baseline"|"measure"|"risk review"|"recommendation"|"handoff"=>continue,
+                "recommendation"|"handoff"=>continue,
+                g if plain(g)=>continue,
                 _=>return None,
             };
             details.push_str(&format!("\n- {hint}"));
@@ -226,8 +174,165 @@ fn skills(route: &Value) -> Option<Vec<String>> {
             {
                 return None;
             }
-            ids.insert(id.to_ascii_lowercase().replace('-', "_"));
+            let id = id.to_ascii_lowercase().replace('-', "_");
+            ids.insert(if id == "small_change" {
+                "agent_operating_skill".into()
+            } else {
+                id
+            });
         }
     }
     (!ids.is_empty()).then(|| ids.into_iter().collect())
+}
+
+fn valid_text(s: &str) -> bool {
+    s.trim() == s && s.is_ascii() && s.len() <= 8192 && !s.contains(char::is_control)
+}
+fn plain(name: &str) -> bool {
+    matches!(
+        name,
+        "baseline"
+            | "measure"
+            | "ownership"
+            | "protected branches"
+            | "merge judgment"
+            | "worktree state"
+            | "cleanup report"
+            | "diff review"
+            | "risk review"
+            | "verification"
+    )
+}
+impl Request {
+    fn validated(&self, route: &Value, project: &Path, rules: &Path) -> Option<Vec<Value>> {
+        let mut records = Vec::new();
+        let mut evidence = json!({});
+        let loaded = skills(route)?;
+        for (gate, text, original, source) in &self.entries {
+            let mut fields = original.clone();
+            let rendered = match gate.as_str() {
+                "tests" => render_tests(&fields)?,
+                "retrospective check" => render_retro(&fields)?,
+                "source docs" => {
+                    if !fields
+                        .as_object()?
+                        .keys()
+                        .all(|k| matches!(k.as_str(), "required_docs" | "source" | "takeaway"))
+                    {
+                        return None;
+                    }
+                    let docs = route["required_docs"]
+                        .as_array()?
+                        .iter()
+                        .map(Value::as_str)
+                        .collect::<Option<Vec<_>>>()?;
+                    let manifest = format!("required_docs manifest: {}", docs.join(", "));
+                    fields["required_docs"] = json!(manifest);
+                    let source = fields["source"].as_str()?;
+                    let takeaway = fields["takeaway"].as_str()?;
+                    format!("read every route required_docs entry directly before implementation or edits; required-doc reading: {manifest}; searched and opened/read source-of-truth docs before implementation or edits; source: {source}; applied takeaway: {takeaway}; original evidence: {text}")
+                }
+                name if plain(name) && fields.as_object()?.keys().all(|k| k == "evidence") => {
+                    if text.is_empty() {
+                        format!("evidence={}", fields["evidence"].as_str()?)
+                    } else {
+                        text.clone()
+                    }
+                }
+                _ => return None,
+            };
+            evidence[gate] = json!(rendered);
+            records.push(json!({"gate":gate,"source":source,"fields":fields,"evidence":text,"status":"SUCCESS"}));
+        }
+        if evidence.get("tests").is_some()
+            && crate::completion_quality::Quality::inspect(&json!({"records":records}))?["warnings"]
+                != json!([])
+        {
+            return None;
+        }
+        crate::completion_process::CompletionProcess::gate_policy(&json!({
+            "required_gates":evidence.as_object()?.keys().collect::<Vec<_>>(),
+            "gate_evidence":evidence,
+            "skip_allowed_gates":["tests"],"required_docs":route["required_docs"],
+            "loaded_skill_ids":loaded,"project":project,"rules":rules,"has_project":true,
+            "retrospective_contract":route["retrospective_contract"].as_str().unwrap_or("legacy"),
+            "project_memory_contract":route["project_memory_contract"].as_str().unwrap_or("legacy")
+        }))?;
+        Some(records)
+    }
+}
+
+fn render_tests(fields: &Value) -> Option<String> {
+    let counts = ["executed", "passed", "failed", "skipped", "exit_code"];
+    if fields
+        .as_object()?
+        .keys()
+        .any(|k| !matches!(k.as_str(), "check" | "result") && !counts.contains(&k.as_str()))
+    {
+        return None;
+    }
+    let mut parts = vec![format!("test/check run: {}", fields["check"].as_str()?)];
+    if counts.iter().any(|k| fields.get(k).is_some()) {
+        for key in counts {
+            parts.push(format!("{key}={}", fields[key].as_str()?));
+        }
+    } else if fields.get("result").is_none() {
+        return None;
+    }
+    if let Some(result) = fields.get("result") {
+        parts.push(format!("result: {}", result.as_str()?));
+    }
+    let rendered = parts.join("; ");
+    for input in [fields, &Value::Null] {
+        if tests_gate::validate(&json!({"evidence":rendered,"fields":input}))?["failures"]
+            != json!([])
+        {
+            return None;
+        }
+    }
+    Some(rendered)
+}
+
+// Stored memories and reusable gaps require Python's local follow-up transaction.
+fn render_retro(fields: &Value) -> Option<String> {
+    if fields["outcome"] != "no_reusable_gap"
+        || fields["observation"] != "not_needed"
+        || fields["memory_decision"] != "not_needed"
+    {
+        return None;
+    }
+    let keys = [
+        "skills_checked",
+        "outcome",
+        "observation",
+        "alignment_evidence",
+        "causal_assessment",
+        "learning_decision",
+        "memory_decision",
+        "memory_reason",
+        "efficiency",
+        "efficiency_evidence",
+        "efficiency_cause",
+        "efficiency_reduction",
+        "efficiency_verification",
+    ];
+    if fields
+        .as_object()?
+        .keys()
+        .any(|k| !keys.contains(&k.as_str()))
+    {
+        return None;
+    }
+    let mut rendered = String::from("retrospective check");
+    for (i, key) in keys.iter().enumerate() {
+        if i >= 8 && fields.get(key).is_none() {
+            continue;
+        }
+        rendered.push_str(&format!(
+            "; {}: {}",
+            key.replace('_', " "),
+            fields[key].as_str()?
+        ));
+    }
+    Some(rendered)
 }

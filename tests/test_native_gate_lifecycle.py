@@ -19,7 +19,8 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 HOOK = ROOT / "scripts/agent-hook.py"
-BIN = Path(os.environ.get("MORU_GATE_BINARY", ROOT / ".moru/native-gate-target/release/moru-native-launcher"))
+BIN = Path(os.environ.get("MORU_TEST_NATIVE_LAUNCHER") or os.environ.get("MORU_GATE_BINARY")
+           or ROOT / ".moru/native-gate-target/release/moru-native-launcher").resolve()
 SESSION = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 GATE = ["gate", "--gate-name", "tests", "--status", "SUCCESS", "--gate-evidence", "Parser examples passed",
         "--field", "check=python3 -m unittest tests.test_parser", "--field", "result=4 tests passed, exit 0"]
@@ -50,9 +51,11 @@ class NativeGate(unittest.TestCase):
         for args in (["init", "-q"], ["add", ".gitignore"],
                      ["-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qm", "init"]):
             subprocess.run(["git", *args], cwd=self.project, env=self.env, check=True)
-        route = "webperf" if self._testMethodName == "test_plain" else "feature"
+        route = {"test_plain": "webperf", "test_cleanup": "cleanup", "test_review": "review"}.get(
+            self._testMethodName, "feature")
+        effect = ["--requested-effect", "destructive", "--approved-effect", "destructive"] if route == "cleanup" else []
         self.reference(["start", "--command", route, "--request", "Implement a local parser and test it",
-                        "--intent", "local-parser", "--target-summary", "local parser"])
+                        "--intent", "local-parser", "--target-summary", "local parser", *effect])
         self.run_dir = next((self.state / "runs").iterdir())
         self.original = home / "original"
         shutil.copytree(self.state, self.original)
@@ -108,7 +111,10 @@ class NativeGate(unittest.TestCase):
             for name, value in outputs[0][3].items():
                 self.assertEqual(value, outputs[1][3][name], str(name))
         print({runner.__name__: median(values) for runner, values in elapsed.items()})
-        self.reference(["gate-batch", "--gate-record", json.dumps({"gate": "retrospective check",
+        self.declined(self.batch({"gate": "retrospective check",
+                                  "fields": {"outcome": "no_reusable_gap", "observation": "not_needed",
+                                             "skills_checked": "unknown_skill", "memory_decision": "not_needed"}}))
+        self.compare(["gate-batch", "--gate-record", json.dumps({"gate": "retrospective check",
             "evidence": "Fixture lifecycle verifies the existing gate contract",
             "fields": {"skills_checked": "agent_operating_skill", "outcome": "no_reusable_gap",
                        "observation": "not_needed", "alignment_evidence": "Isolated fixture matches target",
@@ -160,8 +166,41 @@ class NativeGate(unittest.TestCase):
         data["runs"].insert(0, prior)
         registry.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
         self.reference(GATE)
+        refreshed = json.loads(registry.read_bytes())
+        refreshed["runs"][1]["updated_at"] = (datetime.now(timezone.utc) - timedelta(minutes=2)).isoformat()
+        registry.write_text(json.dumps(refreshed, indent=2, sort_keys=True) + "\n")
+        before = registry.read_bytes().split(b"    },\n    {\n")[0]
         self.compare(BATCH)
+        self.assertEqual(before, registry.read_bytes().split(b"    },\n    {\n")[0])
         self.assertEqual(json.loads(registry.read_bytes())["runs"][0], prior)
+
+    def batch(self, *records):
+        return ["gate-batch", *(arg for record in records for arg in ("--gate-record", json.dumps(record)))]
+
+    def source_docs(self):
+        return {"gate": "source docs", "fields": {"source": "Project README and workflow cards",
+                "takeaway": "Inspect local branch state before any delivery", "required_docs": "ignored"}}
+
+    def test_cleanup(self):
+        packet = self.run_dir / "continuation.json"
+        data = json.loads(packet.read_bytes())
+        data["work"]["objective"] = "로컬 브랜치와 작업 트리 상태 확인"
+        packet.write_text(json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
+        (self.project / "local.txt").write_text("untracked edit")
+        self.compare(["gate", "--gate-name", "ownership", "--status", "SUCCESS",
+                      "--field", "evidence=Owner confirmed from registry"])
+        self.compare(self.batch(self.source_docs(), *({"gate": gate, "fields": {"evidence": "Compared branch and worktree inventory"}}
+                                  for gate in ("protected branches", "merge judgment", "worktree state", "cleanup report"))))
+        self.declined(self.batch({"gate": "cleanup report", "evidence": "Reviewed inventory"},
+                                 {"gate": "retrospective check", "fields": {"outcome": "reusable_gap"}}))
+        self.declined(self.batch({"gate": "ownership", "evidence": "gate skipped"}))
+
+    def test_review(self):
+        self.compare(["gate", "--gate-name", "diff review", "--status", "SUCCESS",
+                      "--gate-evidence", "Compared tracked files against HEAD"])
+        self.declined(self.batch({"gate": "source docs", "fields": {"source": "README"}}))
+        self.compare(self.batch(self.source_docs(), {"gate": "risk review", "evidence": "No unresolved issues"},
+                                {"gate": "verification", "evidence": "Checked parser tests"}))
 
     def test_plain(self):
         text = "Measured the parser baseline over 30 local samples"
@@ -202,6 +241,11 @@ class NativeGate(unittest.TestCase):
         for filename, keys, value in [
             ("preflight.json", ["execution_mode", "read_only"], "invalid"),
             ("continuation.json", ["work", "requirements"], []),
+            ("continuation.json", ["generation"], 2**53),
+            ("continuation.json", ["work", "objective"], "x" * 281),
+            ("continuation.json", ["drift", "rules", "head"], "bad"),
+            ("run-registry.json", ["runs", 0, "run_id"], "0" * 32),
+            ("run-registry.json", ["runs", 0, "resume_generation"], 1),
             ("gate-evidence.json", ["preflight_evidence_sha256"], "0" * 64),
             ("run-registry.json", ["runs", 0, "owner", "pid"], 99999999),
             ("run-registry.json", ["runs", 0, "state"], "completed"),
