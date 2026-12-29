@@ -360,12 +360,23 @@ class NativeBashTests(BashFixture):
 
         (self.project / ".gitignore").write_text(".moru/\n")
         (self.project / "src/notes").touch()
+        (self.base / "home/trees").mkdir()
+        (self.base / "home/trees/notes").touch()
+        (self.base / "home/trees/target-only").touch()
         empty = self.base / "empty"
         empty.mkdir()
         commands = (
             "cd src; cat notes 2>/dev/null | tail -n +2 | sort | wc -l",
             f"cat '{self.project}/absent' 2>&1 | head -3; pwd",
             "cd src && ps -Ao pid,command | head -3 && git show --format= HEAD | wc",
+            "cd ~/trees; cat notes | head -3",
+            "cd ~/trees && pwd; cat target-only",
+            "sed -n '1p' src/absent; ls src/absent; du -d 1 -h .",
+            "git grep -n seed -- notes | head -3",
+            f"git -C {self.base}/absent status | wc",
+            "cd ~/gone/tree; echo ---; du -d 1 . | sort",
+            f"git -C {self.base}/gone/tree status --short | wc",
+            f"cd {self.base}/gone/tree && ls || pwd",
         )
         for alias in ALIASES:
             with patch.dict(os.environ, environment(self.base), clear=True):
@@ -390,11 +401,14 @@ class NativeBashTests(BashFixture):
         (src / "other").mkdir()
         (src / "other/AGENTS.md").touch()
         (src / "tail").symlink_to(self.launcher)
+        for directory in (src / "nested", src / "other", self.base):
+            (directory / "pwd").symlink_to(self.launcher)
         cases = {
-            "checkout": "cd src/nested && pwd", "project": "cd src/other && ls",
-            "outside": f"cd {self.base} && pwd", "link": "cd src/external && pwd",
+            "checkout shadow": "cd src/nested && pwd", "project shadow": "cd src/other && pwd",
+            "outside shadow": f"cd {self.base} && pwd", "link": "cd src/external && pwd",
             "relative": "cd src && cat notes", "failed cd": "cd src; cat only",
-            "skipped": "cd src && ls || cat only", "shadow": "cd src; ls | tail -n +2",
+            "skipped": "cd src && ls || touch only", "shadow": "cd src; ls | tail -n +2",
+            "pager": "git grep -Otool seed | head",
             "quote": "ls; echo '|' touch out", "escape": r"ls; echo x\; touch out",
             "comment": "ls # ok\ntouch out", "newline": "ls\ntouch out",
             "substitution": "ls; echo $(touch out)", "variable": "ls; cat $x",
@@ -404,6 +418,14 @@ class NativeBashTests(BashFixture):
             "near null": "ls 2>/dev/nullx | head", "late write": "cd src; ls | wc; touch out",
             "sort output": "ls | sort -o out", "git output": "git show --format= --output=out | wc",
             "secret": f"cat '{self.project}/.env' | wc",
+            "missing fallback": "cd ~/gone/tree && ls || touch out",
+            "missing secret": f"cd {self.base}/gone/tree && cat .env | head -756",
+            "missing newline": "cd ~/gone/tree && ls\ntouch out",
+            "missing sequence": "cd ~/gone/tree; ls; touch out",
+            "git write": f"git -C {self.base}/gone/tree add notes",
+            "home substitution": "cd ~/$(touch out); pwd",
+            "home traversal": "cd ~/../outside; pwd",
+            "depth redirect": "du -d 1 . > out",
         }
         for alias in ALIASES:
             for name, command in cases.items():
@@ -600,8 +622,8 @@ class NativeBashTests(BashFixture):
         for cmd, native in (
             (f"head -c 139 '{sample}'", True), (f"tail -c 273 '{sample}'", True),
             (f"head -c 217 '{other}/bin/fruit'", True), (f"tail -c 91 '{other}/bin/fruit'", True),
-            (f"cd {other}; ls -lt | head -23", False),
-            (f"cd {other}; nl -ba '{sample}' | head -3", False),
+            (f"cd {other}; ls -lt | head -23", True),
+            (f"cd {other}; nl -ba '{sample}' | head -3", True),
             (f"cd {other}; head -7 fruit", False), (f"cd {other}; head -3 notes", False),
             (f"cd {other}; ls | tail -4", False), (f"cd {other}; ls | cut -c1-4", False),
             (f"cd {other}; ls || touch written", False), ("cd src; ls -lt", True),
@@ -864,7 +886,7 @@ def benchmark():
             case.setUp()
             samples = {"auto": [], "python": []}
             commands = FREQUENT[:6] + (f"head -c 183 '{case.project / 'notes'}'",
-                                       "cd src; ls -lat | head -23")
+                                       f"cd {case.base}; ls -lat | head -23")
             if sys.argv[1:] == ["--benchmark-absent"]:
                 sample = case.base / "grove/fruit"
                 commands = (f"head -c 173 '{sample}'", f"cat '{sample}'",

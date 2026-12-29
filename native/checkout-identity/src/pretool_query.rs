@@ -16,18 +16,44 @@ pub(crate) fn executable(command: &str, cwd: &Path) -> Option<&'static str> {
     }
     let mut rest = &tokens[1..];
     if let ["-C", path, args @ ..] = rest {
-        let target = if FileQuery::literal_path(path) {
-            cwd.join(path).canonicalize().ok()?
+        if FileQuery::literal_path(path) && Path::new(path).is_absolute() {
+            let dir = Path::new(path);
+            // A failed absolute -C ends Git before the subcommand. Still
+            // require a proven reader and never follow a dangling link.
+            if !dir
+                .symlink_metadata()
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+                || !dir.parent()?.is_dir()
+            {
+                FileQuery::query_directory(path.into())?;
+            }
         } else {
-            crate::pretool_files::sibling::SiblingPath::parse(path)?.existing(cwd)?
-        };
-        if !target.is_dir() {
-            return None;
+            let target = if FileQuery::literal_path(path) {
+                cwd.join(path).canonicalize().ok()?
+            } else {
+                crate::pretool_files::sibling::SiblingPath::parse(path)?.existing(cwd)?
+            };
+            if !target.is_dir() {
+                return None;
+            }
         }
         rest = args;
     }
     let rest = rest.strip_prefix(&["--no-pager"]).unwrap_or(rest);
     match rest {
+        ["grep", args @ ..] => {
+            let args = match args {
+                [flag, tail @ ..] if matches!(*flag, "-n" | "-l" | "-i" | "-ni" | "-F" | "-E") => {
+                    tail
+                }
+                _ => args,
+            };
+            let (pattern, tail) = args.split_first()?;
+            if pattern.is_empty() || pattern.starts_with(['-', '=']) {
+                return None;
+            }
+            (tail.is_empty() || paths(tail.strip_prefix(&["--"]).unwrap_or(tail))).then_some("git")
+        }
         ["diff", args @ ..] if diff_args(args) => Some("git"),
         ["branch", args @ ..] if branch_args(args) => Some("git"),
         ["for-each-ref", args @ ..] if ref_listing(args) => Some("git"),

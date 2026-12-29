@@ -18,6 +18,32 @@ pub(crate) struct FileQuery {
 }
 
 impl FileQuery {
+    // A missing absolute subtree cannot select a checkout or shadow an
+    // executable. Keep its spelling for operand checks. A dangling link,
+    // a single missing leaf, or a non-directory prefix still needs Python.
+    pub(crate) fn query_directory(path: PathBuf) -> Option<PathBuf> {
+        match path.canonicalize() {
+            Ok(dir) => dir.is_dir().then_some(dir),
+            Err(e)
+                if e.kind() == std::io::ErrorKind::NotFound
+                    && path.is_absolute()
+                    && Self::literal_path(path.to_str()?)
+                    && resolvable_prefix(&path)
+                    && read_operand(&path) =>
+            {
+                Some(path)
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn home_directory(suffix: &str) -> Option<PathBuf> {
+        if suffix.is_empty() || !Self::literal_path(suffix) {
+            return None;
+        }
+        Self::query_directory(PathBuf::from(home_operand(suffix)?))
+    }
+
     pub(crate) fn literal_path(word: &str) -> bool {
         !word.is_empty()
             && !word.starts_with('-')
@@ -40,6 +66,11 @@ impl FileQuery {
         for &index in &patterns {
             if let Some(suffix) = tokens[index].strip_prefix("~/") {
                 tokens[index] = home_operand(suffix)?;
+                // Expansion must not inherit the missing-leaf exception
+                // reserved for explicitly qualified literal inputs.
+                if !tokens[index].contains('*') && !read_operand(Path::new(&tokens[index])) {
+                    return None;
+                }
             }
         }
         let query = Self::parse(tokens, false)?;
@@ -87,7 +118,13 @@ impl FileQuery {
             return Some(Self { tokens, paths });
         }
         let operands = match values.as_slice() {
-            ["echo", args @ ..] if args.iter().all(|s| !s.starts_with(['-', '='])) => values.len(),
+            ["echo", args @ ..]
+                if args.iter().all(|s| {
+                    !s.starts_with(['-', '=']) || s.starts_with("---") || s.starts_with("===")
+                }) =>
+            {
+                values.len()
+            }
             ["grep", ..] => grep_operands(&values)?,
             ["cat", "-n", _, ..] => 2,
             ["cat", _, ..] => 1,
@@ -236,13 +273,13 @@ impl FileQuery {
                 }
                 // Python checks the unexpanded token. Its resolvable prefix
                 // above suffices for a reader with zero or more matches.
-                // A literal absolute cat input cannot select an option or
-                // depend on cwd. ENOENT at the leaf is a read failure only.
+                // A qualified literal with a missing leaf remains an input.
+                // Keep bare names, links and indeterminate errors on replay.
                 let path = cwd.join(word);
                 word.contains('*')
                     || read_operand(&path)
-                    || (self.tokens[0] == "cat"
-                        && Path::new(word).is_absolute()
+                    || (((self.tokens[0] == "cat" && Path::new(word).is_absolute())
+                        || (matches!(self.tokens[0].as_str(), "ls" | "sed") && word.contains('/')))
                         && Self::literal_path(word)
                         && path
                             .symlink_metadata()
@@ -454,6 +491,8 @@ fn reader_operands(words: &[&str]) -> Option<usize> {
             Some(end)
         }
         ["stat", "-f" | "-c", format, ..] if format.starts_with('%') => Some(3),
+        ["du", "-d", depth, "-h", ..] if context_count(depth) => Some(4),
+        ["du", "-d", depth, ..] if context_count(depth) => Some(3),
         ["du" | "df", "-h" | "-k", ..]
         | ["du", "-sh" | "-hs" | "-s", ..]
         | ["file", "-b" | "-I", ..] => Some(2),

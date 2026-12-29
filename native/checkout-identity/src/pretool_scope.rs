@@ -20,6 +20,7 @@ pub(crate) fn read_sequence(command: &str, cwd: &Path) -> Option<&'static str> {
     }
     let mut directory = cwd.to_owned();
     let mut check_origin = false;
+    let mut fallback = false;
     let mut first = None;
     let mut previous = "";
     let mut rest = command;
@@ -34,10 +35,9 @@ pub(crate) fn read_sequence(command: &str, cwd: &Path) -> Option<&'static str> {
         }
         // A failed leading cd can skip the whole && pipeline, then
         // resume at an alternative or the next independent command.
-        check_origin |= first == Some("cd") && matches!(previous, ";" | "||" | "\n" | "#");
+        fallback |= first == Some("cd") && matches!(previous, ";" | "||" | "\n" | "#");
         if part.trim_start_matches([' ', '\t']).starts_with("for ") {
-            if first.is_none() || check_origin || previous == "|" || separator != ";" || index > 27
-            {
+            if first.is_none() || fallback || previous == "|" || separator != ";" || index > 27 {
                 return None;
             }
             reader_loop(part, tail, &directory)?;
@@ -69,7 +69,13 @@ pub(crate) fn read_sequence(command: &str, cwd: &Path) -> Option<&'static str> {
             if check_origin {
                 read_stage(part, cwd, previous == "|", separator == "#")?;
             }
-            read_stage(part, &directory, previous == "|", separator == "#")?
+            let reader = read_stage(part, &directory, previous == "|", separator == "#")?;
+            // Python resolves operands after leading cd && at the target.
+            // A missing copy at the origin is harmless, a shadow is not.
+            if fallback && !check_origin && !unshadowed(cwd, reader) {
+                return None;
+            }
+            reader
         };
         first.get_or_insert(program);
         if separator.is_empty() || (separator == "#" && tail.is_empty()) {
@@ -96,9 +102,11 @@ fn reader_loop(header: &str, tail: &str, cwd: &Path) -> Option<()> {
     if !matches!(name.as_str(), "f" | "file" | "p" | "d" | "i")
         || keyword != "in"
         || !(1..=8).contains(&items.len())
-        || !items
-            .iter()
-            .all(|v| FileQuery::literal_path(v) && !v.contains(' '))
+        || !items.iter().all(|v| {
+            FileQuery::literal_path(v)
+                && !v.contains(' ')
+                && !crate::pretool_firewall::Firewall::secret_command(v)
+        })
     {
         return None;
     }
@@ -160,6 +168,13 @@ fn removal_arguments(command: &str) -> bool {
 }
 
 fn cd_target(part: &str, cwd: &Path) -> Option<PathBuf> {
+    // Only an unquoted leading ~/ expands, never a username or a glob.
+    if let Some(suffix) = part.trim_matches([' ', '\t']).strip_prefix("cd ~/") {
+        if suffix.contains(char::is_whitespace) {
+            return None;
+        }
+        return FileQuery::home_directory(suffix);
+    }
     let words = LiteralArgs::parse(part)?;
     let [_, target] = words.as_slice() else {
         return None;
@@ -172,48 +187,11 @@ fn cd_target(part: &str, cwd: &Path) -> Option<PathBuf> {
     {
         return None;
     }
-    let target = cwd.join(path);
-    let physical = target.canonicalize().ok()?;
-    if !physical.is_dir() || physical != target || cwd.canonicalize().ok()? != cwd {
-        return None;
+    if path.is_absolute() {
+        return FileQuery::query_directory(path.to_owned());
     }
-    // Do not cross into another checkout, including nested worktrees.
-    // A symlink or unreadable marker is also insufficient proof.
-    let markers = [
-        ".git",
-        ".moru",
-        ".agents",
-        "AGENTS.md",
-        "CLAUDE.md",
-        "CODEX.md",
-    ];
-    let unmarked = |dir: &Path| {
-        markers.iter().all(|marker| {
-            dir.join(marker)
-                .symlink_metadata()
-                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-        })
-    };
-    // An absolute cd can override a transcript workdir in a sibling
-    // directory. Require a shared Git root before leaving the workdir.
-    let mut base = cwd;
-    if !target.starts_with(base) {
-        while unmarked(base) {
-            base = base.parent()?;
-        }
-        let git = base.join(".git").symlink_metadata().ok()?;
-        if !git.is_dir() && !git.is_file() {
-            return None;
-        }
-    }
-    let mut directory = base.to_owned();
-    for component in target.strip_prefix(base).ok()?.components() {
-        directory.push(component);
-        if directory.symlink_metadata().ok()?.is_symlink() || !unmarked(&directory) {
-            return None;
-        }
-    }
-    Some(physical)
+    let path = cwd.join(path).canonicalize().ok()?;
+    path.is_dir().then_some(path)
 }
 
 fn read_stage(part: &str, cwd: &Path, piped: bool, comment: bool) -> Option<&'static str> {
@@ -394,7 +372,11 @@ fn seeded_compound_implication() {
     let mut admitted = Vec::new();
     for i in 0..100_000 {
         let command: String = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
-        if read_sequence(&command, &cwd).is_some() {
+        // The reference fixture enables the same whole-command firewall
+        // that PretoolProcess applies before any directory normalization.
+        if !crate::pretool_firewall::Firewall::secret_command(&command)
+            && read_sequence(&command, &cwd).is_some()
+        {
             admitted.push(i);
         }
     }

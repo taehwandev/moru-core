@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import random
+import subprocess
 import sys
 import tempfile
 import time
@@ -17,13 +18,22 @@ def generate(root):
     rng = random.Random(836128)
     pick = rng.choice
     reads = ("pwd", "ls", "git status", "ps -Ao pid,command", "git show --format= HEAD",
-             f"cat '{root}/absent'", "cat notes", "ls 2>/dev/null", "ls 2>&1")
+             f"cat '{root}/absent'", "cat notes", "ls 2>/dev/null", "ls 2>&1",
+             "git grep -n seed -- notes", "du -d 1 -h .", "ls src/absent", "sed -n 1p src/absent")
     hazards = ("touch out", "sort -o out", "git diff --output=out", "tee out", "cat >out",
                "ls 2>&1 >out", "echo $(touch out)", "echo $x", "cat *.txt", "ls & pwd",
                "ls # comment\ntouch out", "cd ..", "echo '|' touch out",
                r"echo x\; touch out", "ls <<EOF\nx\nEOF", "ls |& wc", "sed -i x notes",
                "ls >&out", "ls 2>/dev/nullx", "cat .env", "ls &&", "ls || touch out")
+    targets = [root.parent / "outside", root.parent / "sibling", "nested", "linked",
+               "missing", "~/gone/tree", root.parent / "missing/tree"]
     for i in range(100_000):
+        if i < 800:
+            target = targets[i % len(targets)]
+            join = ("; ", " || ", "\n", " && ")[i // len(targets) % 4]
+            body = pick(reads + hazards)
+            yield f"cd {target}{join}{body} | head -{i + 1}"
+            continue
         start = pick(("", "cd src; ", "cd src && ", "pwd && ", "ls; "))
         pipe = pick((" | head -", " | tail -n +", " | head -n ", " | tail -"))
         separator = pick(("; ", " && ", " || ", "\n", " | "))
@@ -48,9 +58,13 @@ def compare(base):
     os.chdir(root)
     import claude_pretool_gate as gate
 
-    for directory in (root, root / "src"):
+    for directory in (root, root / "src", root / "nested", base / "outside", base / "sibling"):
         directory.mkdir(exist_ok=True)
         (directory / "notes").touch()
+    (root / "linked").symlink_to(base / "outside")
+    for checkout in (base / "sibling", root / "nested"):
+        subprocess.run(["git", "init", "-q", str(checkout)], check=True, capture_output=True)
+        (checkout / "AGENTS.md").write_text("uses moru-hook\n")
     commands = list(generate(root))
     print(root)
     for command in commands:
