@@ -49,6 +49,53 @@ class NativeOperatorReview(unittest.TestCase):
     def request(self):
         return OperatorReview.request(self.payload, "reason", "ticketed_product_branch")
 
+    def test_unsupported_state_paths_defer_without_creating_other_stores(self):
+        cwd = self.home / "cwd"
+        cwd.mkdir()
+        interpreter = self.home / "python3"
+        interpreter.write_text('#!/bin/sh\necho called >> "$TRACE"\nexec "$REFERENCE" "$@"\n')
+        interpreter.chmod(0o755)
+        trace = self.home / "calls"
+        # APFS rejects non-UTF-8 names. Use a file parent to force a Python
+        # storage error on every host without creating an undecodable directory.
+        raw = os.fsdecode(os.fsencode(interpreter) + b"/state-\xff")
+        cases = [
+            ("~", str(self.home), self.home),
+            (" ~/state ", str(self.home), self.state),
+            (raw, str(self.home), None),
+            ("", "relative", cwd / "relative/.moru"),
+            # Never let the Python reference access a named account or /.moru.
+            ("~user/x", str(self.home), None),
+            ("", "", None),
+        ]
+        for override, home, store in cases:
+            with self.subTest(override=override, home=home):
+                env = dict(self.env, HOME=home, MORU_HOME=str(ROOT), PATH=str(self.home),
+                           REFERENCE=sys.executable, TRACE=str(trace), MORU_STATE_HOME=override)
+                args = ["operator-review", "--request-id", self.id if store or override == raw else "invalid",
+                        "--decision", "approve"]
+                if store:
+                    record = store / "codex-operator-review" / self.path.name
+                    record.parent.mkdir(parents=True, exist_ok=True)
+                    OperatorReview._write(record, self.record)
+                trace.write_text("")
+                reference = subprocess.run([sys.executable, self.launcher, *args], env=env,
+                                           cwd=cwd, capture_output=True, timeout=5)
+                self.assertEqual(reference.returncode, 0 if store else 2, reference.stderr)
+                if store:
+                    expected = record.read_bytes()
+                    OperatorReview._write(record, self.record)
+                actual = subprocess.run([self.launcher, *args], env=env, cwd=cwd,
+                                        capture_output=True, timeout=5)
+                self.assertEqual((actual.returncode, actual.stdout, actual.stderr),
+                                 (reference.returncode, reference.stdout, reference.stderr))
+                self.assertEqual(trace.read_text(), "called\n")
+                if store:
+                    self.assertEqual(record.read_bytes(), expected)
+                self.assertFalse((self.home / ".moru/codex-operator-review").exists())
+                self.assertFalse((cwd / ".moru").exists())
+                self.assertFalse(any(p.name.startswith("~") for p in cwd.iterdir()))
+
     def compare(self, decision, expected=2, request_id=None):
         args = ["--request-id", request_id or self.id, "--decision", decision]
         with tempfile.TemporaryDirectory(dir=self.home) as container:

@@ -433,6 +433,10 @@ def emit(output):
     root = Path(__file__).resolve().parents[2]
     emit_retention_policy(root, output.parent / "retention_policy.json")
     sys.path.insert(0, str(root / "scripts"))
+    from agent_skill_catalog import FEEDBACK_SIGNALS, LEGACY_FEEDBACK_SIGNAL_MAP
+    (output.parent / "delivery_signals.json").write_text(json.dumps({
+        **LEGACY_FEEDBACK_SIGNAL_MAP, **{name: name for name in sorted(FEEDBACK_SIGNALS)}
+    }), encoding="ascii")
     from support.native_source_inputs import CACHE_DIRECTORIES, pretool_contract
     sources, directories = pretool_contract(root)
     rows = ["pub(super) const SOURCES: &[(&str, &[u8], u64)] = &["]

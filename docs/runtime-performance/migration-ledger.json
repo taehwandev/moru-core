@@ -1125,10 +1125,14 @@
       "id": "scripts/agent_skill_delivery.py",
       "inventory_id": 84,
       "kind": "ancillary",
-      "status": "planned",
-      "entry_aliases": "Direct Python CLI",
-      "remaining": "Port the read-only skill delivery report with its bounded Git evidence and refusal behavior.",
-      "verification": {}
+      "status": "partial_native",
+      "entry_aliases": "skill-delivery",
+      "remaining": "Python retains delivery_binding for maintenance, the reference CLI and fallback for unproven inputs. Linux, transported and installed acceptance remain open.",
+      "verification": {
+        "native_owner": "native/checkout-identity/src/skill_delivery.rs",
+        "behavior": "tests/test_native_skill_delivery.py compares the macOS ARM64 launcher with the Python CLI using temporary state and Git-only PATH.",
+        "negative_authority": "Symlink, invalid record, discarded merge, replacement, history limit and unchanged file checks."
+      }
     }
   ],
   "unmigrated_python_sources": [

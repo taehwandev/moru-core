@@ -35,6 +35,7 @@ SCRIPT_ALIASES = {
     "behavior-eval": "agent_behavior_eval.py",
     "experience-eval": "agent_experience_eval.py",
     "overhead-report": "moru_overhead_report.py",
+    "skill-delivery": "agent_skill_delivery.py",
     "pending-publication": "agent_pending_publication.py",
     "runs-prune": "runs-prune.py",
     "lessons-compact": "lessons-compact.py",

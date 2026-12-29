@@ -92,8 +92,8 @@ listed file on each call.
 The ancillary manifest checker and offline Figma validator engines add
 implementation coverage for units 36–37 and 40. The native session aggregation
 used by the overhead reporter adds partial supporting coverage for unit 46.
-The ledger records native implementation coverage for 78 of 84 units. Seventy-seven
-are partial and one needs revalidation. Another 5 are planned and one has an
+The ledger records native implementation coverage for 79 of 84 units. Seventy-eight
+are partial and one needs revalidation. Another 4 are planned and one has an
 unresolved external ownership boundary. The earlier
 [startup batch](runtime-performance/startup-paths.md) remains below the frequent-path
 20% target. The [mailbox batch](runtime-performance/mailbox-paths.md) reaches that
@@ -282,7 +282,7 @@ evidence is reused; no per-unit profiling prerequisite is imposed.
 | 81 | `scripts/agent_hq_archive.py` | Direct Python CLI | Partial native | Preview, archive and restore HQ history while protecting active continuations. |
 | 82 | `scripts/agent_retire_archives.py` | Direct Python CLI | Partial native | Check integration or explicit discard authority before retiring recovery archives. |
 | 83 | `scripts/agent_retire_delivery.py` | Direct Python CLI | Python retained | Verify delivery, archive evidence and retire only the approved checkout and branch. |
-| 84 | `scripts/agent_skill_delivery.py` | Direct Python CLI | Python retained | Report verified skill delivery from bounded Git evidence without writes. |
+| 84 | `scripts/agent_skill_delivery.py` | `skill-delivery` | Partial native | Run `<MORU_LAUNCHER> skill-delivery --branch main` from the integration root. Rust reports verified bytes from bounded first-parent Git history. Python retains hook binding and fallback. |
 
 ## Delivery order
 

@@ -31,6 +31,36 @@ struct Answer<'a> {
     width: usize,
 }
 
+// Python owns expanduser (including named accounts) and undecodable overrides.
+// Never substitute a different authority store for an unsupported path.
+fn state_directory(state: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
+    let state = state.unwrap_or_default();
+    let root = match Renderer::strip(state.to_str()?) {
+        "" => PathBuf::from(home?).join(".moru"),
+        path => PathBuf::from(path),
+    };
+    root.is_absolute()
+        .then(|| root.join("codex-operator-review"))
+}
+
+#[test]
+fn operator_review_state_selection() {
+    use std::os::unix::ffi::OsStringExt;
+    let home = Some(OsString::from("/fixture"));
+    for path in ["~", " ~/x ", "~user/x", "relative"] {
+        assert_eq!(state_directory(Some(path.into()), home.clone()), None);
+    }
+    let bytes = OsString::from_vec(b"/fixture/\xff".to_vec());
+    assert_eq!(state_directory(Some(bytes), home.clone()), None);
+    for path in ["", "relative"] {
+        assert_eq!(state_directory(None, Some(path.into())), None);
+    }
+    assert_eq!(
+        state_directory(Some("  ".into()), home),
+        Some("/fixture/.moru/codex-operator-review".into())
+    );
+}
+
 fn arguments(args: &[OsString]) -> Option<Answer<'_>> {
     let [first, a, second, b] = args else {
         return None;
@@ -47,12 +77,7 @@ fn arguments(args: &[OsString]) -> Option<Answer<'_>> {
         .unwrap_or_default()
         .into_string()
         .ok()?;
-    let state = env::var("MORU_STATE_HOME").unwrap_or_default();
-    let directory = match Renderer::strip(&state) {
-        "" => PathBuf::from(env::var_os("HOME")?).join(".moru"),
-        path => PathBuf::from(path),
-    }
-    .join("codex-operator-review");
+    let directory = state_directory(env::var_os("MORU_STATE_HOME"), env::var_os("HOME"))?;
     let columns = env::var("COLUMNS").map_or(Some(80), |n| n.parse::<usize>().ok())?;
     if !(72..=512).contains(&columns) || env::var_os("FORCE_COLOR").is_some() {
         return None;

@@ -138,6 +138,7 @@ mod path_claims_cli;
 mod page_verify_offline;
 mod pending_publication_partition;
 mod pending_publication_cli;
+mod skill_delivery;
 mod pending_publication_receipt;
 mod pending_publication_status;
 mod pending_publication_transition;
@@ -403,7 +404,6 @@ fn main() {
     if args.first().is_some_and(|arg| arg == "lessons-compact") {
         exit(completion_process::lesson_compaction_cli::LessonCompactionCli::run(&launcher, &args));
     }
-
     operator_review::dispatch(&launcher, &args);
     if args.first().is_some_and(|a| a == "agent-mailbox") {
         finish(mailbox_status_process::MailboxStatusProcess::run(
@@ -425,6 +425,7 @@ fn main() {
     if args.first().is_some_and(|a| a == "experience-eval") {
         finish(memory_process::experience_cli::ExperienceCli::run(&launcher, &args));
     }
+    skill_delivery::dispatch(&launcher, &args);
     if args.first().is_some_and(|a| a == "pending-publication") {
         exit(pending_publication_cli::PendingPublicationCli::run(&launcher, &args));
     }

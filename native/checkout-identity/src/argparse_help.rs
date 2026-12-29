@@ -93,6 +93,10 @@ impl ArgparseHelp {
         }
         out
     }
+    pub(crate) fn epilog(text: &str, width: usize) -> String {
+        Self::wrap(text, width).join("\n")
+    }
+
     fn wrap(text: &str, width: usize) -> Vec<String> {
         let mut chunks = VecDeque::new();
         for (index, word) in text.split_whitespace().enumerate() {

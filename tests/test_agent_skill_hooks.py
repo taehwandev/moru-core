@@ -73,6 +73,7 @@ class AgentSkillHooksTests(unittest.TestCase):
                 )
                 self.assertEqual(0, code)
                 self.assertIn("SUCCESS skill-maintenance", printed)
+                self.assertEqual(status == "applied", "<MORU_LAUNCHER> skill-delivery --branch" in printed)
                 self.assertEqual("SUCCESS", output["status"])
 
 
