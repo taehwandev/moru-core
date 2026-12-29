@@ -55,6 +55,7 @@ from types import ModuleType
 try:  # The gate must never fail to load; the import is only used for a message.
     from support.stable_launcher import stable_launcher_path
     from support.global_state import (
+        OPT_IN_FILES,
         global_state_dir,
         project_state_dir_target,
         is_host_config_dir,
@@ -750,11 +751,27 @@ def opts_in(path: Path) -> bool:
     policy has declared governance in a tracked file, and every worktree of it
     checks that file out.
     """
-    if is_host_config_dir(path) or is_runtime_scratchpad(path):
-        return False
     if (path / WORKTREE_POLICY_PATH).is_file():
-        return True
-    return marks_moru_project(path)
+        # Both exclusions require the absence of a Git marker. A tracked
+        # policy in a checkout is the common case for Bash operands.
+        if not _BROKEN_INSTALL and (path / ".git").exists():
+            return True
+        return not is_host_config_dir(path) and not is_runtime_scratchpad(path)
+    # Most named operands and their ancestors have no marker at all.
+    # Only a definite miss can avoid the host and scratchpad resolution.
+    if not _BROKEN_INSTALL:
+        for name in (".moru", *OPT_IN_FILES):
+            try:
+                os.lstat(path / name)
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            except OSError:
+                pass
+            break
+        else:
+            return False
+    # The marker reader already checks host configuration.
+    return not is_runtime_scratchpad(path) and marks_moru_project(path)
 
 
 def find_project_root(cwd: Path) -> Path | None:
@@ -2788,14 +2805,23 @@ def _call_scope(payload: dict, tool: str, cwd: Path) -> _CallScope:
                 target_roots = _edit_target_roots([(target, True) for target in targets])
                 return _CallScope("mutating", tokens, True, command_cwd, effective_cwd,
                                   target_roots, list(target_roots))
-    roots = _governed_only(
-        bash_governed_roots(tokens, command_cwd, command=command), command, cwd
-    )
+    named = bash_governed_roots(tokens, command_cwd, command=command)
+    governed = _governed_only(named, command, cwd)
+    roots = governed
     # A checkout `git worktree remove` deletes was judged by the removal guard
     # before any verdict; it needs no run of its own, which would block it.
     removed = {target.resolve() for target in worktree_removal_targets(tokens, effective_cwd)}
     if removed:
         roots = [root for root in roots if root.resolve() not in removed]
+    # Reuse this command's scratch classification, before removal filtering.
+    # A preceding cd or Git -C may put the launch checkout outside that set.
+    current = find_project_root(command_cwd)
+    launch = current if command_cwd == cwd else find_project_root(cwd)
+    cwd_roots = [owner for owner in (current, launch) if owner is not None]
+    if all(owner in named for owner in cwd_roots):
+        cwd_roots = [owner for owner in cwd_roots if owner in governed]
+    else:
+        cwd_roots = _governed_only(cwd_roots, command, cwd)
     return _CallScope(
         kind,
         tokens,
@@ -2803,15 +2829,7 @@ def _call_scope(payload: dict, tool: str, cwd: Path) -> _CallScope:
         command_cwd,
         effective_cwd,
         roots,
-        _governed_only(
-            [
-                found
-                for found in (find_project_root(command_cwd), find_project_root(cwd))
-                if found is not None
-            ],
-            command,
-            cwd,
-        ),
+        cwd_roots,
         detail if kind == "unknown" else "",
     )
 
@@ -3575,9 +3593,9 @@ def _decide(payload: dict) -> int:
         _PENDING_STAGE[:] = [payload, root, effective_cwd, tokens]
     if worktree_policy_satisfied(root) and not policy_requires_workflow_entry(root):
         return _isolated_no_workflow_verdict(tool, root, tokens, syntax_is_simple)
-    # Deletion deferral must still reach required workflow validation below.
-    # Other shared-state hazards retain their existing permission request.
-    if worktree_policy_satisfied(root):
+    # Only Git can have a shared_repository_hazard. Keep the live isolation
+    # recheck for every such invocation, including an absolute executable.
+    if tokens and Path(tokens[0]).name == "git" and worktree_policy_satisfied(root):
         verdict = _entered_worktree_hazard_verdict(root, tokens)
         if verdict is not None:
             return verdict
