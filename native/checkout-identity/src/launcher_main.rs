@@ -111,6 +111,7 @@ mod memory_upkeep;
 mod memory_review;
 mod manifest_process;
 mod next_process;
+mod gate_process;
 mod next_verification;
 mod observed_test_runners;
 mod operator_review;
@@ -302,6 +303,7 @@ fn local_usage_probe(launcher: &OsString, args: &[OsString]) -> Option<i32> {
 
 fn direct_dispatch(launcher: &OsString, args: &[OsString]) -> Option<i32> {
     Some(match args.first().and_then(|arg| arg.to_str())? {
+        "gate" | "gate-batch" => finish(gate_process::run(launcher, args)?),
         "--shell-run-v1" => shell_run_process::ShellRunProcess::run(launcher, &args[1..]),
         "--goal-rollout-usage-probe" | "--finish-context-usage-probe" => {
             local_usage_probe(launcher, args).unwrap_or(125)
