@@ -68,6 +68,24 @@ class PromptHistory(PromptFixture):
             self.warm(runtime)
             self.compare(runtime, self.raw("새 예제를 추가해줘"), native=True)
 
+    def test_indexed_history_controls_followup_only(self):
+        peer = self.case / "peer"
+        (peer / ".moru").mkdir(parents=True)
+        index = self.state / "claude-session-projects" / SESSION
+        index.parent.mkdir()
+        for runtime in ARGS:
+            self.warm(runtime)
+        index.write_text(f"{peer}\n{self.project}\n{peer}\n")
+        history(peer, 1)
+        self.compare("claude", self.raw(), native=True)
+        history(peer, 1, session=SESSION)
+        self.assertIn(b"--continue-from", self.compare("claude", self.raw(), native=False)[1])
+        self.compare("codex", self.raw(), native=True)
+        self.assertIn(b"answer_first", self.compare("claude", self.raw("Why?"), native=True, stdout=None)[1])
+        index.write_text("".join(f"{self.case}/old-{i:04}\n" for i in range(264)))
+        self.compare("codex", self.raw(), native=True)
+        self.compare("claude", self.raw(), native=False)
+
     def test_followup_and_resumable_claims(self):
         for runtime in ARGS:
             self.warm(runtime)
