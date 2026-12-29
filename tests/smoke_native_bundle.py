@@ -657,10 +657,17 @@ def smoke(archive):
         checks += check_behavior_review(native, entry, base, project, {**normal,"PATH":str(empty)})
         checks += check_memory_files(native, entry, base, project, {**normal,"PATH":str(empty)})
         checks += check_memory_source(native, entry, base, project, normal)
+        mailbox_payload = {"cwd": str(project), "session_id": "transported-smoke"}
         for runtime in ("claude", "codex"):
-            for args in (["mailbox-hook", "deliver", "--runtime", runtime],
-                         ["mailbox-hook", "ack", "--runtime", runtime], [runtime + "-stop-gate"]):
-                done = subprocess.run([str(entry), *args], input=json.dumps(payload).encode(),
+            warm = subprocess.run([str(entry), "mailbox-hook", "deliver", "--runtime", runtime],
+                input=json.dumps(mailbox_payload).encode(), capture_output=True, env=normal, cwd=project, timeout=8)
+            assert (warm.returncode, warm.stderr) == (0, b""), warm
+            for args, body in (
+                (["mailbox-hook", "deliver", "--runtime", runtime], mailbox_payload),
+                (["mailbox-hook", "ack", "--runtime", runtime], mailbox_payload),
+                ([runtime + "-stop-gate"], payload),
+            ):
+                done = subprocess.run([str(entry), *args], input=json.dumps(body).encode(),
                     capture_output=True, env=no_python, cwd=project, timeout=8)
                 assert (done.returncode, done.stdout, done.stderr) == (0, b"", b""), done
                 checks += 1

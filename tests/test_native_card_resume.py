@@ -327,10 +327,8 @@ class NativeCardResumeTests(unittest.TestCase):
             os.close(slave)
             try:
                 output=self._until_prompt(master)
-                os.kill(process.pid,signal.SIGINT)
-                try: status=process.wait(timeout=5)
-                except subprocess.TimeoutExpired as error:
-                    self.fail(f"Ctrl-C did not exit (native={native}): {error}")
+                os.killpg(process.pid,signal.SIGINT)
+                status=self._wait_terminal(process,{master:bytearray()},native)
                 self.assertEqual(0,status,native)
                 self.assertFalse(self.record.exists())
                 outputs.append(output)
