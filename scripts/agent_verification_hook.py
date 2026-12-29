@@ -115,6 +115,7 @@ def _verify_selection(args, path, preflight, command):
             after_passed=passed,
             after_stable=stable,
             after_tail=capture.get("tail", ""),
+            after_observed=observed,
         )
         after["fields"]["regression_status"] = regression_report["status"]
         after["fields"]["regression_summary"] = regression_report["summary"]

@@ -376,6 +376,193 @@ class RegressionCheckTests(unittest.TestCase):
         self.assertEqual(payload["gate_evidence"]["fields"]["regression_status"], "verified")
         self.assertIn("VERIFIED", payload["gate_evidence"]["fields"]["regression_summary"])
 
+    def test_before_error_skip_unclear_and_target_mismatch_are_unverified(self):
+        repo = self._make_repo()
+        (repo / "calc.py").write_text("def add(a, b, extra=0):\n    return a + b + extra\n", encoding="utf-8")
+        (repo / "tests" / "test_calc.py").write_text(
+            "import unittest\nimport calc\n\n"
+            "class CalcTests(unittest.TestCase):\n"
+            "    def test_add_extra(self):\n"
+            "        self.assertEqual(calc.add(2, 3, extra=1), 6)\n",
+            encoding="utf-8",
+        )
+        cmd = _unittest_cmd(repo, "test_calc")
+        capture = {}
+        observed = {}
+        with contextlib.redirect_stdout(io.StringIO()):
+            code, count, passed = verify.execute_unittest(cmd, repo, 30, observed=observed, capture=capture)
+            report = reg.run_regression_check(
+                project=repo, command=cmd, test_directory="tests", test_pattern="test_*.py",
+                test_selectors=["test_calc"], base_ref="HEAD", test_paths=[], timeout=30, run_id="",
+                after_code=code, after_count=count, after_passed=passed, after_stable=True,
+                after_tail=capture.get("tail", ""), after_observed=observed,
+            )
+        self.assertEqual(report["status"], "unverified")
+        self.assertEqual(report["before"]["failure_class"], "test_error")
+        self.assertEqual(report["unverified_reason"], "before_test_error")
+
+        after_obs = {
+            "passed_ids": ["test_calc.CalcTests.test_a"],
+            "failed_ids": [],
+            "ids_complete": True,
+            "skip_events": 0,
+        }
+        cases = [
+            (
+                "skip_in_before",
+                lambda _c, _w, _t, observed=None, capture=None: (
+                    observed.update({"passed_ids": [], "failed_ids": [], "ids_complete": True, "skip_events": 1}),
+                    capture.update({"tail": "Ran 1 test in 0.000s\n\nOK (skipped=1)\n"}),
+                    (0, 1, False),
+                )[2],
+                "skipped",
+                "before_skipped",
+            ),
+            (
+                "unclear_nonzero",
+                lambda _c, _w, _t, observed=None, capture=None: (
+                    observed.update({"passed_ids": [], "failed_ids": ["test_calc.CalcTests.test_a"], "ids_complete": True, "skip_events": 0}),
+                    capture.update({"tail": "exited with random error\n"}),
+                    (1, 1, False),
+                )[2],
+                "unclear_failure",
+                "before_unclear_failure",
+            ),
+            (
+                "count_mismatch",
+                lambda _c, _w, _t, observed=None, capture=None: (
+                    observed.update({"passed_ids": [], "failed_ids": ["test_calc.CalcTests.test_a", "test_calc.CalcTests.test_b"], "ids_complete": True, "skip_events": 0}),
+                    capture.update({"tail": "FAIL: test_a\nAssertionError: 1 != 2\nFAILED (failures=2)\n"}),
+                    (1, 2, False),
+                )[2],
+                "target_mismatch",
+                "before_target_mismatch",
+            ),
+            (
+                "target_id_mismatch",
+                lambda _c, _w, _t, observed=None, capture=None: (
+                    observed.update({"passed_ids": [], "failed_ids": ["test_calc.CalcTests.test_other"], "ids_complete": True, "skip_events": 0}),
+                    capture.update({"tail": "FAIL: test_other\nAssertionError: 1 != 2\nFAILED (failures=1)\n"}),
+                    (1, 1, False),
+                )[2],
+                "target_mismatch",
+                "before_target_mismatch",
+            ),
+        ]
+        for label, fake_runner, expected_class, expected_reason in cases:
+            with self.subTest(label=label):
+                report = reg.run_regression_check(
+                    project=repo, command=cmd, test_directory="tests", test_pattern="test_*.py",
+                    test_selectors=["test_calc"], base_ref="HEAD", test_paths=[], timeout=30, run_id="",
+                    after_code=0, after_count=1, after_passed=True, after_stable=True,
+                    after_tail="Ran 1 test\n\nOK\n", after_observed=after_obs, runner=fake_runner,
+                )
+                self.assertEqual(report["status"], "unverified")
+                self.assertEqual(report["before"]["failure_class"], expected_class)
+                self.assertEqual(report["unverified_reason"], expected_reason)
+                self.assertTrue(report["worktree_cleaned"])
+
+    def test_baseline_symlink_file_and_dir_copy_are_blocked(self):
+        outside_temp = tempfile.TemporaryDirectory()
+        self.addCleanup(outside_temp.cleanup)
+        outside = Path(outside_temp.name).resolve()
+        outside_file = outside / "victim.py"
+        outside_file.write_text("KEEP_ME = True\n", encoding="utf-8")
+
+        repo = self._make_repo()
+        (repo / "tests" / "test_calc.py").unlink()
+        (repo / "tests" / "test_calc.py").symlink_to(outside_file)
+        _git(repo, "add", "tests/test_calc.py")
+        _git(repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "symlink file baseline")
+
+        (repo / "tests" / "test_calc.py").unlink()
+        (repo / "tests" / "test_calc.py").write_text(
+            "import unittest\nclass CalcTests(unittest.TestCase):\n    def test_x(self): self.assertEqual(1, 1)\n",
+            encoding="utf-8",
+        )
+        cmd = _unittest_cmd(repo, "test_calc")
+        report = reg.run_regression_check(
+            project=repo, command=cmd, test_directory="tests", test_pattern="test_*.py",
+            test_selectors=["test_calc"], base_ref="HEAD", test_paths=[], timeout=30, run_id="",
+            after_code=0, after_count=1, after_passed=True, after_stable=True, after_tail="OK\n",
+        )
+        self.assertEqual(report["status"], "unverified")
+        self.assertEqual(report["unverified_reason"], "worktree_isolation_failed")
+        self.assertEqual(outside_file.read_text(encoding="utf-8"), "KEEP_ME = True\n")
+        self.assertTrue(report["worktree_cleaned"])
+
+        outside_dir = outside / "victim_dir"
+        outside_dir.mkdir()
+        repo2 = self._make_repo()
+        (repo2 / "tests" / "sub").symlink_to(outside_dir)
+        _git(repo2, "add", "tests/sub")
+        _git(repo2, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "symlink dir baseline")
+
+        (repo2 / "tests" / "sub").unlink()
+        (repo2 / "tests" / "sub").mkdir()
+        (repo2 / "tests" / "sub" / "test_nested.py").write_text(
+            "import unittest\nclass SubTests(unittest.TestCase):\n    def test_x(self): self.assertEqual(1, 1)\n",
+            encoding="utf-8",
+        )
+        cmd2 = _unittest_cmd(repo2, "sub.test_nested")
+        report2 = reg.run_regression_check(
+            project=repo2, command=cmd2, test_directory="tests", test_pattern="test_*.py",
+            test_selectors=["sub.test_nested"], base_ref="HEAD", test_paths=["tests/sub/test_nested.py"],
+            timeout=30, run_id="", after_code=0, after_count=1, after_passed=True, after_stable=True,
+            after_tail="OK\n",
+        )
+        self.assertEqual(report2["status"], "unverified")
+        self.assertEqual(report2["unverified_reason"], "worktree_isolation_failed")
+        self.assertEqual(list(outside_dir.iterdir()), [])
+        self.assertTrue(report2["worktree_cleaned"])
+
+    def test_cleanup_verifies_ownership_and_location_and_runs_once(self):
+        repo = self._make_repo()
+        wt_root = repo / ".moru" / "worktrees"
+        wt_root.mkdir(parents=True)
+
+        foreign = wt_root / "other-checkout"
+        _git(repo, "worktree", "add", "--detach", str(foreign), "HEAD")
+        self.addCleanup(lambda: subprocess.run(["git", "-C", str(repo), "worktree", "remove", "--force", str(foreign)], check=False))
+        self.assertFalse(reg._cleanup_worktree(repo, foreign, expected_token="tok1"))
+        self.assertTrue(foreign.is_dir())
+
+        unowned_reg = wt_root / "regression-unowned123"
+        _git(repo, "worktree", "add", "--detach", str(unowned_reg), "HEAD")
+        self.addCleanup(lambda: subprocess.run(["git", "-C", str(repo), "worktree", "remove", "--force", str(unowned_reg)], check=False))
+        self.assertFalse(reg._cleanup_worktree(repo, unowned_reg, expected_token="tok1"))
+        self.assertTrue(unowned_reg.is_dir())
+
+        reg._record_regression_owner(unowned_reg, repo, "run1", "other-token")
+        self.assertFalse(reg._cleanup_worktree(repo, unowned_reg, expected_token="tok1", expected_run_id="run1"))
+        self.assertTrue(unowned_reg.is_dir())
+
+        self.assertFalse(reg._cleanup_worktree(repo, repo, expected_token="tok1"))
+        self.assertTrue(repo.is_dir())
+
+        cmd = _unittest_cmd(repo, "test_calc")
+        cleanup_calls = []
+        real_cleanup = reg._cleanup_worktree
+
+        def spy_cleanup(*args, **kwargs):
+            cleanup_calls.append((args, kwargs))
+            return real_cleanup(*args, **kwargs)
+
+        def boom(*_args, **_kwargs):
+            raise RuntimeError("runner exploded")
+
+        with patch.object(reg, "_cleanup_worktree", side_effect=spy_cleanup):
+            report = reg.run_regression_check(
+                project=repo, command=cmd, test_directory="tests", test_pattern="test_*.py",
+                test_selectors=["test_calc"], base_ref="HEAD", test_paths=[], timeout=30, run_id="",
+                after_code=0, after_count=1, after_passed=True, after_stable=True, after_tail="OK\n",
+                runner=boom,
+            )
+        self.assertEqual(report["status"], "unverified")
+        self.assertEqual(report["unverified_reason"], "worktree_isolation_failed")
+        self.assertTrue(report["worktree_cleaned"])
+        self.assertEqual(len(cleanup_calls), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
