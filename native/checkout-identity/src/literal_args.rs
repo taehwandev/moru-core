@@ -50,10 +50,17 @@ impl LiteralArgs {
                 let quote = rest.as_bytes()[offset];
                 let end = offset + 1 + Self::quote_end(&rest[offset + 1..], quote as char)?;
                 let value = &rest[offset + 1..end];
+                // A search anchor is data only inside single quotes. Do not
+                // extend this to shell variables or substitution syntax.
+                let anchor = matches!(words[0].as_str(), "grep" | "rg")
+                    && value
+                        .split('$')
+                        .skip(1)
+                        .all(|s| s.is_empty() || s.starts_with(['|', ')']));
                 if (prefix.is_none() && value.starts_with('-'))
                     || value.chars().any(char::is_control)
                     || value.contains('`')
-                    || (value.contains('$') && !(quote == b'\'' && words == ["awk"]))
+                    || (value.contains('$') && !(quote == b'\'' && (words == ["awk"] || anchor)))
                     // Keep shell separators next to escaped quotes on replay.
                     || (quote == b'"' && value.contains('"')
                         && (!matches!(words[0].as_str(), "grep" | "rg")

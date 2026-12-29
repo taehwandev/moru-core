@@ -129,6 +129,7 @@ impl FileQuery {
             ["cat", "-n", _, ..] => 2,
             ["cat", _, ..] => 1,
             ["nl", "-ba", ..] => 2,
+            ["head" | "tail", arg, ..] if attached_limit(arg) && (stdin || literal_inputs) => 2,
             ["head" | "tail", arg, ..] if arg.strip_prefix('-').is_some_and(context_count) => 2,
             ["head" | "tail", "-c", count] if stdin && context_count(count) => 3,
             ["head" | "tail", "-c", count, path]
@@ -148,6 +149,7 @@ impl FileQuery {
             ["wc", "-l" | "-w" | "-c" | "-m", ..] => 2,
             ["wc", ..] => 1,
             ["sed", "-n", script, ..] if script.split(';').all(print_range) => 3,
+            ["ls", "-R", path] if literal_inputs && Self::literal_path(path) => 2,
             ["ls", option, ..]
                 if option.strip_prefix('-').is_some_and(|letters| {
                     !letters.is_empty() && letters.chars().all(|c| "latrh1AdTSF".contains(c))
@@ -174,17 +176,17 @@ impl FileQuery {
         };
         const OPTIONAL: &[&str] = &[
             "ls", "echo", "date", "df", "du", "printf", "true", "test", "which", "basename",
-            "dirname", "lsof", "ps", "sleep", "pgrep", "uname",
+            "dirname", "lsof", "ps", "sleep", "pgrep", "uname", "command", "type", "seq",
         ];
         if !stdin && operands == values.len() && !OPTIONAL.contains(&values[0]) {
             return None;
         }
-        if matches!(values[0], "md5" | "cmp") && !literal_inputs {
+        if matches!(values[0], "md5" | "cmp" | "diff") && !literal_inputs {
             return None;
         }
         match values[0] {
             "uname" if operands != values.len() => return None,
-            "cmp" if values.len() != operands + 2 => return None,
+            "cmp" | "diff" if values.len() != operands + 2 => return None,
             "pgrep" => {
                 let [pattern] = &values[operands..] else {
                     return None;
@@ -257,6 +259,10 @@ impl FileQuery {
         "uname",
         "md5",
         "cmp",
+        "diff",
+        "command",
+        "type",
+        "seq",
         "sleep",
         "/usr/bin/grep",
         "/usr/bin/sed",
@@ -291,8 +297,17 @@ impl FileQuery {
             })
             && self.paths.iter().all(|index| {
                 let word = &self.tokens[*index];
-                if literal_inputs && !word.contains(['*', '{']) {
-                    return Self::input(cwd, word, false).is_some();
+                if !word.contains(['*', '{']) {
+                    // Anchors, loops and multiline readers still need the
+                    // same link and file type checks as literal commands.
+                    if Self::input(cwd, word, false).is_none()
+                        || (self.tokens[0] == "diff" && cwd.join(word).is_dir())
+                    {
+                        return false;
+                    }
+                    if literal_inputs {
+                        return true;
+                    }
                 }
                 if word.contains('+') {
                     // Do not expand the sibling, absolute or symlink contract.
@@ -360,10 +375,14 @@ fn separator_label(command: &str) -> Option<Vec<String>> {
     let quote = raw.chars().next().filter(|c| matches!(c, '\'' | '"'))?;
     let label = raw.strip_prefix(quote)?.strip_suffix(quote)?;
     if label.len() > 128
-        || !(label.starts_with("---") || label.starts_with("==="))
+        || !["--", "=="].iter().any(|prefix| {
+            label
+                .strip_prefix(prefix)
+                .is_some_and(|tail| tail.is_empty() || tail.starts_with([' ', '-', '=']))
+        })
         || !label
             .chars()
-            .all(|c| c.is_alphanumeric() || " -=_.:".contains(c))
+            .all(|c| c.is_alphanumeric() || " -=_.:/#".contains(c))
     {
         return None;
     }
@@ -567,7 +586,7 @@ const OPTIONS: &[Options] = &[
     },
     Options {
         program: "df",
-        flags: "ahikmHP",
+        flags: "aghikmHP",
         numbers: "",
         needs_input: false,
     },
@@ -707,8 +726,23 @@ fn reader_operands(words: &[&str]) -> Option<usize> {
         {
             Some(end)
         }
-        ["true"] | ["date"] | ["date", "-u"] => Some(end),
+        ["true"] | ["date"] | ["date", "-u" | "-R" | "-I" | "-Iseconds"] => Some(end),
         ["date", fmt] | ["date", "-u", fmt] if fmt.starts_with('+') => Some(end),
+        ["seq", numbers @ ..]
+            if (1..=3).contains(&numbers.len()) && numbers.iter().all(|s| context_count(s)) =>
+        {
+            Some(end)
+        }
+        ["command", "-v" | "-V", names @ ..] | ["type", names @ ..]
+            if !names.is_empty()
+                && names
+                    .iter()
+                    .all(|s| FileQuery::literal_path(s) && !s.contains(['/', ' '])) =>
+        {
+            Some(end)
+        }
+        ["diff", "-q" | "-u", _, _] => Some(2),
+        ["diff", _, _] => Some(1),
         ["printf", fmt, args @ ..]
             if !fmt.starts_with('-')
                 && !fmt.replace("%s", "").contains('%')
@@ -743,6 +777,13 @@ fn reader_operands(words: &[&str]) -> Option<usize> {
             Some(2)
         }
         ["cut", "-d", sep, "-f", list, ..] if sep.chars().count() == 1 && fields(list) => Some(5),
+        ["cut", "-d:" | "-d," | "-d/" | "-d.", fields, ..]
+            if fields
+                .strip_prefix("-f")
+                .is_some_and(|s| s.split(',').all(cut_range)) =>
+        {
+            Some(3)
+        }
         ["tr", first, second]
             if (*first == "-d" || *first == "-s" || !first.starts_with('-'))
                 && !second.starts_with('-') =>
@@ -826,6 +867,12 @@ fn plus_path(word: &str) -> bool {
         && FileQuery::literal_path(&word.replace('+', "_"))
 }
 
+fn attached_limit(word: &str) -> bool {
+    word.strip_prefix("-n")
+        .or_else(|| word.strip_prefix("-c"))
+        .is_some_and(context_count)
+}
+
 fn attached_count(word: &str) -> Option<&str> {
     [
         "-A",
@@ -900,7 +947,7 @@ fn rg_paths(tokens: &[&str]) -> Option<Vec<usize>> {
             if kind.is_empty() || !kind.bytes().all(|b| b.is_ascii_alphanumeric()) {
                 return None;
             }
-        } else if !literal && !pattern && word.starts_with('-') {
+        } else if !literal && !files && word.starts_with('-') {
             let flags = &word[1..];
             let switch = matches!(
                 word,

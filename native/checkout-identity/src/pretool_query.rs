@@ -8,7 +8,7 @@ pub(crate) fn executable(command: &str, cwd: &Path, literal_inputs: bool) -> Opt
     }
     let parsed = crate::literal_args::LiteralArgs::parse(command)?;
     let tokens: Vec<_> = parsed.iter().map(String::as_str).collect();
-    if tokens.as_slice() == ["pwd"] {
+    if matches!(tokens.as_slice(), ["pwd"] | ["pwd", "-L" | "-P"]) {
         return Some("pwd");
     }
     if tokens.first() != Some(&"git") {
@@ -44,8 +44,71 @@ pub(crate) fn executable(command: &str, cwd: &Path, literal_inputs: bool) -> Opt
     }
     let rest = rest.strip_prefix(&["--no-optional-locks"]).unwrap_or(rest);
     let rest = rest.strip_prefix(&["--no-pager"]).unwrap_or(rest);
+    git_query(rest, cwd, literal_inputs && !tokens.contains(&"-C"))
+}
+
+// Raw displays and no-index comparisons can name filesystem inputs. Require
+// a known base, no injected diff configuration and explicit path boundaries.
+fn display_inputs(rest: &[&str], cwd: &Path, local: bool) -> Option<()> {
+    if !local
+        || ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"]
+            .iter()
+            .any(|key| std::env::var_os(key).is_some_and(|v| v != "/dev/null"))
+        || [
+            "GIT_EXTERNAL_DIFF",
+            "GIT_CONFIG",
+            "GIT_CONFIG_COUNT",
+            "GIT_CONFIG_PARAMETERS",
+            "GIT_DIFF_OPTS",
+        ]
+        .iter()
+        .any(|key| std::env::var_os(key).is_some())
+    {
+        return None;
+    }
+    if let ["diff", "--no-index", args @ ..] = rest {
+        let inputs = match args {
+            ["--numstat" | "--stat" | "--full-index" | "--name-only", paths @ ..] => paths,
+            _ => args,
+        };
+        let inputs = inputs.strip_prefix(&["--"]).unwrap_or(inputs);
+        if inputs.len() != 2 {
+            return None;
+        }
+        for path in inputs {
+            FileQuery::input(cwd, path, false)?;
+            // A directory would let Git infer an unchecked child path.
+            if cwd.join(path).is_dir() {
+                return None;
+            }
+        }
+    } else {
+        let mut args = rest.splitn(2, |arg| *arg == "--");
+        if args.next()?.iter().any(|s| {
+            s.contains('/')
+                || s.starts_with("--pretty=")
+                || (s.starts_with("--format=") && *s != "--format=")
+        }) {
+            return None;
+        }
+        for path in args.next().unwrap_or_default() {
+            FileQuery::input(cwd, path, false)?;
+        }
+    }
+    Some(())
+}
+
+fn git_query(rest: &[&str], cwd: &Path, local: bool) -> Option<&'static str> {
+    if (rest.first() == Some(&"diff") && rest.iter().any(|s| matches!(*s, "--raw" | "--shortstat")))
+        || (rest.first() == Some(&"log")
+            && rest
+                .iter()
+                .any(|s| matches!(*s, "--raw" | "--no-abbrev" | "--no-renames" | "--format=")))
+    {
+        display_inputs(rest, cwd, local)?;
+    }
     match rest {
-        ["check-ignore", args @ ..] if literal_inputs && !tokens.contains(&"-C") => {
+        ["check-ignore", args @ ..] if local => {
             let args = match args {
                 ["-v" | "--verbose" | "-q" | "--quiet", tail @ ..] => tail,
                 _ => args,
@@ -74,6 +137,7 @@ pub(crate) fn executable(command: &str, cwd: &Path, literal_inputs: bool) -> Opt
             }
             (tail.is_empty() || paths(tail.strip_prefix(&["--"]).unwrap_or(tail))).then_some("git")
         }
+        ["diff", "--no-index", ..] => display_inputs(rest, cwd, local).map(|_| "git"),
         ["diff", args @ ..] if diff_args(args) => Some("git"),
         ["branch", args @ ..] if branch_args(args) => Some("git"),
         ["for-each-ref", args @ ..] if ref_listing(args) => Some("git"),
@@ -100,10 +164,14 @@ pub(crate) fn executable(command: &str, cwd: &Path, literal_inputs: bool) -> Opt
         {
             Some("git")
         }
-        ["rev-parse", refs @ ..] if refs.len() >= 2 && refs.iter().all(|rev| history_tip(rev)) => {
+        ["rev-parse", refs @ ..]
+            if !refs.is_empty()
+                && refs
+                    .iter()
+                    .all(|rev| history_tip(rev) || matches!(*rev, "HEAD^" | "HEAD~")) =>
+        {
             Some("git")
         }
-        ["rev-parse", rev] if history_tip(rev) => Some("git"),
         ["rev-parse", "--git-dir"
         | "--git-common-dir"
         | "--show-prefix"
@@ -234,7 +302,10 @@ fn diff_args(mut args: &[&str]) -> bool {
     while let Some(word) = args.first() {
         match *word {
             "--cached" | "--staged" if !cached => cached = true,
-            "--stat" | "--check" | "--name-only" | "--name-status" | "--numstat" if !selector => {
+            "--stat" | "--shortstat" | "--raw" | "--check" | "--name-only" | "--name-status"
+            | "--numstat"
+                if !selector =>
+            {
                 selector = true
             }
             "--" => return (revisions > 0 && args.len() == 1) || paths(&args[1..]),
@@ -278,11 +349,16 @@ fn log_args(mut args: &[&str], log: bool) -> bool {
         args = tail;
         match *word {
             "--" => return paths(tail),
-            "--format=" if !log && !format => {
+            "--format=" if !format => {
                 format = true;
                 continue;
             }
-            "--first-parent" | "--reverse" | "--merges" | "--abbrev-commit" if log => continue,
+            "--first-parent" | "--reverse" | "--merges" | "--abbrev-commit" | "--raw"
+            | "--no-abbrev" | "--no-renames"
+                if log =>
+            {
+                continue
+            }
             "-i" | "--regexp-ignore-case" | "--fixed-strings" if log => continue,
             value
                 if log

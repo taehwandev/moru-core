@@ -356,7 +356,7 @@ class BashFixture(unittest.TestCase):
 
 class NativeBashTests(BashFixture):
     def test_inspection_profiles_and_replay(self):
-        from native_pretool_compounds import INSPECTIONS, INSPECTION_TRAPS
+        from native_pretool_compounds import FORM_TRAPS, INSPECTIONS, INSPECTION_TRAPS, READ_FORMS
         from native_session_profiles import PROFILES, profile
 
         (self.project / "src/notes").write_text("other")
@@ -364,7 +364,7 @@ class NativeBashTests(BashFixture):
         os.mkfifo(self.project / "fifo")
         for alias in ALIASES:
             names = [name for name in PROFILES if name.startswith(alias.split("-")[0] + "-")]
-            for i, command in enumerate(INSPECTIONS):
+            for i, command in enumerate(INSPECTIONS + READ_FORMS):
                 with self.subTest(alias=alias, command=command):
                     raw = encode(request(self.project, command))
                     env = profile(names[i % len(names)], self.project, "synthetic-pretool")
@@ -373,10 +373,16 @@ class NativeBashTests(BashFixture):
                     self.assertEqual(before, self.gate_state())
                     self.assertEqual(SILENT, self.call(alias, raw, PATH=self.path, **env))
                     self.assertEqual(before, self.gate_state())
-            for command in INSPECTION_TRAPS:
+            for command in INSPECTION_TRAPS + FORM_TRAPS:
                 with self.subTest(alias=alias, command=command):
                     self.assertFalse(self.native(alias, encode(request(self.project, command))))
             for command, key in (("lsof -d cwd", "LSOFDEVCACHE"),
+                                 ("git diff --no-index notes src/notes", "GIT_EXTERNAL_DIFF"),
+                                 ("git diff --no-index notes src/notes", "GIT_CONFIG_GLOBAL"),
+                                 ("git diff --shortstat HEAD", "GIT_CONFIG_SYSTEM"),
+                                 ("git log --raw main", "GIT_CONFIG_PARAMETERS"),
+                                 ("rg seed notes -i", "RIPGREP_CONFIG_PATH"),
+                                 ("grep 'seed$' notes", "GREP_OPTIONS"),
                                  ("rg --no-heading leaf notes", "RIPGREP_CONFIG_PATH"),
                                  ("grep -e seed notes", "GREP_OPTIONS")):
                 raw = encode(request(self.project, command))
