@@ -1,8 +1,8 @@
-//! owner: already adopted Codex patch claims; allowed imports: local edit guards, Darwin process identity, std and JSON;
+//! owner: bound Codex patch claims; allowed imports: local edit guards, Darwin process identity, std and JSON;
 //! forbidden imports: handoff, subprocesses, permission changes, checkpoint writers;
 //! callers/tests: pretool_edit, test_native_claude_active;
 //! verification: real launcher parity, stale claims and lock contention.
-use super::{absent, lock, State};
+use super::{absent, lock, run::Admission, State};
 use serde_json::{json, Value};
 use std::{
     env, fs,
@@ -10,46 +10,47 @@ use std::{
 };
 
 #[path = "edit_claim_identity.rs"]
-mod identity;
+pub(super) mod identity;
 use identity::Identity;
 
 pub(super) struct Claim<'a> {
     root: &'a Path,
-    dir: &'a Path,
+    admission: &'a Admission,
     session: &'a str,
     targets: &'a [PathBuf],
     added: Option<usize>,
-    opening: (Value, Identity),
-    _locks: [fs::File; 2],
+    adopted: Option<((Value, Identity), [fs::File; 2])>,
 }
 impl<'a> Claim<'a> {
     pub(super) fn hold(
         root: &'a Path,
-        dir: &'a Path,
+        admission: &'a Admission,
         session: &'a str,
         targets: &'a [PathBuf],
         added: Option<usize>,
     ) -> Option<Self> {
-        let locks = [
-            lock(&dir.join(".sub-run-owner.claim.lock"))?,
-            lock(&dir.join(".checkpoint-transaction.lock"))?,
-        ];
-        let opening = proof(root, dir, session)?;
+        let dir = &admission.directory;
+        let adopted = if env::var_os("MORU_SUB_RUN_EVIDENCE").is_some() {
+            let locks = [
+                lock(&dir.join(".sub-run-owner.claim.lock"))?,
+                lock(&dir.join(".checkpoint-transaction.lock"))?,
+            ];
+            Some((proof(root, dir, session)?, locks))
+        } else {
+            None
+        };
         Some(Self {
             root,
-            dir,
+            admission,
             session,
             targets,
             added,
-            opening,
-            _locks: locks,
+            adopted,
         })
     }
 
     pub(super) fn confirm(&self) -> Option<()> {
-        if !super::isolated(self.root)?
-            || super::run::Admission::edit(self.root, "codex", self.session, true)? != self.dir
-        {
+        if !super::isolated(self.root)? {
             return None;
         }
         for (i, target) in self.targets.iter().enumerate() {
@@ -59,7 +60,12 @@ impl<'a> Claim<'a> {
             }
         }
         State::empty(&self.root.join(".moru/claims"))?;
-        (proof(self.root, self.dir, self.session)? == self.opening).then_some(())
+        if let Some((opening, _)) = &self.adopted {
+            if proof(self.root, &self.admission.directory, self.session)? != *opening {
+                return None;
+            }
+        }
+        (Admission::edit(self.root, "codex", self.session, true)? == *self.admission).then_some(())
     }
 }
 // Project and registry are already held. The adoption lock is try-only,

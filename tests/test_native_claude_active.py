@@ -84,12 +84,12 @@ class ClaudeActive(PatchFixture):
         self.post = dict(request, hook_event_name="PostToolUse")
         self.target.write_text("after\n")
 
-    def compare(self):
+    def compare(self, *, pending=False):
         c = self.c
         prior = self.packet.read_bytes(), self.sidecar.read_bytes()
         actual = c.call(self.post, PATH=str(c.base) + os.pathsep + os.environ["PATH"], **self.env)
         self.assertEqual(SILENT, actual)
-        self.assertFalse(self.sidecar.exists())
+        self.assertEqual(pending, self.sidecar.exists())
         after = files(c)
         self.packet.write_bytes(prior[0])
         self.sidecar.write_bytes(prior[1])
@@ -195,6 +195,7 @@ class ClaudeActive(PatchFixture):
         c = self.c
         self.decline(MORU_SUB_RUN_SESSION_ID="peer")
         self.decline(MORU_CORE_RUN_ID="b" * 32)
+        self.decline(MORU_CORE_RUN_ID=str(c.evidence.parent))
         self.decline(MORU_SUB_RUN_EVIDENCE=str(self.packet))
         self.decline(MORU_WORKER_EVIDENCE=str(c.evidence))
         self.decline(GIT_CONFIG_COUNT="0")

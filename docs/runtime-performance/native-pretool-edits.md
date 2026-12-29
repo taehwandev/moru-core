@@ -12,10 +12,10 @@ Keep the Claude opening checkpoint in Python. A new pending packet must
 have a published baseline. After publishing that file, the Python store opens
 the private run directory and checks Git ignore again. Moving that check ahead
 of the first write loses an observation. Replaying after it fails would repeat
-effects. The Stop writer interrupts a settled run and cannot implement this
-transaction. A single adopted Claude post can finish all reads before its
-first write. Codex patch admission has no checkpoint transition and can reuse
-the edit gate when every target belongs to one proven checkout.
+effects. Claude opening can deny the edit and record a lesson. A post only
+observes an edit and can leave an interrupted close for recovery. Codex
+patch admission has no checkpoint transition and can reuse the edit gate
+when every target belongs to one proven checkout.
 
 ## Inputs and refusal boundary
 
@@ -144,9 +144,38 @@ streams empty. The gate never applies a patch.
   without blocking. A newer orphan baseline cannot
   authorize a close. Explicit reconciliation stays in Python.
 
+## Interactive edits on Darwin
+
+Without sub-run or worker overrides, select one running claim with a matching
+session, runtime, project, canonical evidence, generation and process owner.
+An absent binding generation denotes zero. A resume must match explicitly.
+Reject duplicate ids or evidence keys, claiming rows and unproven live
+peers. A running, paused or resuming peer must bind a different session.
+Unrelated terminal history does not need a surviving preflight. Repeat the
+proof under project then registry locks, comparing only the selected claim.
+An adoption marker or pending handoff cannot grant interactive admission.
+
+* Codex applies the existing whole-patch and settled-packet checks. Repeat
+  the target and binding checks at delivery before any activity write.
+  No adoption lock or mutation transaction is needed for an interactive patch.
+* Claude uses the same locked close and Git snapshot as adopted callbacks.
+  Match each operation by its digest. Require distinct ids accounting for
+  the entire outstanding count, and distinct ordinary file boundaries.
+  Keep their original order, even when several ids name the same file.
+  Merge every changed declared file and remove only the matching id.
+  Drop the count at one and clear pending at zero.
+* With siblings left, reread the ignored original baseline and restamp its
+  generation. Repeat the selected claim and target checks before the first
+  write. After replacing the sidecar, reopen the directory, repeat Git's
+  packet ignore check and revalidate the claim and files again. A failure
+  here leaves an orphan for reconciliation and cannot invoke Python.
+  The last close removes the sidecar after replacing and syncing the packet.
+  An inconsistent boundary map, including a second pre that adds a boundary
+  missing from the original clean state, goes to Python before any write.
+
 ## Adopted edit callbacks
 
-Both fast paths require an already adopted, generation-one sub-run on Darwin.
+With a sub-run override, require an already adopted, generation-one sub-run on Darwin.
 Match the exact canonical cwd, runtime, session, preflight, binding marker,
 owner receipt, live ancestor PID and birth token. Require a born loose branch,
 ordinary files, no sparse or nested checkout, no unresolved handoff and no
@@ -154,17 +183,18 @@ foreign path claims. Check actual Git and state files again across the reads.
 Missing, busy or redirected locks and unsupported shapes replay the full event
 before output or writes. No handoff, registry update or denial is native here.
 
-* `claude_post_active.rs` accepts a single matching pending Edit or Write,
+* `claude_post_active.rs` accepts a matching pending Edit or Write,
   including failure notifications. Resolve under project then registry locks.
   Check the adoption lock and packet ignore, take the transaction lock and
   repeat the locked proof. Under that transaction read both fresh ignores,
   the private predecessor and its baseline. Require a canonical v1 packet
   with simple work, the exact binding digest, relative target and tool digest.
-  Check the ordered gates and latest results. Clear the last pending operation
-  and add only a changed declared target. A second operation, nonempty
+  Check the ordered gates and latest results. Apply the same sibling rules as
+  interactive closes. Incomplete operation identities, nonempty
   verification or remaining work, rename, deletion, unproven filename or
   unsupported status requires Python.
-* Keep the same nine Git processes, or twelve with a distinct rules checkout.
+* A final close uses nine Git processes, or twelve with a distinct rules
+  checkout. A shared close rereads the ignored baseline once more.
   Bracket the immutable-OID diff and the rules snapshot with fresh porcelain
   and Trace2 root checks. Use optional locks off and disable automatic index
   refresh on diff. A stat-only rescan can otherwise rewrite the Git index
@@ -182,6 +212,63 @@ before output or writes. No handoff, registry update or denial is native here.
   or activity effects. Codex has no paired post-edit hook.
 
 ## Measurement and interruption checks
+
+### Interactive edits at 2817a0d3
+
+On macOS ARM64, screen the previous 45 days ending 2026-12-29 15:14 UTC.
+Read 45 Claude and 59 Codex session logs with surviving non-HQ bindings.
+Match unique calls in the recorded run interval by session and checkout.
+Use literal patches only. Of 240 matches, exclude 20 generation conflicts
+and 136 outside the bound checkout. Cap each checkout at 32 calls per
+runtime and each runtime at 60. The resulting 54 edits span seven
+sessions, nine runs and six checkouts. There is no Codex post callback.
+
+Replay the same inputs with relocated targets, matching registry snapshots,
+preflight and ledger data, isolated homes and a test process owner. Alternate
+primary and linked checkouts. Reopen the selected row as running, use a
+quiet transcript and controlled file bytes, and open each local Claude
+bracket with Python. Historical contents, permissions and the precise time
+of past ownership changes are unknown. These are local replays.
+
+The baseline completed zero of 95. The first exclusions for Claude pre were
+target grammar (8) and required workflow entry (33). Claude post reached
+the state path refusal (1) or only had an unbound observer (40). Codex pre
+first declined absolute names (6), add syntax (1), target grammar (3) and
+registry history (3). The design could cover at most 43 of these calls.
+
+Instrumented Python medians in ms from five Claude pairs and three patches
+are below. Startup includes interpreter entry and shutdown outside the
+instrumented interval. Git counts include a separate rules checkout.
+
+| Stage | Wall | Git calls | Git | Lock wait | Startup |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Claude pre | 516.03 | 10 | 190.61 | 0.05 | 39.57 |
+| Claude post | 486.70 | 12 | 205.04 | 0.03 | 37.69 |
+| Codex pre | 290.31 | 0 | 0 | 0.03 | 37.36 |
+
+An isolated eight-pair Python experiment deferred the resume module during
+Claude pre. The median changed by less than one percent on a busy host.
+Keep the reference unchanged, including its post-write refusal path.
+
+Alternate the baseline and candidate release launchers on restored inputs.
+Check native completion separately with a failing interpreter. Wall medians
+in ms cover the completed pairs. System load varied during these runs.
+
+| Stage | Native / calls | Baseline | Candidate |
+| --- | ---: | ---: | ---: |
+| Claude pre | 0 / 41 | — | — |
+| Claude post | 39 / 41 | 1177.53 | 476.28 |
+| Codex pre | 3 / 13 | 591.76 | 35.77 |
+| Combined | 42 / 95 | 1134.24 | 465.96 |
+
+Coverage was 44.2 percent with a 58.9 percent median reduction for those
+calls. One ordinary Edit replayed once and completed on repeat. Its first
+decline cause was not captured. Keep the original denominator.
+Compare exit status, stdout, stderr, file modes and bytes against Python,
+normalizing wall-clock fields only. No mismatches. Generated primary and
+linked states cover resumed claims, peer transitions and reordered closes.
+The crash checks interrupt six final-close and nine shared-close steps
+and retry with Python. No Linux or installed runtime acceptance.
 
 ### Own running session at 37298a8c
 

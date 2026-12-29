@@ -20,25 +20,7 @@ pub(super) struct Claim {
     pub(super) shared: Identity,
 }
 impl Claim {
-    pub(super) fn read(root: &Path, dir: &Path, session: &str, event: &Event) -> Option<Self> {
-        super::super::target::direct_edit(event, root, root)?;
-        let target = Path::new(event.get("tool_input")?.get("file_path")?.as_str()?);
-        Identity::single(target)?;
-        let id = dir.file_name()?.to_str()?;
-        let state = root.join(".moru");
-        State::empty(&state.join("claims"))?;
-        let path = dir.join("preflight.json");
-        State::safe_path(root, &path)?;
-        for folder in [&state, dir.parent()?, dir] {
-            absent(&folder.join(".git"))?;
-        }
-        let registry = state.join("run-registry.json");
-        Identity::single(&registry)?;
-        let registry: Value = serde_json::from_str(&State::read(&registry, 1048576)?).ok()?;
-        let rows = registry["runs"].as_array()?;
-        if registry["schema_version"] != 1 || rows.len() > 512 {
-            return None;
-        }
+    fn adopted<'a>(root: &Path, id: &str, rows: &'a [Value]) -> Option<&'a Value> {
         let mut seen = std::collections::HashSet::new();
         let mut selected = None;
         for row in rows {
@@ -64,6 +46,34 @@ impl Claim {
         {
             return None;
         }
+        Some(row)
+    }
+
+    pub(super) fn read(root: &Path, dir: &Path, session: &str, event: &Event) -> Option<Self> {
+        super::super::target::direct_edit(event, root, root)?;
+        let target = Path::new(event.get("tool_input")?.get("file_path")?.as_str()?);
+        let id = dir.file_name()?.to_str()?;
+        let state = root.join(".moru");
+        State::empty(&state.join("claims"))?;
+        let path = dir.join("preflight.json");
+        State::safe_path(root, &path)?;
+        for folder in [&state, dir.parent()?, dir] {
+            absent(&folder.join(".git"))?;
+        }
+        let registry = state.join("run-registry.json");
+        Identity::single(&registry)?;
+        let registry: Value = serde_json::from_str(&State::read(&registry, 1048576)?).ok()?;
+        let rows = registry["runs"].as_array()?;
+        if registry["schema_version"] != 1 || rows.len() > 512 {
+            return None;
+        }
+        let adopted = env::var_os("MORU_SUB_RUN_EVIDENCE").is_some();
+        let row = if adopted {
+            Self::adopted(root, id, rows)?
+        } else {
+            Identity::interactive(root, rows, "claude", session)?
+        };
+        let generation = row["resume_generation"].as_u64()?;
         Identity::single(&path)?;
         let pre = State::read(&path, 1048576)?;
         let e: Value = serde_json::from_str(&pre).ok()?;
@@ -71,8 +81,11 @@ impl Claim {
         if e["project"] != root.to_str()?
             || e["agent_run_id"] != id
             || e.get("sub_run_rebind").is_some()
-            || e["runtime_session"]
-                != json!({"runtime":"claude","session_id":session,"resume_generation":1})
+            || row["run_id"] != id
+            || (e["runtime_session"]
+                != json!({"runtime":"claude","session_id":session,"resume_generation":generation})
+                && (generation != 0
+                    || e["runtime_session"] != json!({"runtime":"claude","session_id":session})))
             || (rules != root && env::var_os("MORU_HOME")? != rules.as_os_str())
             || rules.canonicalize().ok()?.as_os_str() != rules.as_os_str()
             || e["execution_mode"]["read_only"] != false
@@ -87,14 +100,17 @@ impl Claim {
         }
         absent(&dir.join(".checkpoint-transaction"))?;
         absent(&dir.join("sub-run-rebind.claim"))?;
-        let marker = dir.join("sub-run-binding.json");
-        let owner = dir.join("sub-run-owner.claim");
-        Identity::single(&marker)?;
-        Identity::single(&owner)?;
-        let binding: Value = serde_json::from_str(&State::read(&marker, 4096)?).ok()?;
-        let receipt = State::read(&owner, 4096)?;
-        let stamp: Value = serde_json::from_str(&receipt).ok()?;
-        Identity::adopted(root, "claude", session, &binding, &stamp)?;
+        let mut receipt = String::new();
+        if adopted {
+            let marker = dir.join("sub-run-binding.json");
+            let owner = dir.join("sub-run-owner.claim");
+            Identity::single(&marker)?;
+            Identity::single(&owner)?;
+            let binding: Value = serde_json::from_str(&State::read(&marker, 4096)?).ok()?;
+            receipt = State::read(&owner, 4096)?;
+            let stamp: Value = serde_json::from_str(&receipt).ok()?;
+            Identity::adopted(root, "claude", session, &binding, &stamp)?;
+        }
         let head = Identity::branch(root)?;
         let shared = Identity::branch(&rules)?;
         let mut observed = Vec::new();

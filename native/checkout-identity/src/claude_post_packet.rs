@@ -1,5 +1,5 @@
-//! owner: single-operation Claude checkpoint close; allowed imports: JSON, capsule binding, clock and hash;
-//! forbidden imports: file writes, lifecycle transitions, multi-operation closes;
+//! owner: Claude checkpoint close; allowed imports: JSON, capsule binding, clock and hash;
+//! forbidden imports: file writes and lifecycle transitions;
 //! callers/tests: active Claude observer, test_native_claude_active;
 //! verification: Python packet byte comparison and closed-schema negative controls.
 use super::{hex, sha};
@@ -121,8 +121,52 @@ fn next(preflight: &Value, ledger: &Value) -> Option<Value> {
 
 pub(super) struct Close {
     packet: Value,
-    target: String,
+    pub(super) paths: Vec<String>,
     role: &'static str,
+}
+
+// Matching tool ids are per operation, not per path. Two calls may edit
+// the same file and a final close still sees all original boundaries.
+fn consume(pending: &mut Value, token: &str, relative: &str) -> Option<Vec<String>> {
+    let names = pending["paths"].as_array()?;
+    let ids = pending["tool_use_ids"].as_array()?;
+    if names.len() > 64
+        || ids.len() > 64
+        || !names.iter().any(|n| n == relative)
+        || !ids.iter().any(|id| id == token)
+        || pending.as_object()?.len() != 6 + usize::from(ids.len() > 1)
+        || (ids.len() > 1 && pending["outstanding"].as_u64()? != ids.len() as u64)
+    {
+        return None;
+    }
+    let mut paths = Vec::new();
+    for n in names {
+        let name = n.as_str()?;
+        path(name)?;
+        if paths.iter().any(|p| p == name) {
+            return None;
+        }
+        paths.push(name.to_owned());
+    }
+    for (i, id) in ids.iter().enumerate() {
+        if !hex(id.as_str()?, 64) || ids[..i].contains(id) {
+            return None;
+        }
+    }
+    match ids.len() {
+        1 => *pending = Value::Null,
+        count => {
+            pending["tool_use_ids"]
+                .as_array_mut()?
+                .retain(|id| id != token);
+            if count == 2 {
+                pending.as_object_mut()?.remove("outstanding")?;
+            } else {
+                pending["outstanding"] = json!(count - 1);
+            }
+        }
+    }
+    Some(paths)
 }
 
 impl Close {
@@ -160,9 +204,6 @@ impl Close {
             || cp.as_object()?.len() != 5
             || cp["mutation_count"].as_u64()? >= (1 << 53)
             || !hex(cp["initial_head"].as_str()?, 40)
-            || pending.as_object()?.len() != 6
-            || pending["paths"] != json!([relative])
-            || pending["tool_use_ids"] != json!([token])
         {
             return None;
         }
@@ -172,14 +213,17 @@ impl Close {
             }
         }
         for key in ["project", "rules"] {
-            let facts = &drift[key];
-            if facts != &pending[key]
-                || facts.as_object()?.len() != 3
-                || !hex(facts["head"].as_str()?, 40)
-                || !hex(facts["worktree_signature"].as_str()?, 64)
-                || !hex(facts["worktree_fingerprint"].as_str()?, 64)
-            {
+            if drift[key] != pending[key] && cp["mutation_count"].as_u64()? < 2 {
                 return None;
+            }
+            for facts in [&drift[key], &pending[key]] {
+                if facts.as_object()?.len() != 3
+                    || !hex(facts["head"].as_str()?, 40)
+                    || !hex(facts["worktree_signature"].as_str()?, 64)
+                    || !hex(facts["worktree_fingerprint"].as_str()?, 64)
+                {
+                    return None;
+                }
             }
         }
         time(&packet["updated_at"])?;
@@ -190,9 +234,14 @@ impl Close {
             "update" => "modified",
             _ => return None,
         };
+        let paths = consume(
+            &mut packet["checkpoint"]["mutation_pending"],
+            &token,
+            relative,
+        )?;
         Some(Self {
             packet,
-            target: relative.into(),
+            paths,
             role,
         })
     }
@@ -204,41 +253,48 @@ impl Close {
         rules: Value,
         pre: &str,
         ledger: &str,
-    ) -> Option<String> {
-        let before: Value = serde_json::from_str(baseline).ok()?;
+    ) -> Option<(String, Option<String>)> {
+        let mut before: Value = serde_json::from_str(baseline).ok()?;
         let old = before["states"].as_object()?;
         let now = snapshot.states.as_object()?;
-        let key = sha(&self.target);
+        let keys: Vec<_> = self.paths.iter().map(|p| sha(p)).collect();
         let boundaries = before["path_boundaries"].as_object()?;
         if before.as_object()?.len() != 3
             || before["packet_generation"] != self.packet["generation"]
             || old.len() > 256
-            || boundaries.len() > 1
             || boundaries
                 .iter()
-                .any(|(k, v)| *k != key || v != &key || !old.contains_key(k))
+                .any(|(k, v)| !keys.contains(k) || v != k || !old.contains_key(k))
             || old
                 .iter()
                 .any(|(k, v)| !hex(k, 64) || !v.as_str().is_some_and(|v| hex(v, 64)))
             || old
                 .keys()
                 .chain(now.keys())
-                .any(|k| *k != key && old.get(k) != now.get(k))
+                .any(|k| !keys.contains(k) && old.get(k) != now.get(k))
         {
             return None;
         }
         let scope = self.packet["work"]["changed_scope"].as_array_mut()?;
-        if old.get(&key) != now.get(&key) && !scope.iter().any(|r| r["path"] == self.target) {
-            if scope.len() == 64 {
-                return None;
+        for (target, key) in self.paths.iter().zip(&keys) {
+            if old.get(key) != now.get(key) && !scope.iter().any(|r| r["path"] == *target) {
+                if scope.len() == 64 {
+                    return None;
+                }
+                scope.push(json!({"role":self.role,"path":target}));
             }
-            scope.push(json!({"role":self.role,"path":self.target}));
         }
         let preflight: Value = serde_json::from_str(pre).ok()?;
         self.packet["generation"] = json!(self.packet["generation"].as_u64()? + 1);
         self.packet["checkpoint"]["first_unfinished"] =
             next(&preflight, &serde_json::from_str(ledger).ok()?)?;
-        self.packet["checkpoint"]["mutation_pending"] = Value::Null;
+        let sidecar = if self.packet["checkpoint"]["mutation_pending"].is_null() {
+            None
+        } else {
+            before["packet_generation"] = self.packet["generation"].clone();
+            before.sort_all_objects();
+            Some(format!("{}\n", serde_json::to_string_pretty(&before).ok()?))
+        };
         self.packet["drift"]["project"] = snapshot.facts.clone();
         self.packet["drift"]["rules"] = rules;
         let elapsed = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
@@ -253,6 +309,6 @@ impl Close {
         self.packet["updated_at"] = json!(stamp);
         self.packet.sort_all_objects();
         let raw = self.packet.to_string();
-        (raw.len() <= 24 * 1024).then_some(raw)
+        (raw.len() <= 24 * 1024).then_some((raw, sidecar))
     }
 }

@@ -93,7 +93,8 @@ pub(super) fn quiet(launcher: &OsStr, alias: &OsStr, payload: &Value) -> Option<
     let staged = global.join("skill-learning/staged");
     State::safe_path(Path::new("/"), &staged)?;
     State::empty(&staged)?;
-    let dir = run::Admission::edit(root, runtime, session, patch)?;
+    let admission = run::Admission::edit(root, runtime, session, patch)?;
+    let dir = &admission.directory;
     if isolated(root)? != required {
         return None;
     }
@@ -126,11 +127,11 @@ pub(super) fn quiet(launcher: &OsStr, alias: &OsStr, payload: &Value) -> Option<
     }
     // Last compatibility decision. Never replay after committing any record.
     let claim;
-    if subrun {
-        claim = adopted::Claim::hold(root, &dir, session, &targets, added)?;
-        claim.deliver(&dir, payload, core)?;
+    if subrun || (patch && cfg!(target_os = "macos")) {
+        claim = adopted::Claim::hold(root, &admission, session, &targets, added)?;
+        claim.deliver(dir, payload, core)?;
     } else {
-        delivery::settled(&dir, payload, core)?;
+        delivery::settled(dir, payload, core)?;
     }
     for write in writes {
         write.apply();

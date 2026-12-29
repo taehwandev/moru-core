@@ -7,13 +7,103 @@ use serde_json::{json, Value};
 use std::{fs, os::unix::fs::MetadataExt, path::Path};
 
 #[derive(PartialEq)]
-pub(super) struct Identity {
+pub(in super::super) struct Identity {
     head: String,
     pub(super) oid: String,
     observed: Vec<Option<[i128; 5]>>,
 }
 
 impl Identity {
+    // Caller holds project, then registry. Prove each live binding, but only
+    // return the selected row. Peers may advance between observations.
+    pub(in super::super) fn interactive<'a>(
+        root: &Path,
+        rows: &'a [Value],
+        runtime: &str,
+        session: &str,
+    ) -> Option<&'a Value> {
+        use sha2::{Digest, Sha256};
+        use std::{collections::HashSet, env};
+        let hash = |s: &str| format!("{:x}", Sha256::digest(s.as_bytes()));
+        Self::single(&root.join(".moru/run-registry.json"))?;
+        if rows.len() > 512
+            || env::current_dir().ok()? != root
+            || env::vars_os().any(|(key, _)| {
+                let key = key.to_string_lossy();
+                key.starts_with("MORU_SUB_RUN")
+                    || key.starts_with("MORU_WORKER_")
+                    || key == "MORU_CORE_RUN_ID"
+            })
+        {
+            return None;
+        }
+        let mut ids = HashSet::new();
+        let mut keys = HashSet::new();
+        let mut selected = None;
+        let mut remaining = 8 * 1024 * 1024;
+        for row in rows {
+            let id = row["run_id"].as_str()?;
+            if !ids.insert(id) || !keys.insert(row["evidence_key"].as_str()?) {
+                return None;
+            }
+            match row["state"].as_str()? {
+                "completed" | "cancelled" | "failed" | "interrupted" | "blocked"
+                | "reconcile_required" => continue,
+                "running" | "resuming" | "paused" => {}
+                _ => return None,
+            }
+            let relative = format!(".moru/runs/{id}/preflight.json");
+            if id.len() != 32
+                || !id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                || row["project_id"] != hash(root.to_str()?)
+                || row["evidence_name"] != "preflight.json"
+                || row["evidence_key"] != hash(&relative)
+            {
+                return None;
+            }
+            let file = root.join(relative);
+            State::safe_path(root, &file)?;
+            Self::single(&file)?;
+            let raw = State::read(&file, remaining.min(1048576))?;
+            remaining -= raw.len() as u64;
+            let pre: Value = serde_json::from_str(&raw).ok()?;
+            let bound = &pre["runtime_session"];
+            let other = bound["session_id"].as_str()?;
+            let generation = row["resume_generation"].as_u64()?;
+            if pre["project"] != root.to_str()?
+                || pre["agent_run_id"] != id
+                || other.trim().is_empty()
+                || bound["runtime"].as_str()?.trim().is_empty()
+                || bound
+                    .get("resume_generation")
+                    .map_or(generation != 0, |v| v != generation)
+            {
+                return None;
+            }
+            if other == session {
+                if bound["runtime"] != runtime
+                    || selected.is_some()
+                    || row["state"] != "running"
+                    || row["owner"] != Self::owner()?
+                    || pre.get("sub_run_rebind").is_some()
+                    || row.get("hq_run_id").is_some()
+                {
+                    return None;
+                }
+                for marker in [
+                    "sub-run-binding.json",
+                    "sub-run-owner.claim",
+                    "sub-run-rebind.claim",
+                    ".checkpoint-transaction",
+                ] {
+                    absent(&file.parent()?.join(marker))?;
+                }
+                selected = Some(row);
+            }
+        }
+        selected
+    }
+
     // Supplemental race witnesses only. Never answer a Git question from
     // these stats, even when both ends of the transaction match.
     pub(super) fn stamp(path: &Path) -> Option<[i128; 5]> {

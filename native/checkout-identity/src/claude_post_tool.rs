@@ -53,14 +53,11 @@ pub(super) fn observe(raw: &[u8], sources_current: impl FnOnce() -> bool) -> Opt
     if session.is_empty() || env::var_os("MORU_WORKER_EVIDENCE").is_some() {
         return None;
     }
-    if env::var_os("MORU_SUB_RUN_EVIDENCE").is_some() {
-        return match tool {
-            "Edit" | "Write" => active::close(&payload, session, sources_current),
-            _ => None,
-        };
-    }
     if matches!(tool, "Edit" | "Write") {
-        return idle::unbound(&payload, session, sources_current);
+        return active::close(&payload, session, sources_current);
+    }
+    if env::var_os("MORU_SUB_RUN_EVIDENCE").is_some() {
+        return None;
     }
     let input = payload.get("tool_input")?.as_object()?;
     if tool != "Bash" || input.contains_key("file_path") || input.contains_key("notebook_path") {
