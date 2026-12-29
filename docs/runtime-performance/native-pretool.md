@@ -192,3 +192,136 @@ artifacts/receipts are ignored `.moru/native/`. Source integration, actual local
 activation and a future portable release require separate readbacks. Revert
 this unit or select Python to restore legacy callbacks. Complex and write
 callbacks still require Python during this stage.
+
+## Bound Bash decisions for units 20 and 24
+
+Both aliases call `claude_pretool_gate.py`. The Codex wrapper selects its runtime.
+This is the order for a bound session, including the exits a native callback
+would have to rule out. A silent success leaves execution permission to the
+runtime. A mutating or unknown classification alone decides no verdict.
+**Text** marks checks that use only the command string or its parsed words.
+For mixed steps the text-only parts are runner classification, lexical
+splitting, command operators, segment precedence, removal and stage triggers,
+the publication signal and the Bash firewall pattern. Applying those checks
+still depends on settings, runtime or filesystem state.
+The file effects column excludes diagnostic and denial records listed below.
+
+| Step | Inputs and checks, in order | Possible result | File effects |
+| --- | --- | --- | --- |
+| 1. Callback | Alias, source binding, original bytes, event and tool. Python `main` reads JSON. | Native query or local script return, otherwise replay original input once. Blank or non-object input passes in Python. Malformed JSON warns. | Existing native script activity described below. |
+| 2. Entry | Auto-start setting, runtime, tool, session and cwd. Clear pending output. For Codex use the newest matching execution in the bounded transcript tail. | Probe when enabled. A missing eligible writable entry can start and retry after the first decision. An active binding needs no new start. | A successful start writes workflow state. |
+| 3. Process **Text** | Enabled Bash guard strips passive heredocs and checks broad process termination. | Deny unsafe termination. | None |
+| 4. Runner | Unless `MORU_SHELL_RUN_DIR` is set, `agent_build_guard.shell_kind` checks words, wrappers, shell bodies, active heredocs, substitutions and queue lane. Select the shell. | Queue a denial with separate runner instructions for a single test or a queued build or suite. No elapsed-time cutoff. Continue checking the original command. | No job starts. |
+| 5. Workers | Raw input, background flag, environment, session, grants and script contents. Then check leader identity and ancestor HQ ownership. | Deny hidden workers or leader operations. | None on ordinary calls |
+| 6. Closeout | Hook review, finish or gate-batch target, session evidence, required documents and delivery state. Check optional scope firewall flag. | Queue missing context. When enabled the firewall buffers the inner verdict. | Delivery marker and lock possible |
+| 7. `_decide` | Enabled flag, session ID, gated tool, install health and resolvable cwd. | Bypass disabled or unrelated calls. Warn on broken installation or resolution failure. | None |
+| 8. `_call_scope` | Extract command, drop passive heredocs, guard label syntax, mask proven read substitutions, split operators and redirects. Check scratch redirects, leading directory change and Git `-C`. | Effective and Git working directories, tokens and simplicity. Unparsed text still participates in path and publication checks. | None |
+| 9. Kind | Check typed HQ operation and receipt first. Reject unmodelled operators as mutations. Check single backup removal or split compounds, unwrap shell keywords and track possible test directories. Check PATH, trusted tools, scripts, declarations, digests and Git state. | HQ can supply its own roots. Mutation outranks bootstrap, start, runtime control and read in that order. `command_effect` refines the kind and records why an effect is unknown. | None |
+| 10. Exceptions | Session and checkout state for merged worktree removal, scratch helpers and named projects. Check absolute touch, copy destination, literal heredoc and assigned targets, including parent and final links. | Reclassify removal or scratch. A complete write target can replace the launch roots. | None |
+| 11. Path candidates **Text** | Whole operands, values after equals, embedded slash forms with and without quotes and escape handling. Use raw text when tokenization fails. | Include relative names and embedded absolute candidates. A slash in a relative token can produce both. | None |
+| 12. Governed roots | Check the command directory and trusted read operands. Expand variables and home, inspect parents, links and nested Git or policy markers. Unresolvable targets or expansions add declared and primary roots. Apply scratch filter, remove retiring checkout, then select current and launch roots. | Preserve every governed project. The current run cannot authorize a second one. | None |
+| 13. Removal | For tokenized calls check retirement proof, checkout loss, live runs, archives and exact discard grants before any root exit. | Deny loss or approve verified discard. | State lookup locks possible |
+| 14. Early exits | No governed root or read verdict. Claude checks foreground CLI worker and timeout first. | Ungoverned policy or ordinary read exit. | No activity |
+| 15. Read contract | Except start and runtime control, look up this session at every root. Check evidence readability, explicit read-only and route minimum effect. | Refuse writes on a read run or unreadable evidence. | Lookup locks |
+| 16. Cleanup | Literal removal, move, Git recovery and archive retirement grants. Check cleanup scope, branch deletion and owned linked checkout. | Approve exact recovery or deny unsafe cleanup. | Lookup locks |
+| 17. Special exits | HQ receipt, Claude foreground CLI worker, main checkout override, Control new-project and scratch helper, in order. | Pass receipt or scratch, deny foreground worker, request exceptional approval or operator decision. | No ordinary activity |
+| 18. Publication syntax **Text** | Strip passive heredocs. Inspect substitutions recursively and raw command segments without redirect targets. Follow wrappers and shell payloads. Check Git push or tag, GitHub, Vercel and Apple uploads. | Depth of three or more or over four wrappers is unreadable. Only the open-run check relaxes unreadable text without a publication signal. | None |
+| 19. Publication state | Apply project publication prefixes and cwd rules per root. For a publication settle this session's paused runs superseded by a later finish. | Queue settlement notes. Verified merged removal can now return approval. | Settlement may update registry and run state. |
+| 20. Control | On runtime control check finish readiness against active or paused evidence and gates. Bootstrap and control check Git isolation, ordinary invocation, protected refs and hazards. | Deny early finish, explicitly approve qualifying Git operations or pass. | No Bash activity |
+| 21. Isolation | Check worktree denial for every root. For start, handle help, named target, administrative or read route, then target policy and override. | Start returns separately. A permitted primary topic and a linked topic can both proceed. A linked checkout must satisfy branch policy too. | None |
+| 22. Protected checkout | A primary requiring a linked checkout, protected branch or cross-checkout write invokes policy. Check declared versus default policy, where the shell stands, overrides, readable expansion, protected action, other entries, publication and remote deletion. | Approve, defer, ask or refuse. Default policy can continue to entry. Codex denies unresolved isolation. | Entry lookup locks possible |
+| 23. Stage and hazards | Queue Git add or commit advice. Check live isolation and workflow requirement. Check shared Git hazards, protected remote deletion and worktree-only discard. | Without required entry return the isolated verdict. Otherwise ask on applicable hazards or continue. | Advice deferred |
+| 24. Entry | Check ticket rule if a file target exists. At each root validate runtime and session, live registry claim, generation, worker binding, owner, evidence key and preflight age. Multiple active matches need a unique process owner. Check paused versus finished precedence and possible resume. | Missing, stale or conflicting evidence cannot admit an ordinary mutation. | Project state lock then registry lock per lookup. Adoption, rebind or resume can change state. |
+| 25. Open or finished | With entry repeat open-run hold even for compound commands. An unreadable command elsewhere needs untouched-run proof. Without entry check finished publication, exact inputs, mismatch, unknown effect and entry remedy. | Deny an open publication, approve matching finished work, or return the appropriate refusal or operator question. | Lookup locks and possible operator question |
+| 26. Budget and recheck | `_entered_mutation_verdict` checks optional sprawl, then reads the live session claim again. The new-file counter is for Write and the Claude continuation checkpoint is for edit tools. | A vanished claim returns entry denial. Skip both activity records for a subagent. | Lookup locks. No Bash budget or edit checkpoint. |
+| 27. Activity | For the main session use the sanitized session ID and resolved project. | Ordinary success. Each operation handles its own OS errors. | Write the empty `.moru/claude-pretool-gate/<session>.edited` first. Append the UTF-8 project plus LF to the global `claude-session-projects/<session>` only if absent. |
+| 28. Emit | Preserve a denial over runner replacement. Apply stage advice only without ask or deny. Combine notes, context and warnings. The optional firewall checks Bash secret env references after inner effects on a non-denial. | At most one JSON answer, or silent exit 0. Codex warnings go to stderr. Claude can include a system message. | Stage note marker possible. Errors and denials can record diagnostics or lessons. |
+
+Explicit approval and plain `ask` defer silently on Codex. Claude can approve
+or ask, with ordinary Git deletion left to native permissions. Operator
+decisions use a Claude policy note or Codex approval state and denial until
+approval. A transcript can suppress a repeated note.
+A silent result alone cannot prove that the two activity files were written.
+
+Python takes `.moru/.state.lock.lock` then `.moru/.run-registry.json.lock`
+for a registry snapshot. It releases lookup locks before recording activity. The existing Rust
+two-word script case requires a proven source, checkout, binding, empty claims
+and safe record paths. It holds both existing locks through revalidation and
+writes. Other commands retain the Python path. No command text is executed
+during classification.
+
+### Non-read coverage screen
+
+A second sample used the first 1,774 unique calls from a seeded shuffle
+(836128) of Claude Bash and Codex CommandExecution events over the 24 hours
+ending 2026-12-29 10:15 UTC. The earlier sample included extracted source
+literals. These counts use actual execution records for Codex. Only aggregate
+results are reported. Commands were inert input to the decision functions.
+
+Use the two hook-app profiles, a running writable session on a linked topic,
+a temporary home, a fixed checkout cwd and PWD, auto-start off and original
+background flags. Replace user home prefixes with the temporary home. Keep
+every non-read kind with exit 0 and empty stdout and stderr. In the second
+column of results also map each recorded project cwd prefix into the checkout
+and allow a directory change that resolves inside it.
+
+| First reason the proposed path check would decline | Fixed cwd | With cwd mapping |
+| --- | ---: | ---: |
+| Hook, settings, credentials or secret indicators | 156 | 156 |
+| Removal indicators | 27 | 22 |
+| Effective cwd or Git directory change outside the profile | 9 | 7 |
+| Home path outside the checkout | 327 | 264 |
+| Other external, system, temporary or escaping relative path | 59 | 67 |
+| Other existing external path or link | 7 | 7 |
+| Unresolved slash candidate with raw text or absolute syntax | 41 | 55 |
+| Embedded candidate without a matching simple relative token | 43 | 43 |
+| Path inspection error | 5 | 5 |
+| Still possible before other checks | 141 | 184 |
+| Silent non-reads | 815 | 810 |
+| Minimum completions at 25 percent | 204 | 203 |
+
+This conservative screen considers all named operands, including
+read inputs. It counts an absent slash suffix of a matching plain relative
+token as potentially local. A text match can be a false positive. These
+counts describe this design's exclusions. The fixed-cwd remainder
+includes 13 expansion candidates, 8 worker or shell matches, 19 possible
+stage hints, 39 runner or sub-run commands and 62 others in first-match order.
+This estimate precedes the remaining checks. Unknown effects alone did not exclude
+a command. Neither profile reached the minimum, so the non-read Rust grammar
+and authority boundary remain unchanged.
+
+### Python lookup cost and parity
+
+On POSIX a bare executable keeps its basename through PATH lookup. Reject
+a non-Python name before searching for an interpreter. The digest exception
+also requires an absolute script, so a bare executable with a relative first
+argument needs no interpreter check for that exception. Preserve resolution
+of absolute paths, including symlink loop errors. No successful or failed
+lookup is cached across calls.
+
+Compare the two helpers with their versions at `a312e2c7` using three parts
+of 67,000 generated argument lists each (seeds 852027 to 852029), the 1,774
+event inputs and explicit loop controls. Both results and exception classes
+matched. This differential covers Python helpers only.
+
+On macOS ARM64, alternate the two Python implementations in process at the
+same absolute fixture paths, restoring state for each pair. Compare status,
+stdout, stderr, activity touches and file contents. Prime timestamped lesson
+state where needed. Run the release launcher with a Python trap on the same
+requests to check native completions or exact, effect-free replay. Both
+checkout types matched on 1,774 requests each. The 815 silent non-reads
+included 225 Claude and 590 Codex calls. Of those, 678 touched activity,
+469 needed fewer searches and zero finished in Rust in either checkout.
+Separately, 120 fresh process pairs compared the normal launcher with
+forced Python on non-reads. All outputs, statuses and state matched,
+including 108 silent calls and 100 activity updates across the two aliases
+and two checkout types.
+
+| Per 815 silent non-reads | Earlier Python | Updated Python |
+| --- | ---: | ---: |
+| `shutil.which` calls in either checkout | 28,682 | 10,242 |
+| Median decision time on a primary topic | 49.35 ms | 40.38 ms |
+| Median decision time on a linked topic | 56.98 ms | 44.00 ms |
+
+These are three concurrent parts on a shared host. The timing excludes
+interpreter startup. No installed or Linux measurement was made.
