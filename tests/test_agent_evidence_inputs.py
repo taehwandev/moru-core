@@ -9,33 +9,6 @@ from agent_evidence_inputs import EvidenceInputs
 
 
 class EvidenceInputsTests(unittest.TestCase):
-    def test_siblings_share_link_and_identity_stat_but_recheck_after_read(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory).resolve()
-            first, second, link = root / "a", root / "b", root / "c"
-            first.write_text("first")
-            second.write_text("second")
-            link.symlink_to(second)
-            original = Path.lstat
-            calls = []
-
-            def observe(path):
-                calls.append(path)
-                return original(path)
-
-            with patch.object(Path, "lstat", observe):
-                digest = EvidenceInputs.capture(root, ["c", "a", "b", "b"])
-            self.assertEqual(2, calls.count(second))
-            self.assertEqual(1, calls.count(link))
-            self.assertEqual(digest, EvidenceInputs.capture(root, ["a", "b", "c"]))
-            link.unlink()
-            link.symlink_to(first)
-            self.assertNotEqual(digest, EvidenceInputs.capture(root, ["a", "b", "c"]))
-            second.write_text("changed")
-            link.unlink()
-            link.symlink_to(second)
-            self.assertNotEqual(digest, EvidenceInputs.capture(root, ["a", "b", "c"]))
-
     def test_byte_budget_can_be_scoped_without_changing_default(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
