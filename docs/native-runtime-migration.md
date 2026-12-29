@@ -92,8 +92,8 @@ listed file on each call.
 The ancillary manifest checker and offline Figma validator engines add
 implementation coverage for units 36–37 and 40. The native session aggregation
 used by the overhead reporter adds partial supporting coverage for unit 46.
-The ledger records native implementation coverage for 80 of 84 units. Seventy-nine
-are partial and one needs revalidation. Another 3 are planned and one has an
+The ledger records native implementation coverage for 81 of 84 units. Eighty
+are partial and one needs revalidation. Another 2 are planned and one has an
 unresolved external ownership boundary. The earlier
 [startup batch](runtime-performance/startup-paths.md) remains below the frequent-path
 20% target. The [mailbox batch](runtime-performance/mailbox-paths.md) reaches that
@@ -274,7 +274,7 @@ evidence is reused; no per-unit profiling prerequisite is imposed.
 | 73 | `scripts/claude_prompt_hook.py` | claude-prompt-hook; direct Python CLI | Partial native | Rust handles up to 32 indexed roots, suppressed follow-up hints and post-flush triage and guidance receipts. Python retains visible follow-up hints, quota recovery and packet delivery. |
 | 74 | `scripts/muse_hook_adapter.py` | muse-hook; direct Python CLI | Partial native | Translate Muse lifecycle events and deliver them to the shared Moru hooks. |
 | 75 | `scripts/agent_shell_run.py` | Direct shell-run CLI; private native supervisor | Partial native | Rust supervises supported shell runs and publishes phases. Python retains CLI setup, compatibility, and notification. |
-| 76 | `scripts/agent_sub_run_preflight.py` | Direct HQ sub-run preflight CLI | Python retained | Prepare session-bound Moru evidence before launching an HQ sub-run. |
+| 76 | `scripts/agent_sub_run_preflight.py` | Direct HQ sub-run preflight CLI | Partial native | Rust handles registered internal task worktrees through both Python callers. Readonly, special grants, live checks, unknown Git settings and uncertain ownership stay in Python. |
 | 77 | `scripts/support/bg_worker.py` | Direct tracked background worker CLI | Partial native | Manage worker process lifecycle and receipts; shared launcher selection has native support. |
 | 78 | `scripts/agent_aux_worktrees.py` | Direct Python CLI | Partial native | Create and reclaim detached worktrees with ownership, liveness and integration checks. |
 | 79 | `scripts/agent_context_budget.py` | context-budget; direct Python CLI | Partial native | Measure UTF-8 context bytes while preserving the source file. |

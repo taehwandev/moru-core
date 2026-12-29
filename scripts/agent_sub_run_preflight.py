@@ -319,6 +319,42 @@ def _worker_brief(prompt: str, handoff: dict[str, Any], directory: Path) -> tupl
     return header + bounded, {key: size + header_bytes for key, size in usage.items()}
 
 
+# Readonly did not recover the launcher cost. Keep its probe available for parity tests.
+_NATIVE_ISOLATIONS = {"worktree"}
+_GIT_READ_ENV = {
+    "GIT_EDITOR", "GIT_SEQUENCE_EDITOR", "GIT_PAGER", "GIT_TERMINAL_PROMPT", "GIT_OPTIONAL_LOCKS", "GIT_ASKPASS",
+}
+
+
+def _native_preflight(payload):
+    # Only an explicit, silent pre-effect decline can transfer ownership back.
+    from support.native_probe_transport import NativeProbe
+    if not NativeProbe.available():
+        return None
+    entry = Path.home() / ".moru/bin/moru-hook"
+    raw = json.dumps(payload, ensure_ascii=True).encode()
+    if len(raw) > 1024 * 1024 or any(isinstance(v, str) and "\0" in v for v in payload.values()):
+        return None
+    try:
+        done = subprocess.run([str(entry.with_name("moru-hook-native")), str(entry),
+                               "--completion-probe", "hq-sub-preflight"], input=raw, capture_output=True)
+    except FileNotFoundError:
+        return None
+    if (done.returncode, done.stdout, done.stderr) == (125, b"", b""):
+        return None
+    result = NativeProbe._result(done.stdout) if not done.returncode and not done.stderr else None
+    if not result:
+        raise RuntimeError("native sub-run preflight outcome unknown")
+    if "timeout" in result:
+        raise StartTimeout(result["timeout"])
+    if "invalid_json" in result:
+        json.loads(result["invalid_json"])  # Preserve the reference decoder diagnostic.
+        raise RuntimeError("unsupported preflight evidence")
+    if "error" in result:
+        raise RuntimeError(result["error"])
+    return result["handoff"]
+
+
 def prepare_sub_run_preflight(
     *, requesting_project: Path, target_repo: Path, work_dir: Path, rules: Path, runtime: str,
     prompt: str, isolation: str = "worktree", req_id: str | None = None, hq_run_id: str | None = None,
@@ -341,6 +377,33 @@ def prepare_sub_run_preflight(
     if not prompt or prompt.isspace():
         raise ValueError("prompt must be non-empty")
     resolved_req_project = requesting_project.expanduser().resolve()
+    if (isolation in _NATIVE_ISOLATIONS and base_env is None and approved_path is None and approved_discard is None
+            and not any(k.startswith("GIT_") and k not in _GIT_READ_ENV for k in os.environ)
+            and (isolation != "worktree" or (work_dir.parent == target_repo / ".moru/worktrees"
+                                             and work_dir.name == f"hq-{req_id}"))
+            and requested_effect in (None, "read", "local_write", "git_write") and not allow_raw_agents and raw_agents_ttl_seconds is None
+            and target_repo == target_repo.resolve() and work_dir == work_dir.resolve() and rules == rules.resolve()
+            and requesting_project == resolved_req_project and rules == Path(__file__).resolve().parents[1]
+            and (rules / "scripts/agent-hook.py").is_file() and not LiveVerification.targets(prompt)):
+        timeout = _resolve_start_timeout(start_timeout_seconds, None)
+        bound = session_id.strip() if session_id else str(uuid.uuid4())
+        try:
+            effects = _resolve_effects(isolation, requested_effect, approved_effect, command)
+            discard = _requested_discard(resolved_req_project, req_id)
+        except (OSError, ValueError):
+            effects = None  # Preserve the original order of validation failures.
+        if effects and not discard and timeout.is_integer() and _ID_RE.fullmatch(bound):
+            route_cmd, req_eff, app_eff = effects
+            result = _native_preflight(dict(
+                python=sys.executable, rules=str(rules), project=str(resolved_req_project),
+                target=str(target_repo), work=str(work_dir), runtime=moru_runtime, prompt=prompt,
+                isolation=isolation, req=req_id, hq=hq_run_id, session=bound, route=route_cmd,
+                requested=req_eff, approved=app_eff, rebind=bool(rebind_to_runtime_session),
+                intent=_safe_intent(req_id or "sub-run", intent), timeout=int(timeout),
+                summary=(target_summary or f"{target_repo.name} ({isolation})").strip()[:120]))
+            if result is not None:
+                return result
+
     resolved_target, resolved_work = _verify_target_and_workdir(target_repo, work_dir, isolation, req_id)
     resolved_rules = rules.expanduser().resolve()
     hook_script = resolved_rules / "scripts" / "agent-hook.py"

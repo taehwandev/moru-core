@@ -96,6 +96,8 @@ mod hook_gate_records;
 
 #[path = "hq_archive_closure.rs"]
 mod hq_archive_closure;
+#[path = "hq_preflight.rs"]
+mod hq_preflight;
 #[path = "hq_sub_run_read.rs"]
 mod hq_sub_run_read;
 #[path = "checkout_retirement.rs"]
@@ -469,6 +471,15 @@ impl CompletionProcess {
         let Ok(payload) = serde_json::from_slice::<Value>(&bytes) else {
             return 125;
         };
+        if args[1] == "hq-checkout-judgment" {
+            let (Some(target), Some(work)) = (payload["target"].as_str(), payload["work"].as_str()) else {
+                return 125;
+            };
+            return Self::respond(crate::stop_state::linked::judgment(target.as_ref(), work.as_ref()));
+        }
+        if args[1] == "hq-sub-preflight" {
+            return Self::respond(hq_preflight::run(&root, &payload));
+        }
         if args[1] == "review-attestation-binding" {
             return Self::respond(crate::review_attestation_binding::probe(&payload));
         }

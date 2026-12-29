@@ -1,6 +1,7 @@
 //! Prove quiet history under lock before any single-project turn boundary.
 mod active;
 mod checkouts;
+pub(crate) mod linked;
 mod foreign;
 use checkouts::Checkouts;
 use foreign::RetainedPacket;

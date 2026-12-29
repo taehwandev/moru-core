@@ -1065,10 +1065,13 @@
       "id": "scripts/agent_sub_run_preflight.py",
       "inventory_id": 76,
       "kind": "ancillary",
-      "status": "planned",
+      "status": "partial_native",
       "entry_aliases": "Direct Python CLI",
-      "remaining": "Port HQ sub-run preflight preparation while retaining exact session ownership and evidence checks.",
-      "verification": {}
+      "remaining": "Python retains readonly, unsupported Git environments, CLI parsing, session defaults, live and grant classification, external worktree ownership, extended policies and unsupported profiles. Installed and Linux verification pending.",
+      "verification": {
+        "worktree": "macOS ARM64 release, test_native_hq_checkout: internal registered tasks, branch and integration judgment, 23 synthetic profiles and negative Git controls. With a recording child, 16 alternating pairs per shell against 76b4a7bb gave Python/native medians of 318.83/283.00 ms (Claude) and 326.28/299.85 ms (Codex). GIT_CONFIG_COUNT bypasses native before checkout verification.",
+        "readonly": "Direct Python, no native attempt. In 16 alternating pairs per shell with a recording child on macOS ARM64, Python/native medians were 158.56/165.76 ms (Claude) and 177.31/187.54 ms (Codex), below the required 10 ms saving. test_native_hq_preflight checks direct routing and private probe parity."
+      }
     },
     {
       "id": "scripts/support/bg_worker.py",
