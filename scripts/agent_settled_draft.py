@@ -189,6 +189,7 @@ _TERMINAL_DRAFT_STATES = frozenset({"done", "stopped", "superseded", "cancelled"
 
 def settle_draft(project, target, work, head, ref, status, *, chain=()):
     """Archive and clear a superseded draft; return the archive, or None when the checkout must stay."""
+    from agent_aux_worktrees import _cwd_paths
     from agent_checkout_usage import checkout_busy
 
     run_id, item = status.get("runId"), status.get("inboxId")
@@ -203,7 +204,8 @@ def settle_draft(project, target, work, head, ref, status, *, chain=()):
             return None
         draft = _draft(work)
         checks = _check_files(work, draft[2])
-        if checkout_busy(work):
+        # A cheap early exit. The full descriptor check below runs once, right before the first change.
+        if any(cwd.is_relative_to(work) for cwd in _cwd_paths()):
             return None
         archive = _store(target, work, draft[1], checks[1], {
             "request": item, "run": run_id, "checkout": work.name, "head": head,

@@ -46,6 +46,14 @@ class SettledDraftTests(unittest.TestCase):
     def retire(self):
         return sub.retire_finished_checkout(self.project, "hqrun-9")
 
+    def retire_in_two_passes(self):
+        first = self.retire()
+        self.assertEqual((False, "draft archived; checkout removal deferred"), (first["worktreeRemoved"], first["kept"]))
+        self.assertEqual("", self.git(self.work, "status", "--porcelain"))
+        second = self.retire()
+        self.assertTrue(second["worktreeRemoved"], second)
+        return first
+
     def archives(self):
         return list((self.project / ".moru/cleanup-archives").glob("draft-*"))
 
@@ -63,8 +71,7 @@ class SettledDraftTests(unittest.TestCase):
             stream.write("unstaged\n")
         draft = (self.work / "README.md").read_bytes()
         head = self.git(self.work, "rev-parse", "HEAD").strip()
-        result = self.retire()
-        self.assertTrue(result["worktreeRemoved"], result)
+        result = self.retire_in_two_passes()
         self.assertFalse(self.work.exists())
         self.assertEqual("", self.git(self.project, "branch", "--list", self.branch))
         archive, = self.archives()
@@ -88,7 +95,7 @@ class SettledDraftTests(unittest.TestCase):
         (qa / "link").symlink_to(outside)
         with patch.object(drafts, "_MAX_CHECK_FILE", 100):
             (qa / "big.bin").write_bytes(b"x" * 101)
-            self.assertTrue(self.retire()["worktreeRemoved"])
+            self.retire_in_two_passes()
         archive, = self.archives()
         self.assertEqual(["result.txt"], [path.name for path in (archive / "check-files").rglob("*") if path.is_file()])
         self.assertEqual([".moru/qa/big.bin (101 bytes)", ".moru/qa/build", ".moru/qa/link"],
@@ -102,7 +109,7 @@ class SettledDraftTests(unittest.TestCase):
         for path in (log, cache):
             path.parent.mkdir(parents=True)
             path.write_text("done\n")
-        self.assertTrue(self.retire()["worktreeRemoved"])
+        self.retire_in_two_passes()
         archive, = self.archives()
         self.assertEqual("done\n", (archive / "check-files" / log.relative_to(self.work)).read_text())
         self.assertFalse((archive / "check-files/.pytest_cache").exists())
@@ -145,11 +152,14 @@ class SettledDraftTests(unittest.TestCase):
         self.assertKept()
 
     def test_live_process_and_linked_files_keep_the_draft(self):
-        with subprocess.Popen(["sleep", "60"], cwd=self.work) as process:
-            try:
-                self.assertKept()
-            finally:
-                process.kill()
+        for name in ("cwd", "open file"):
+            with self.subTest(name), (self.work / "hello.sh").open() as held:
+                using = {"cwd": self.work} if name == "cwd" else {"stdin": held}
+                with subprocess.Popen(["sleep", "60"], **using) as process:
+                    try:
+                        self.assertKept()
+                    finally:
+                        process.kill()
         os.link(self.work / "hello.sh", self.project / "alias")
         self.assertKept()
 
@@ -188,8 +198,7 @@ class SettledDraftTests(unittest.TestCase):
              "mainRef": "refs/heads/main", "mainSha": self.main, "reviewedSha": self.main},
         ]
         self.close(deliveries=rows)
-        result = self.retire()
-        self.assertTrue(result["worktreeRemoved"], result)
+        self.retire_in_two_passes()
         self.assertFalse(self.work.exists())
 
     def test_stopped_or_failed_draft_retires_when_closed_request_is_integrated(self):
@@ -205,8 +214,7 @@ class SettledDraftTests(unittest.TestCase):
                 self.assertKept()
                 # Closed integrated request archives and retires the terminal draft.
                 self.close(state="done")
-                result = self.retire()
-                self.assertTrue(result["worktreeRemoved"], result)
+                self.retire_in_two_passes()
                 self.assertFalse(self.work.exists())
 
 

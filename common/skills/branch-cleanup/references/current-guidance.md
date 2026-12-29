@@ -140,8 +140,9 @@ Deletion receipts and unproven items stay. HQ closeout and ticks run it.
 HQ also retires a checkout holding a superseded draft or check files once its request
 is done and the receipt shows work for that repository on the default branch. It first
 saves `draft-<checkout>-*` here: patches, untracked files and check files up to 8 MB.
-Larger files and build output are only listed. Open or draft-only requests, keep
-reasons, unmerged commits, live processes and private ignored files keep the checkout.
+Larger files and build output are only listed. The next pass removes the checkout.
+Open or draft-only requests, keep reasons, unmerged commits, live processes and
+private ignored files keep the checkout.
 Draft archives stay until an owner discards them.
 
 ## Registered Task Worktrees
