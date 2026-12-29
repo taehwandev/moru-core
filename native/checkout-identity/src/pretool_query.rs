@@ -15,17 +15,18 @@ pub(crate) fn executable(command: &str, cwd: &Path) -> Option<&'static str> {
         return None;
     }
     let mut rest = &tokens[1..];
+    rest = rest.strip_prefix(&["--no-optional-locks"]).unwrap_or(rest);
     if let ["-C", path, args @ ..] = rest {
-        if FileQuery::literal_path(path) && Path::new(path).is_absolute() {
-            let dir = Path::new(path);
-            // A failed absolute -C ends Git before the subcommand. Still
+        if FileQuery::literal_path(path) && path.contains('/') {
+            let dir = cwd.join(path);
+            // A failed qualified -C ends Git before the subcommand. Still
             // require a proven reader and never follow a dangling link.
             if !dir
                 .symlink_metadata()
                 .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
                 || !dir.parent()?.is_dir()
             {
-                FileQuery::query_directory(path.into())?;
+                FileQuery::query_directory(dir)?;
             }
         } else {
             let target = if FileQuery::literal_path(path) {
@@ -39,11 +40,16 @@ pub(crate) fn executable(command: &str, cwd: &Path) -> Option<&'static str> {
         }
         rest = args;
     }
+    let rest = rest.strip_prefix(&["--no-optional-locks"]).unwrap_or(rest);
     let rest = rest.strip_prefix(&["--no-pager"]).unwrap_or(rest);
     match rest {
         ["grep", args @ ..] => {
             let args = match args {
-                [flag, tail @ ..] if matches!(*flag, "-n" | "-l" | "-i" | "-ni" | "-F" | "-E") => {
+                [flag, tail @ ..]
+                    if flag.strip_prefix('-').is_some_and(|letters| {
+                        !letters.is_empty() && letters.chars().all(|ch| "nliFEIw".contains(ch))
+                    }) =>
+                {
                     tail
                 }
                 _ => args,
@@ -80,6 +86,7 @@ pub(crate) fn executable(command: &str, cwd: &Path) -> Option<&'static str> {
         {
             Some("git")
         }
+        ["rev-parse", left, right] if history_tip(left) && history_tip(right) => Some("git"),
         ["rev-parse", rev] if history_tip(rev) => Some("git"),
         ["rev-parse", "--git-dir"
         | "--git-common-dir"
@@ -91,7 +98,9 @@ pub(crate) fn executable(command: &str, cwd: &Path) -> Option<&'static str> {
         | ["worktree", "list", "--porcelain" | "-v" | "--verbose"]
         | ["worktree", "list", "--porcelain", "-z"] => Some("git"),
         ["status", args @ ..] if status_args(args) => Some("git"),
-        ["remote", "-v"]
+        ["reflog", "show"]
+        | ["stash", "list"]
+        | ["remote", "-v"]
         | ["remote", "get-url", "origin"]
         | ["rev-parse", "--show-toplevel"]
         | ["tag", "--list"]
@@ -110,7 +119,11 @@ fn status_args(args: &[&str]) -> bool {
                 display = true
             }
             "-sb" if !display && !branch => (display, branch) = (true, true),
+            "--ignored" if !args.contains(&"--branch") && !args.contains(&"-sb") => {}
             "--branch" if !branch => branch = true,
+            path if path.contains('/') && FileQuery::literal_path(path) => {
+                return paths(&args[i..])
+            }
             "-uno"
             | "-uall"
             | "--untracked-files=no"
@@ -205,19 +218,24 @@ fn diff_args(mut args: &[&str]) -> bool {
     while let Some(word) = args.first() {
         match *word {
             "--cached" | "--staged" if !cached => cached = true,
-            "--stat" | "--check" | "--name-only" | "--name-status" | "--numstat"
-            | "--exit-code"
-                if !selector =>
-            {
+            "--stat" | "--check" | "--name-only" | "--name-status" | "--numstat" if !selector => {
                 selector = true
             }
             "--" => return paths(&args[1..]),
-            "--no-color" | "--no-ext-diff" | "--no-textconv" | "--quiet" | "-w" | "-p" => {}
+            "--exit-code" | "--no-renames" | "--color=never" | "--no-color" | "--no-ext-diff"
+            | "--no-textconv" | "--quiet" | "-w" | "-p" => {}
             s if s
                 .strip_prefix("-U")
                 .is_some_and(|n| n.parse::<u16>().is_ok()) => {}
             rev if revisions < 2 && history_tip(rev) => revisions += 1,
             range if revisions == 0 && history_range(range) => revisions = 2,
+            path if path.contains('/')
+                && !path.contains("..")
+                && path.contains('.')
+                && FileQuery::literal_path(path) =>
+            {
+                return paths(args)
+            }
             _ => return false,
         }
         args = &args[1..];

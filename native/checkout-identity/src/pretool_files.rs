@@ -146,21 +146,33 @@ impl FileQuery {
             ["wc", "-l" | "-w" | "-c" | "-m", ..] => 2,
             ["wc", ..] => 1,
             ["sed", "-n", script, ..] if script.split(';').all(print_range) => 3,
-            ["ls", "-l" | "-a" | "-la" | "-al" | "-lh" | "-lah" | "-alh", ..] => 2,
-            ["ls", "-1" | "-A" | "-d" | "-ld" | "-t" | "-lt" | "-lat" | "-alt", ..] => 2,
-            ["ls", "-laT" | "-lad" | "-ltr" | "-lht" | "-lth" | "-latr" | "-1t", ..] => 2,
+            ["ls", option, ..]
+                if option.strip_prefix('-').is_some_and(|letters| {
+                    !letters.is_empty() && letters.chars().all(|c| "latrh1AdTSF".contains(c))
+                }) =>
+            {
+                2
+            }
             ["ls", ..] => 1,
-            ["find", root, args @ ..] if Self::literal_path(root) && find_tests(args) => {
+            ["find", args @ ..] => {
+                let roots = args.iter().take_while(|s| Self::literal_path(s)).count();
+                if roots == 0 || !find_tests(&args[roots..]) {
+                    return None;
+                }
                 return Some(Self {
                     tokens,
-                    paths: vec![1],
+                    paths: (1..=roots).collect(),
                 });
             }
-            _ => reader_operands(&values)?,
+            [program, ..] => match OPTIONS.iter().find(|row| row.program == *program) {
+                Some(row) => row.operands(&values, stdin)?,
+                None => reader_operands(&values)?,
+            },
+            [] => return None,
         };
         const OPTIONAL: &[&str] = &[
             "ls", "echo", "date", "df", "du", "printf", "true", "test", "which", "basename",
-            "dirname", "ps", "sleep",
+            "dirname", "lsof", "ps", "sleep",
         ];
         if !stdin && operands == values.len() && !OPTIONAL.contains(&values[0]) {
             return None;
@@ -217,6 +229,7 @@ impl FileQuery {
         "true",
         "printf",
         "nl",
+        "lsof",
         "ps",
         "sleep",
         "/usr/bin/grep",
@@ -259,6 +272,15 @@ impl FileQuery {
                     }
                 }
                 if word.starts_with("../") {
+                    // Search and print operands cannot become output paths. A missing
+                    // sibling subtree is safe when no component was a link.
+                    if matches!(
+                        self.tokens[0].as_str(),
+                        "rg" | "sed" | "grep" | "jq" | "nl" | "head" | "wc"
+                    ) && SiblingPath::parse(word).is_some_and(|p| p.absent(cwd))
+                    {
+                        return true;
+                    }
                     return SiblingPath::parse(word)
                         .and_then(|p| p.existing(cwd))
                         .is_some();
@@ -279,7 +301,10 @@ impl FileQuery {
                 word.contains('*')
                     || read_operand(&path)
                     || (((self.tokens[0] == "cat" && Path::new(word).is_absolute())
-                        || (matches!(self.tokens[0].as_str(), "ls" | "sed") && word.contains('/')))
+                        || (matches!(
+                            self.tokens[0].as_str(),
+                            "ls" | "sed" | "rg" | "du" | "find" | "grep" | "nl" | "jq" | "wc"
+                        ) && word.contains('/')))
                         && Self::literal_path(word)
                         && path
                             .symlink_metadata()
@@ -452,6 +477,120 @@ fn grep_options(words: &[&str], mut index: usize) -> Option<usize> {
     Some(index)
 }
 
+// Only leading options. The caller validates every remaining operand as
+// an input path, including after --. Do not pass option-looking filenames.
+#[derive(Clone, Copy)]
+struct Options {
+    program: &'static str,
+    flags: &'static str,
+    numbers: &'static str,
+    needs_input: bool,
+}
+
+const OPTIONS: &[Options] = &[
+    Options {
+        program: "du",
+        flags: "ahkmscHx",
+        numbers: "dt",
+        needs_input: false,
+    },
+    Options {
+        program: "df",
+        flags: "ahikmHP",
+        numbers: "",
+        needs_input: false,
+    },
+    Options {
+        program: "lsof",
+        flags: "nPla",
+        numbers: "p",
+        needs_input: false,
+    },
+    Options {
+        program: "sort",
+        flags: "nruhfVbg",
+        numbers: "",
+        needs_input: true,
+    },
+];
+
+impl Options {
+    fn operands(self, words: &[&str], stdin: bool) -> Option<usize> {
+        let mut i = 1;
+        while let Some(option) = words.get(i).and_then(|w| w.strip_prefix('-')) {
+            i += 1;
+            if option == "-" {
+                break;
+            }
+            if option.is_empty() {
+                return None;
+            }
+            for (offset, ch) in option.char_indices() {
+                if self.flags.contains(ch) {
+                    continue;
+                }
+                if !self.numbers.contains(ch) {
+                    return None;
+                }
+                let suffix = &option[offset + 1..];
+                let value = if suffix.is_empty() {
+                    i += 1;
+                    *words.get(i - 1)?
+                } else {
+                    suffix
+                };
+                let number = if ch == 't' {
+                    value.strip_suffix(['k', 'M', 'G']).unwrap_or(value)
+                } else {
+                    value
+                };
+                if !context_count(number) {
+                    return None;
+                }
+                break;
+            }
+        }
+        (stdin || !self.needs_input || i < words.len()).then_some(i)
+    }
+}
+
+// Python permits unknown switches for some readers. Pin argv consumption
+// independently so a missing value flag cannot silently pass that oracle.
+#[test]
+fn option_mutations() {
+    let cases = [
+        ("du", "-hd", "2", 3),
+        ("du", "-t", "3G", 3),
+        ("df", "-hi", "notes", 2),
+        ("lsof", "-nPp", "42", 3),
+        ("sort", "-nr", "notes", 2),
+    ];
+    for &row in OPTIONS {
+        let matches = |copy: Options| {
+            cases.iter().any(|&(name, _, _, _)| name == copy.program)
+                && cases.iter().filter(|c| c.0 == copy.program).all(
+                    |&(name, flags, value, first)| {
+                        copy.operands(&[name, flags, value, "notes"], false) == Some(first)
+                            && copy.operands(&[name], false).is_some() == (name != "sort")
+                    },
+                )
+        };
+        assert!(matches(row));
+        let mut mutant = row;
+        mutant.needs_input = !row.needs_input;
+        assert!(!matches(mutant));
+        for flag in row.numbers.chars() {
+            let mut mutant = row;
+            mutant.numbers = match flag {
+                'd' => "t",
+                't' => "d",
+                _ => "",
+            };
+            assert!(!matches(mutant));
+        }
+    }
+}
+
 // Return the first file operand. Options with output paths or executable
 // arguments never match, including abbreviations and combined short flags.
 fn reader_operands(words: &[&str]) -> Option<usize> {
@@ -491,21 +630,8 @@ fn reader_operands(words: &[&str]) -> Option<usize> {
             Some(end)
         }
         ["stat", "-f" | "-c", format, ..] if format.starts_with('%') => Some(3),
-        ["du", "-d", depth, "-h", ..] if context_count(depth) => Some(4),
-        ["du", "-d", depth, ..] if context_count(depth) => Some(3),
-        ["du" | "df", "-h" | "-k", ..]
-        | ["du", "-sh" | "-hs" | "-s", ..]
-        | ["file", "-b" | "-I", ..] => Some(2),
-        ["stat" | "du" | "df" | "file", ..] => Some(1),
-        ["sort", args @ ..] => Some(
-            1 + args
-                .iter()
-                .take_while(|s| {
-                    s.strip_prefix('-')
-                        .is_some_and(|v| !v.is_empty() && v.chars().all(|c| "nruhfV".contains(c)))
-                })
-                .count(),
-        ),
+        ["file", "-b" | "-I", ..] => Some(2),
+        ["stat" | "file", ..] => Some(1),
         // A second uniq operand is its output file.
         ["uniq", args @ ..] => {
             let flags = args
@@ -585,6 +711,14 @@ fn find_tests(mut args: &[&str]) -> bool {
                 tail
             }
             ("-maxdepth" | "-mindepth" | "-mtime", [n, tail @ ..]) if context_count(n) => tail,
+            ("-size", [size, tail @ ..])
+                if context_count({
+                    let n = size.strip_prefix('+').unwrap_or(size);
+                    n.strip_suffix(['k', 'M', 'G', 'c']).unwrap_or(n)
+                }) =>
+            {
+                tail
+            }
             ("-not" | "-o" | "-or" | "-a" | "-print" | "-print0" | "-prune" | "-empty", _) => rest,
             _ => return false,
         };
@@ -598,6 +732,20 @@ fn plus_path(word: &str) -> bool {
     word.contains('+')
         && !word.starts_with(['+', '/'])
         && FileQuery::literal_path(&word.replace('+', "_"))
+}
+
+fn attached_count(word: &str) -> Option<&str> {
+    [
+        "-A",
+        "-m",
+        "-B",
+        "-C",
+        "--after-context=",
+        "--before-context=",
+        "--context=",
+    ]
+    .iter()
+    .find_map(|prefix| word.strip_prefix(prefix))
 }
 
 fn rg_paths(tokens: &[&str]) -> Option<Vec<usize>> {
@@ -650,32 +798,8 @@ fn rg_paths(tokens: &[&str]) -> Option<Vec<usize>> {
             if !context_count(tokens.get(index)?) {
                 return None;
             }
-        } else if !literal
-            && !files
-            && [
-                "-A",
-                "-B",
-                "-C",
-                "--after-context=",
-                "--before-context=",
-                "--context=",
-            ]
-            .iter()
-            .any(|prefix| word.starts_with(prefix))
-        {
-            let value = [
-                "-A",
-                "-B",
-                "-C",
-                "--after-context=",
-                "--before-context=",
-                "--context=",
-            ]
-            .iter()
-            .find_map(|prefix| word.strip_prefix(prefix))?;
-            if !context_count(value) {
-                return None;
-            }
+        } else if !literal && !files && attached_count(word).is_some() {
+            context_count(attached_count(word)?).then_some(())?;
         } else if !literal && word == "--" {
             literal = true;
         } else if !literal && !pattern && matches!(word, "-t" | "--type") {
@@ -696,7 +820,8 @@ fn rg_paths(tokens: &[&str]) -> Option<Vec<usize>> {
                     | "--line-number"
                     | "--fixed-strings"
             );
-            if !switch && (flags.is_empty() || !flags.chars().all(|c| "nisSFowlvcaq".contains(c))) {
+            if !switch && (flags.is_empty() || !flags.chars().all(|c| "NnisSFowlvcaq".contains(c)))
+            {
                 return None;
             }
         } else if !pattern {

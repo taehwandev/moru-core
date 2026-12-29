@@ -260,7 +260,7 @@ UNSAFE = (
     "cat grove/fruit | tee written", "cat grove/fruit && touch written",
     "cat grove/fruit || cat .env", "ls grove/.env.local", "cat grove/../notes",
     "cat notes/child/fruit", "cat grove/fruit missing", "ls grove/baskets >written",
-    "git -C grove/baskets status", "cd grove/baskets && pwd", "uniq notes grove/fruit",
+    "git -C grove/baskets status --out=written", "cd grove/baskets && pwd", "uniq notes grove/fruit",
     "rg --pre=tool twig grove/fruit", "find grove/baskets -exec touch written +",
     "head -1000001 notes", "tail -1f notes", "cat notes | tail -c -1",
     "cat notes | head -c 5 notes", "nl -ba missing", "nl -ba notes | sed -i x",
@@ -355,6 +355,32 @@ class BashFixture(unittest.TestCase):
 
 
 class NativeBashTests(BashFixture):
+    def test_reader_table_and_qualified_inputs(self):
+        reads = (
+            "du -hd2 -t 1G src", "df -hi -- .", "lsof -nPp42",
+            "sort -gnr notes | head -3", "find . src -maxdepth 1 -size +2M",
+            "git --no-optional-locks status --short", "git rev-parse HEAD main",
+            "git -C grove/baskets status", "git grep -nIw seed -- notes",
+            "rg -N -m3 seed ../absent/notes", "sed -n 1p ../absent/notes",
+        )
+        (self.project / "alias").symlink_to("absent")
+        doubtful = (
+            "du -d -h src", "df --out notes", "lsof -D ucache",
+            "sort -nrofile notes", "sort --comp tool notes", "sort -- -o notes",
+            "find . src -exec tool", "git -C gone/tree diff --out=notes",
+            "git grep -nOtool seed", "rg -N --pre tool notes",
+            "git -C alias/dir status", "ls; X=notes; cat $X",
+        )
+        for alias in ALIASES:
+            before = self.gate_state()
+            for cmd in reads:
+                raw = encode(request(self.project, cmd))
+                self.assertEqual(SILENT, self.call(alias, raw, backend="python"), cmd)
+                self.assertTrue(self.native(alias, raw), cmd)
+                self.assertEqual(before, self.gate_state(), cmd)
+            for cmd in doubtful:
+                self.assertFalse(self.native(alias, encode(request(self.project, cmd))), cmd)
+
     def test_compound_read_parity_without_python(self):
         from test_claude_pretool_gate import _write_preflight
 

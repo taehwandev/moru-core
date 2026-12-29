@@ -49,6 +49,25 @@ def generate(root):
             yield f"{start}{read}{pipe}{i + 1}{separator}{end}"
 
 
+def options():
+    """Distinct commands, including clusters, option terminators and value traps."""
+    programs = ("du", "df", "lsof", "sort")
+    good = ("-hd2 -t 1G", "-hi", "-nP -p42", "-nr")
+    traps = ("--out", "--compress-prog", "--pre", "--unk", "-o", "-T", "-D",
+             "-uo", "-d-1", "-p--", "-d", "-t", "--output=x", "-Z", "-p", "-xZ")
+    for i in range(200_000):
+        row = i % len(programs)
+        flag = good[row]
+        bad = traps[i // 4 % len(traps)]
+        variants = (f"{flag} {flag}", f"{flag} --", "-nPp2", "-d 2 -h",
+                    "-t3M", "-p 3", "-h -h", "--")
+        args = variants[i // 4 % len(variants)]
+        if i // 32 % 32:
+            args = (f"{bad} {args}", f"{args} {bad}", f"{flag} {bad} -2",
+                    f"{flag} -- {bad}")[i // 128 % 4]
+        yield f"{programs[row]} {args} notes | head -{i + 1}"
+
+
 def compare(base):
     env = environment(base)
     env.update(MORU_SCOPE_FIREWALL="1", MORU_LAUNCHER_BACKEND="python")
@@ -65,12 +84,15 @@ def compare(base):
     for checkout in (base / "sibling", root / "nested"):
         subprocess.run(["git", "init", "-q", str(checkout)], check=True, capture_output=True)
         (checkout / "AGENTS.md").write_text("uses moru-hook\n")
-    commands = list(generate(root))
+    sweep = "--options" in sys.argv
+    commands = list(options() if sweep else generate(root))
     print(root)
     for command in commands:
         print(json.dumps(command))
     sys.stdout.flush()
     admitted = json.loads(input())
+    if sweep:
+        assert {commands[i].split()[0] for i in admitted} == {"du", "df", "lsof", "sort"}
     for i in admitted:
         payload = request(root, commands[i])
         cwd, tokens, simple = gate.bash_invocation(payload, root)

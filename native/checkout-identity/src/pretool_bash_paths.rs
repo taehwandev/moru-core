@@ -36,6 +36,24 @@ impl<'a> SiblingPath<'a> {
         }
     }
 
+    pub(super) fn absent(&self, cwd: &Path) -> bool {
+        if cwd.canonicalize().as_deref().ok() != Some(cwd) {
+            return false;
+        }
+        let Some(mut target) = cwd.ancestors().nth(self.depth).map(Path::to_owned) else {
+            return false;
+        };
+        for name in self.tail.split('/') {
+            target.push(name);
+            match target.symlink_metadata() {
+                Ok(meta) if meta.is_dir() && !meta.is_symlink() => {}
+                Err(e) => return e.kind() == std::io::ErrorKind::NotFound,
+                _ => return false,
+            }
+        }
+        false
+    }
+
     pub(crate) fn existing(&self, cwd: &Path) -> Option<PathBuf> {
         // Shell logical and physical parents must agree. Require every component
         // to exist without following links. No missing-subtree or glob shortcut.

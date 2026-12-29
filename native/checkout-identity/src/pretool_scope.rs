@@ -356,6 +356,17 @@ fn split_stage(command: &str) -> Option<(&str, &str, &str)> {
 #[test]
 #[ignore = "explicit seeded Python differential"]
 fn seeded_compound_implication() {
+    differential(100_000, &[]);
+}
+
+#[test]
+#[ignore = "explicit option and operand differential"]
+fn reader_option_implication() {
+    differential(200_000, &["--options"]);
+}
+
+#[cfg(test)]
+fn differential(count: usize, args: &[&str]) {
     use std::io::{BufRead, BufReader, Write};
     use std::process::{Command, Stdio};
     let script =
@@ -363,6 +374,7 @@ fn seeded_compound_implication() {
     let mut child = Command::new("python3")
         .args(["-B", "-I"])
         .arg(script)
+        .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -370,7 +382,7 @@ fn seeded_compound_implication() {
     let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
     let cwd = PathBuf::from(lines.next().unwrap().unwrap());
     let mut admitted = Vec::new();
-    for i in 0..100_000 {
+    for i in 0..count {
         let command: String = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
         // The reference fixture enables the same whole-command firewall
         // that PretoolProcess applies before any directory normalization.
