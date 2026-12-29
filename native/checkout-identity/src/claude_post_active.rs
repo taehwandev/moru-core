@@ -2,6 +2,8 @@
 //! forbidden imports: admission, resume, registry updates, Python after publication;
 //! callers/tests: Claude post observer, test_native_claude_active;
 //! verification: packet and recovery comparisons with Python under matching claims.
+#[path = "claude_edit_checkpoint.rs"]
+mod checkpoint;
 #[path = "claude_post_claim.rs"]
 mod claim;
 #[path = "claude_post_git.rs"]
@@ -14,6 +16,7 @@ use crate::{
     atomic_sibling::AtomicSibling as Fs, callback_state::LocalState as State,
     python_json::Value as Event,
 };
+pub(crate) use checkpoint::Opening;
 use claim::Claim;
 use git::Snapshot;
 use identity::Identity;
@@ -45,6 +48,10 @@ fn absent(p: &Path) -> Option<()> {
 }
 
 fn lock(p: &Path) -> Option<File> {
+    acquire(p, false)
+}
+
+fn acquire(p: &Path, wait: bool) -> Option<File> {
     let f = fs::OpenOptions::new()
         .read(true)
         .append(true)
@@ -52,18 +59,29 @@ fn lock(p: &Path) -> Option<File> {
         .open(p)
         .ok()?;
     let m = f.metadata().ok()?;
-    (m.is_file()
-        && m.nlink() == 1
-        && unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0)
-        .then_some(f)
+    let flags = if wait {
+        libc::LOCK_EX
+    } else {
+        libc::LOCK_EX | libc::LOCK_NB
+    };
+    if !m.is_file() || m.nlink() != 1 || unsafe { libc::flock(f.as_raw_fd(), flags) } != 0 {
+        return None;
+    }
+    if wait {
+        let now = fs::symlink_metadata(p).ok()?;
+        if (m.dev(), m.ino(), 1) != (now.dev(), now.ino(), now.nlink()) {
+            return None;
+        }
+    }
+    Some(f)
 }
 
-fn locks(root: &Path) -> Option<[File; 2]> {
+fn locks(root: &Path, wait: bool) -> Option<[File; 2]> {
     let state = root.join(".moru");
     State::safe_path(root, &state.join(".state.lock"))?;
     Some([
-        lock(&state.join(".state.lock.lock"))?,
-        lock(&state.join(".run-registry.json.lock"))?,
+        acquire(&state.join(".state.lock.lock"), wait)?,
+        acquire(&state.join(".run-registry.json.lock"), wait)?,
     ])
 }
 
@@ -79,7 +97,14 @@ fn private(p: &Path, max: u64) -> Option<String> {
     State::read(p, max)
 }
 
-fn publish(dir: &File, temp: &CString, mut file: File, bytes: &[u8], baseline: bool) -> bool {
+fn publish(
+    dir: &File,
+    temp: &CString,
+    mut file: File,
+    bytes: &[u8],
+    baseline: bool,
+    opening: bool,
+) -> bool {
     let fd = dir.as_raw_fd();
     let target = if baseline {
         c".mutation-baseline.json"
@@ -88,20 +113,19 @@ fn publish(dir: &File, temp: &CString, mut file: File, bytes: &[u8], baseline: b
     };
     // Match os.fsync for the packet and directory. On Darwin sync_all can
     // request a full device flush through fcntl instead.
-    let ok = file.write_all(bytes).is_ok()
+    let mut ok = file.write_all(bytes).is_ok()
         && (baseline || unsafe { libc::fsync(file.as_raw_fd()) } == 0);
     drop(file);
     if ok && baseline {
-        unsafe { libc::fchmodat(fd, temp.as_ptr(), 0o600, libc::AT_SYMLINK_NOFOLLOW) };
+        let changed =
+            unsafe { libc::fchmodat(fd, temp.as_ptr(), 0o600, libc::AT_SYMLINK_NOFOLLOW) };
+        ok = changed == 0 || !opening;
     }
     if !ok || unsafe { libc::renameat(fd, temp.as_ptr(), fd, target.as_ptr()) } != 0 {
         unsafe { libc::unlinkat(fd, temp.as_ptr(), 0) };
         return false;
     }
-    if !baseline {
-        unsafe { libc::fsync(fd) };
-    }
-    true
+    baseline || unsafe { libc::fsync(fd) == 0 } || !opening
 }
 
 #[cfg(target_os = "macos")]
@@ -166,7 +190,7 @@ pub(super) fn close(event: &Event, session: &str, current: impl FnOnce() -> bool
     let sidecar = dir.join(".mutation-baseline.json");
     let ledger = dir.join("gate-evidence.json");
     let opening = {
-        let _pair = locks(&root)?;
+        let _pair = locks(&root, false)?;
         Claim::read(&root, &dir, session, event)?
     };
     let _adopt = if adopted.is_some() {
@@ -177,7 +201,7 @@ pub(super) fn close(event: &Event, session: &str, current: impl FnOnce() -> bool
     Snapshot::ignored(&root, &file)?;
     let _transaction = lock(&dir.join(".checkpoint-transaction.lock"))?;
     {
-        let _pair = locks(&root)?;
+        let _pair = locks(&root, false)?;
         if opening != Claim::read(&root, &dir, session, event)? {
             return None;
         }
@@ -221,7 +245,7 @@ pub(super) fn close(event: &Event, session: &str, current: impl FnOnce() -> bool
     if kept.is_some() {
         check_baseline()?;
     }
-    let _pair = locks(&root)?;
+    let _pair = locks(&root, false)?;
     if opening != Claim::read(&root, &dir, session, event)? {
         return None;
     }
@@ -247,7 +271,7 @@ pub(super) fn close(event: &Event, session: &str, current: impl FnOnce() -> bool
             && opening == Claim::read(&root, &dir, session, event)?)
         .then_some(())
     };
-    install(&root, &dir, directory, out, kept, stable)
+    install(&root, &dir, directory, out, kept, stable, false)
 }
 
 fn install(
@@ -257,7 +281,11 @@ fn install(
     out: String,
     kept: Option<String>,
     stable: impl Fn(Option<&str>) -> Option<()>,
+    opening: bool,
 ) -> Option<bool> {
+    // Post observers stop on interruption. Only the pre-tool opening
+    // can retry the original event from a Python interruption boundary.
+    let interrupted = (!opening).then_some(true);
     let tmp = sibling(".continuation.json")?;
     absent(&dir.join(tmp.to_str().ok()?))?;
     let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL;
@@ -266,28 +294,42 @@ fn install(
         stable(None)?;
         let temp = Fs::open_relative(&directory, &name, flags)?;
         // Python reopens the directory and asks Git again *after* replacing
-        // the baseline. A failure leaves a newer orphan, never a replay.
-        if !publish(&directory, &name, temp, text.as_bytes(), true) {
-            return Some(true);
+        // the baseline. An interrupted write can leave a newer orphan.
+        if !publish(&directory, &name, temp, text.as_bytes(), true, opening) {
+            return interrupted;
         }
         let Some(reopened) = Fs::open_directory(dir) else {
-            return Some(true);
+            return interrupted;
         };
+        if opening {
+            let a = directory.metadata().ok()?;
+            let b = reopened.metadata().ok()?;
+            if (a.dev(), a.ino()) != (b.dev(), b.ino()) {
+                return None;
+            }
+            stable(Some(text))?;
+            if unsafe { libc::fchmod(reopened.as_raw_fd(), 0o700) } != 0 {
+                return None;
+            }
+        }
         directory = reopened;
         if Snapshot::ignored_set(root, dir, false)
             .and_then(|_| stable(Some(text)))
             .is_none()
         {
-            return Some(true);
+            return interrupted;
         }
     } else {
         Snapshot::ignored_set(root, dir, false)?;
         stable(None)?;
     }
     let Ok(temp) = Fs::open_relative_with_mode(&directory, &tmp, flags, 0o600) else {
-        return kept.map(|_| true);
+        return kept.and(interrupted);
     };
-    if publish(&directory, &tmp, temp, out.as_bytes(), false) && kept.is_none() {
+    if !publish(&directory, &tmp, temp, out.as_bytes(), false, opening) {
+        return interrupted;
+    }
+    if kept.is_none() {
         unsafe {
             libc::unlinkat(
                 directory.as_raw_fd(),

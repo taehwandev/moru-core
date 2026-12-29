@@ -41,6 +41,45 @@ fn checked(
         return confirm();
     }
     let _lock = super::lock(&dir.join("required-docs-delivered.json.lock"))?;
+    let prepared = plan(dir, transcript, claim.is_some())?;
+    confirm()?;
+    if let Some(prepared) = prepared {
+        // Existing non-checkpoint callers treat delivery errors as best effort.
+        let _ = prepared.write();
+    }
+    Some(())
+}
+
+struct Words {
+    directory: fs::File,
+    bytes: String,
+}
+
+impl super::run::Admission {
+    // The caller holds the delivery lock separately on each visit. Rebuild
+    // the offset from current bytes before matching the read-only preview.
+    pub(super) fn offset(&self, payload: &Value) -> Option<(String, impl FnOnce() -> Option<()>)> {
+        let path = Path::new(payload.get("transcript_path")?.as_str()?);
+        State::safe_path(Path::new("/"), path)?;
+        let words = plan(&self.directory, Some(path), true)??;
+        Some((words.bytes.clone(), move || words.write()))
+    }
+}
+
+impl Words {
+    fn write(&self) -> Option<()> {
+        AtomicSibling::InheritUmask
+            .replace(
+                &self.directory,
+                c"compaction-user-words.json.tmp",
+                c"compaction-user-words.json",
+                self.bytes.as_bytes(),
+            )
+            .ok()
+    }
+}
+
+fn plan(dir: &Path, transcript: Option<&Path>, bound: bool) -> Option<Option<Words>> {
     let file = dir.join("required-docs-delivered.json");
     let marker: Value = serde_json::from_str(&State::read(&file, 65536)?).ok()?;
     let docs = marker["transcript_bytes"].as_u64()?;
@@ -51,7 +90,7 @@ fn checked(
     }
     let Some(path) = transcript else {
         (docs == 0).then_some(())?;
-        return confirm();
+        return Some(None);
     };
     let directory = Record::writable_directory(dir)?;
     absent(&dir.join("compaction-user-words.json.tmp"))?;
@@ -68,29 +107,17 @@ fn checked(
     let keys = ["offset", "boundaries", "answered", "words", "before"];
     if !state.as_object()?.keys().eq(keys)
         || answered > boundaries
-        || (answered < boundaries && (claim.is_none() || !state["before"].as_array()?.is_empty()))
+        || (answered < boundaries && (!bound || !state["before"].as_array()?.is_empty()))
         || !state["words"].as_array()?.iter().all(Value::is_string)
         || !state["before"].as_array()?.iter().all(Value::is_string)
         || PythonJson::render(&state.clone().into(), false, false)? != text
     {
         return None;
     }
-    let limit = if claim.is_some() {
-        8 * 1024 * 1024
-    } else {
-        512 * 1024
-    };
+    let limit = if bound { 8 * 1024 * 1024 } else { 512 * 1024 };
     state["offset"] = scan(path, docs, offset, limit)?.into();
     let bytes = PythonJson::render(&state.into(), false, false)?;
-    confirm()?;
-    // Like user_words_note, an OS error during replacement is best effort.
-    let _ = AtomicSibling::InheritUmask.replace(
-        &directory,
-        c"compaction-user-words.json.tmp",
-        c"compaction-user-words.json",
-        bytes.as_bytes(),
-    );
-    Some(())
+    Some(Some(Words { directory, bytes }))
 }
 
 fn scan(path: &Path, docs: u64, offset: u64, limit: u64) -> Option<u64> {

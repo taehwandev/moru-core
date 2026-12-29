@@ -4,6 +4,7 @@
 //! verification: silent Claude observations, empty read verdicts and exact replay for all other inputs.
 #[path = "claude_post_tool.rs"]
 mod claude_post_tool;
+pub(crate) use claude_post_tool::Opening;
 use crate::{
     callback_replay::CallbackReplay, pretool_guard::CallbackGuard, python_json::PythonJson,
 };

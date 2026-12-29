@@ -4,6 +4,7 @@
 //! verification: Python-free non-test callbacks, byte-identical state and pre-effect replay.
 #[path = "claude_post_active.rs"]
 mod active;
+pub(crate) use active::Opening;
 #[path = "claude_post_idle.rs"]
 mod idle;
 #[path = "claude_post_target.rs"]

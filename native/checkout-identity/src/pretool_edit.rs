@@ -7,6 +7,8 @@ pub(super) mod active_bash;
 mod adopted;
 #[path = "pretool_edit_delivery.rs"]
 pub(super) mod delivery;
+#[path = "pretool_edit_open.rs"]
+mod opening;
 #[path = "pretool_edit_patch.rs"]
 mod patch;
 #[path = "pretool_edit_records.rs"]
@@ -63,14 +65,16 @@ pub(super) fn quiet(launcher: &OsStr, alias: &OsStr, payload: &Value) -> Option<
     } else {
         (vec![edit_name(payload)?], None)
     };
+    // Reject unsupported checkouts before hashing sources. Recheck under lock.
+    let required = isolated(root)?;
+    let open = required && runtime == "claude" && !patch && !firewall;
     let targets = names
         .into_iter()
-        .map(|name| target_path(root, name))
+        .map(|name| target_path(root, name, open))
         .collect::<Option<Vec<_>>>()?;
-    // Reject unsupported checkouts before hashing sources. Recheck under lock.
-    // All admitted Claude runs use run-local evidence. Their pre-mutation
-    // checkpoint can itself deny the request, before the activity marker.
-    let required = isolated(root)?;
+    if open {
+        return opening::admit(launcher, root, session, payload, targets.first()?);
+    }
     if (required && runtime != "codex") || (patch && !required) {
         return None;
     }
@@ -166,7 +170,7 @@ fn edit_name(payload: &Value) -> Option<&str> {
     input.get("file_path")?.as_str()
 }
 
-fn target_path(root: &Path, name: &str) -> Option<PathBuf> {
+fn target_path(root: &Path, name: &str, opening: bool) -> Option<PathBuf> {
     let target = root.join(name);
     let relative = target.strip_prefix(root).ok()?;
     let name = relative.to_str()?.to_ascii_lowercase();
@@ -176,7 +180,14 @@ fn target_path(root: &Path, name: &str) -> Option<PathBuf> {
     let sensitive = "secret credential token password private key template env sample example id_";
     if target.components().collect::<PathBuf>().as_os_str() != target.as_os_str()
         || !extensions.contains(&relative.extension()?.to_str()?)
-        || !name.split(['/', '.']).all(identifier)
+        || !name.split('/').all(|part| {
+            let plain = if opening && !matches!(part, ".git" | ".moru") {
+                part.strip_prefix('.').unwrap_or(part)
+            } else {
+                part
+            };
+            plain.split('.').all(identifier)
+        })
         || sensitive.split_whitespace().any(|term| name.contains(term))
     {
         return None;

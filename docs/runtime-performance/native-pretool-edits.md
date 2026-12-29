@@ -8,14 +8,11 @@ type: ai-generated
 
 ## Ownership
 
-Keep the Claude opening checkpoint in Python. A new pending packet must
-have a published baseline. After publishing that file, the Python store opens
-the private run directory and checks Git ignore again. Moving that check ahead
-of the first write loses an observation. Replaying after it fails would repeat
-effects. Claude opening can deny the edit and record a lesson. A post only
-observes an edit and can leave an interrupted close for recovery. Codex
-patch admission has no checkpoint transition and can reuse the edit gate
-when every target belongs to one proven checkout.
+Rust can open a fresh checkpoint for ordinary Claude Edit and Write calls
+on an interactive session's own writable run. Python retains every denial,
+question and note. A post observes an edit and can leave an interrupted
+close for recovery. Codex patch admission has no checkpoint transition and
+can reuse the edit gate when every target belongs to one proven checkout.
 
 ## Inputs and refusal boundary
 
@@ -24,8 +21,9 @@ environment, cwd and stdin. `pretool_process.rs` buffers a single JSON event.
 `pretool_guard.rs` checks the launcher pointer, home, interpreter environment,
 module shadows, directory membership and current source bytes on each admission.
 An unsupported request returns the original bytes to Python once before output,
-file creation or truncation. A successful ordinary gate returns 0 with both
-streams empty. The gate never applies a patch.
+file creation or truncation. The interruption rule below applies only to an
+admitted interactive Claude opening. A successful ordinary gate returns 0
+with both streams empty. The gate never applies a patch.
 
 * Use the exact PreToolUse alias, event, tool name, session, agent identity,
   cwd, input, transcript path and tool id. Claude targets file_path or
@@ -88,8 +86,8 @@ streams empty. The gate never applies a patch.
    workflow-entry effects in order. Create missing parent directories,
    write zero bytes to `<session>.edited`, then append the checkout path as
    UTF-8 plus LF to global `claude-session-projects/<session>` if absent.
-   These use ordinary umask. Each write is best effort. Never replay after
-   the first attempt. Release registry then project. Codex writes no packet,
+   These use ordinary umask. Each write is best effort. For Codex, never
+   replay after the first attempt. Release registry then project. Codex writes no packet,
    baseline, registry or file budget for a patch. The gate never creates
    the added file. A Codex Add File is outside Python's Write-only budget.
 
@@ -211,7 +209,90 @@ before output or writes. No handoff, registry update or denial is native here.
   before list. Recheck the claim and every target immediately before delivery
   or activity effects. Codex has no paired post-edit hook.
 
+## Interruption rule for interactive Claude PreToolUse Edit and Write
+
+Only this callback can return the original event to Python after a write.
+It must reach a state Python can itself leave when interrupted at that
+point. A fresh Python invocation must behave exactly like a retry after the
+Python interruption, including output, status, file bytes and permissions.
+No other pre-tool gate or post observer inherits this exception.
+
+1. `pretool_edit_open.rs` proves a single matching live session and owner
+   under project then registry locks. Check all live bindings and compare
+   only this run on reentry. Decline adoption, ambiguous peers, unsupported
+   policies, missing locks and any input requiring a message. Under the
+   separate delivery lock, require a settled marker and a quiet transcript
+   tail. Preview the offset without advancing it. Check the writable route,
+   checkout, branch, workflow entry, budget, target and activity destinations.
+2. `claude_edit_checkpoint.rs` previews the transaction with no writes.
+   Require private storage, a canonical scoped or acting packet with the
+   exact preflight binding, a known work schema, no pending edit or orphan
+   baseline, valid counters and a matching gate ledger. Preview both ignore
+   paths together. Independent project and rules previews may overlap.
+   Each brackets its reads with status. Repeat the nested snapshots on
+   the write path and require identical observations.
+3. Release the transaction before delivery. Recheck the source and binding,
+   then recompute the offset under the delivery lock and replace it only
+   when it matches the preview. Release delivery, recheck read-only status,
+   isolation and entry, and append the budget line for an uncounted new
+   source. Resolve the session again at the gate and adapter boundaries.
+4. Ask Git about the packet before the transaction, then again after the
+   owner check under the transaction. Rebuild the snapshot and candidate,
+   reacquire project then registry, check both ignored paths and compare
+   the predecessor and generation. Replace the baseline. Reopen the private
+   directory, set its mode, and ask Git about the packet a fourth time.
+   Reread the selected claim **after the last Git call**. Python alone
+   does not repeat that check. Publish the packet, release the locks, touch
+   activity and append the project only if still missing from the index.
+5. After the offset, wait out brief lock contention. A failed operation or
+   changed claim, policy, generation, target, HEAD, index or ignore result
+   unwinds the locks before replay. Rust emits nothing. Python can replace
+   the offset, recognize a counted path, recover an orphan baseline and
+   recognize the same pending operation by tool id. Activity is an empty
+   marker and the project index checks membership before append. Only
+   Python can deliver a newly due note or deny on a changed rule.
+
 ## Measurement and interruption checks
+
+### Interactive Claude openings after 316dd4cf
+
+Use the same cutoff and selection as the 41 Claude calls below, 38 Edits
+and three Writes. Copy recorded inputs, binding and ledger fields and
+surviving packet state into isolated homes. Rebind the project and owner,
+relocate targets and alternate primary and linked layouts. Use controlled
+file contents and a quiet transcript. Preserve absent delivery markers.
+These are local macOS ARM64 replays with reconstructed checkout state.
+No installed or Linux acceptance.
+
+Alternate the two release launchers on the same absolute paths, restoring
+files between calls. Use a failing interpreter separately to distinguish
+native exits from exact replay. The baseline replayed all 41. The new
+release completed 29 Edits and two Writes in Rust (75.61%). All 41
+matched Python on exit status, both streams, file modes and bytes after
+normalizing UTC timestamps. Each of the ten replays left state unchanged
+before entering Python.
+
+| Calls | Pairs | Baseline median ms | Candidate median ms | Reduction |
+| --- | ---: | ---: | ---: | ---: |
+| Completed in Rust | 31 | 429.93 | 300.24 | 30.16% |
+| All, including Python | 41 | 424.81 | 307.23 | 27.68% |
+
+| First exclusion or completed step | Calls | Action |
+| --- | ---: | --- |
+| Project state or unsupported target grammar | 1 + 1 | Replay before delivery |
+| Missing delivery marker | 3 | Let Python decide delivery |
+| Unsupported predecessor phase | 5 | Replay before offset replacement |
+| Settled delivery, writable admission, budget and transaction proved | 31 | Offset, optional new-file line, baseline, packet, activity, project index |
+
+`test_native_claude_open.py` checks generated inputs, lock contention,
+moving Git answers and final claim races. `test_native_claude_open_retry.py`
+compares each of the six completed writes to a Python process killed
+at that point and retried. Change the selected generation or another
+session, report an error after success, and verify lock release and
+unchanged stdin on retry. Check that a newly protected branch denies and
+a new compaction delivers just one note. Interrupt individual filesystem
+operations as well. A private random temporary can survive SIGKILL, so
+check its name separately from the recovered durable state.
 
 ### Interactive edits at 2817a0d3
 

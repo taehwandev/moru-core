@@ -1,4 +1,4 @@
-//! owner: Codex activity, project index and new-file budget;
+//! owner: edit activity, project index and new-file budget;
 //! allowed imports: local state, atomic_sibling, PythonText, std, libc;
 //! forbidden imports: checkpoint writers, processes; callers/tests: pretool_edit, test_native_pretool_edits;
 //! verification: state byte parity, repeated writes, denial and redirect controls.
@@ -27,12 +27,20 @@ impl Record {
         target: &Path,
         count: bool,
     ) -> Option<Vec<Record>> {
-        let project = root.to_str()?;
-        if PythonText::splitlines(project) != [project] {
-            return None;
-        }
-        let dir = root.join(".moru/claude-pretool-gate");
         let mut writes = Vec::new();
+        writes.extend(Self::budget(root, session, target, count)?);
+        writes.push(Self::edited(root, session)?);
+        writes.extend(Self::index(root, global, session)?);
+        Some(writes)
+    }
+
+    pub(super) fn budget(
+        root: &Path,
+        session: &str,
+        target: &Path,
+        count: bool,
+    ) -> Option<Option<Self>> {
+        let dir = root.join(".moru/claude-pretool-gate");
         if count
             && !matches!(target.extension()?.to_str()?, "md" | "txt")
             && !target.iter().any(|part| part == ".moru")
@@ -46,19 +54,32 @@ impl Record {
                 return None;
             }
             if !lines.contains(&target.to_str()?) {
-                writes.push(Record::prepare(&budget, Some(target.to_str()?))?);
+                return Some(Some(Record::prepare(&budget, Some(target.to_str()?))?));
             }
         }
-        let edited = dir.join(format!("{session}.edited"));
+        Some(None)
+    }
+
+    pub(super) fn edited(root: &Path, session: &str) -> Option<Self> {
+        let edited = root
+            .join(".moru/claude-pretool-gate")
+            .join(format!("{session}.edited"));
         if !Self::existing(&edited)?.is_empty() {
             return None;
         }
-        writes.push(Record::prepare(&edited, None)?);
+        Record::prepare(&edited, None)
+    }
+
+    pub(super) fn index(root: &Path, global: &Path, session: &str) -> Option<Option<Self>> {
+        let project = root.to_str()?;
+        if PythonText::splitlines(project) != [project] {
+            return None;
+        }
         let index = global.join("claude-session-projects").join(session);
         if !PythonText::splitlines(&Self::existing(&index)?).contains(&project) {
-            writes.push(Record::prepare(&index, Some(project))?);
+            return Some(Some(Record::prepare(&index, Some(project))?));
         }
-        Some(writes)
+        Some(None)
     }
 
     pub(super) fn existing(path: &Path) -> Option<String> {
@@ -105,25 +126,24 @@ impl Record {
 
     // Python uses append and write_text("") directly. It ignores OSError for
     // each of these records independently. Never re-enter the gate here.
-    pub(super) fn apply(mut self) {
+    pub(super) fn apply(self) {
+        let _ = self.try_apply();
+    }
+
+    pub(super) fn try_apply(mut self) -> Option<()> {
         if let Some((name, dirs)) = self.missing.split_first() {
             for dir in dirs.iter().rev() {
-                let Some(child) = Fs::ensure_directory(&self.anchor, dir) else {
-                    return;
-                };
-                self.anchor = child;
+                self.anchor = Fs::ensure_directory(&self.anchor, dir)?;
             }
             let flags = libc::O_WRONLY | libc::O_APPEND | libc::O_CREAT | libc::O_EXCL;
-            let Some(new) = Fs::open_relative(&self.anchor, name, flags) else {
-                return;
-            };
-            self.anchor = new;
+            self.anchor = Fs::open_relative(&self.anchor, name, flags)?;
         }
         if let Some(line) = self.line {
-            let _ = self.anchor.write_all(line.as_bytes());
+            self.anchor.write_all(line.as_bytes()).ok()?;
         } else {
-            let _ = self.anchor.set_len(0);
+            self.anchor.set_len(0).ok()?;
         }
+        Some(())
     }
 
     pub(super) fn writable_directory(path: &Path) -> Option<File> {

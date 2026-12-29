@@ -169,15 +169,21 @@ fn consume(pending: &mut Value, token: &str, relative: &str) -> Option<Vec<Strin
     Some(paths)
 }
 
+fn timestamp() -> Option<String> {
+    let elapsed = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
+    let mut stamp = OverheadClock::utc_seconds(elapsed.as_secs() as f64)?;
+    if elapsed.subsec_micros() != 0 {
+        stamp = format!(
+            "{}.{:06}+00:00",
+            stamp.strip_suffix("+00:00")?,
+            elapsed.subsec_micros()
+        );
+    }
+    Some(stamp)
+}
+
 impl Close {
-    pub(super) fn parse(
-        raw: &str,
-        pre: &str,
-        id: &str,
-        event: &crate::python_json::Value,
-        relative: &str,
-    ) -> Option<Self> {
-        path(relative)?;
+    fn checked(raw: &str, pre: &str, id: &str, opening: bool) -> Option<Value> {
         let mut packet: Value = serde_json::from_str(raw).ok()?;
         packet.sort_all_objects();
         let preflight: Value = serde_json::from_str(pre).ok()?;
@@ -187,15 +193,13 @@ impl Close {
         let cp = &packet["checkpoint"];
         let pending = &cp["mutation_pending"];
         let drift = &packet["drift"];
-        let tool = event.get("tool_name")?.as_str()?;
-        let operation = json!([event.get("tool_use_id")?.as_str()?, tool, relative]);
-        let token = sha(&PythonJson::render(&operation.into(), false, true)?);
         if packet.to_string() != raw
             || packet.as_object()?.len() != 10
             || packet["schema_version"] != 1
             || packet["run_id"] != id
             || packet["storage_class"] != "project_local_never_sync"
-            || packet["phase"] != "acting"
+            || !(packet["phase"] == "acting" || opening && packet["phase"] == "scoped")
+            || cp.get("mutation_pending")?.is_null() != opening
             || packet["generation"].as_u64()? >= (1 << 53) - 1
             || packet["binding"]
                 != json!({"kind":"preflight_snapshot","filename":"preflight.json","binding_sha256":digest["sha256"],"file_sha256":sha(pre)})
@@ -213,10 +217,13 @@ impl Close {
             }
         }
         for key in ["project", "rules"] {
-            if drift[key] != pending[key] && cp["mutation_count"].as_u64()? < 2 {
+            if !opening && drift[key] != pending[key] && cp["mutation_count"].as_u64()? < 2 {
                 return None;
             }
-            for facts in [&drift[key], &pending[key]] {
+            for facts in [&drift[key], &pending[key]]
+                .into_iter()
+                .take(if opening { 1 } else { 2 })
+            {
                 if facts.as_object()?.len() != 3
                     || !hex(facts["head"].as_str()?, 40)
                     || !hex(facts["worktree_signature"].as_str()?, 64)
@@ -227,8 +234,24 @@ impl Close {
             }
         }
         time(&packet["updated_at"])?;
-        time(&pending["started_at"])?;
         work(&packet["work"])?;
+        Some(packet)
+    }
+
+    pub(super) fn parse(
+        raw: &str,
+        pre: &str,
+        id: &str,
+        event: &crate::python_json::Value,
+        relative: &str,
+    ) -> Option<Self> {
+        path(relative)?;
+        let mut packet = Self::checked(raw, pre, id, false)?;
+        let pending = &packet["checkpoint"]["mutation_pending"];
+        time(&pending["started_at"])?;
+        let tool = event.get("tool_name")?.as_str()?;
+        let operation = json!([event.get("tool_use_id")?.as_str()?, tool, relative]);
+        let token = sha(&PythonJson::render(&operation.into(), false, true)?);
         let role = match pending["kind"].as_str()? {
             "create" if tool == "Write" => "created",
             "update" => "modified",
@@ -297,18 +320,55 @@ impl Close {
         };
         self.packet["drift"]["project"] = snapshot.facts.clone();
         self.packet["drift"]["rules"] = rules;
-        let elapsed = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
-        let mut stamp = OverheadClock::utc_seconds(elapsed.as_secs() as f64)?;
-        if elapsed.subsec_micros() != 0 {
-            stamp = format!(
-                "{}.{:06}+00:00",
-                stamp.strip_suffix("+00:00")?,
-                elapsed.subsec_micros()
-            );
-        }
-        self.packet["updated_at"] = json!(stamp);
+        self.packet["updated_at"] = json!(timestamp()?);
         self.packet.sort_all_objects();
         let raw = self.packet.to_string();
+        (raw.len() <= 24 * 1024).then_some((raw, sidecar))
+    }
+
+    pub(super) fn opening(
+        raw: &str,
+        pre: &str,
+        id: &str,
+        ledger: &str,
+        operation: (&str, &str, &str),
+        create: bool,
+        snapshot: &super::git::Snapshot,
+        rules: &Value,
+    ) -> Option<(String, String)> {
+        let mut packet = Self::checked(raw, pre, id, true)?;
+        path(operation.2)?;
+        let token = sha(&PythonJson::render(&json!(operation).into(), false, true)?);
+        let count = packet["checkpoint"]["mutation_count"].as_u64()?;
+        if count >= (1 << 53) - 1 {
+            return None;
+        }
+        let generation = packet["generation"].as_u64()? + 1;
+        packet["generation"] = json!(generation);
+        packet["phase"] = json!("acting");
+        packet["drift"]["project"] = snapshot.facts.clone();
+        packet["drift"]["rules"] = rules.clone();
+        let cp = &mut packet["checkpoint"];
+        cp["mutation_count"] = json!(count + 1);
+        cp["mutation_pending"] = json!({
+            "kind":if create {"create"} else {"update"}, "paths":[operation.2],
+            "tool_use_ids":[token], "project":snapshot.facts,"rules":rules,"started_at":timestamp()?
+        });
+        cp["first_unfinished"] = next(
+            &serde_json::from_str(pre).ok()?,
+            &serde_json::from_str(ledger).ok()?,
+        )?;
+        packet["updated_at"] = json!(timestamp()?);
+        packet.sort_all_objects();
+        let raw = packet.to_string();
+        let key = sha(operation.2);
+        let mut boundaries = json!({});
+        if snapshot.states.get(&key).is_some() {
+            boundaries[&key] = json!(key);
+        }
+        let mut before = json!({"packet_generation":generation,"path_boundaries":boundaries,"states":snapshot.states});
+        before.sort_all_objects();
+        let sidecar = format!("{}\n", serde_json::to_string_pretty(&before).ok()?);
         (raw.len() <= 24 * 1024).then_some((raw, sidecar))
     }
 }

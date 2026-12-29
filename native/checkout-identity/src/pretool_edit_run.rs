@@ -20,10 +20,27 @@ fn digest(text: &str) -> String {
 pub(super) struct Admission {
     pub(super) directory: PathBuf,
     claim: Value,
-    evidence: String,
+    pub(super) evidence: String,
 }
 
 impl Admission {
+    pub(super) fn opening(root: &Path, session: &str) -> Option<Self> {
+        let registry = registry(root)?;
+        let row = super::adopted::identity::Identity::interactive(
+            root,
+            registry["runs"].as_array()?,
+            "claude",
+            session,
+        )?;
+        validated(
+            root,
+            "claude",
+            session,
+            false,
+            row,
+            Some(row["resume_generation"].as_u64()?),
+        )
+    }
     // Both existing registry locks are held by the caller through the final path check.
     pub(super) fn edit(root: &Path, runtime: &str, session: &str, patch: bool) -> Option<Self> {
         let registry = registry(root)?;
@@ -32,7 +49,7 @@ impl Admission {
         {
             let run =
                 super::adopted::identity::Identity::interactive(root, rows, runtime, session)?;
-            return validated(root, runtime, session, true, run);
+            return validated(root, runtime, session, true, run, None);
         }
         let (run, history) = rows.split_last()?;
         if history.iter().any(|r| {
@@ -41,7 +58,7 @@ impl Admission {
         }) {
             return None;
         }
-        validated(root, runtime, session, patch, run)
+        validated(root, runtime, session, patch, run, None)
     }
 
     // Use the same canonical evidence matcher as registered_session_matches.
@@ -80,6 +97,7 @@ impl Admission {
             session,
             false,
             active.get(index.as_u64()? as usize)?,
+            None,
         )
     }
 }
@@ -97,9 +115,12 @@ fn validated(
     session: &str,
     patch: bool,
     run: &Value,
+    opening_generation: Option<u64>,
 ) -> Option<Admission> {
     let state = root.join(".moru");
-    let generation = if patch && runtime == "codex" {
+    let generation = if let Some(generation) = opening_generation {
+        generation
+    } else if patch && runtime == "codex" {
         if std::env::var_os("MORU_SUB_RUN_EVIDENCE").is_some() {
             1
         } else if cfg!(target_os = "macos") {
