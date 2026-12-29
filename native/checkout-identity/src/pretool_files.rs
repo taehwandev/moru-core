@@ -55,7 +55,7 @@ impl FileQuery {
                 .any(|c| c == Component::ParentDir)
     }
 
-    pub(crate) fn command(command: &str) -> Option<Self> {
+    pub(crate) fn command(command: &str, literal_inputs: bool) -> Option<Self> {
         if let Some(tokens) = separator_label(command) {
             return Some(Self {
                 tokens,
@@ -73,7 +73,7 @@ impl FileQuery {
                 }
             }
         }
-        let query = Self::parse(tokens, false)?;
+        let query = Self::parse(tokens, false, literal_inputs)?;
         let reader = query.tokens[0].as_str();
         const MULTI_INPUT: &[&str] = &[
             "grep", "rg", "cat", "ls", "head", "tail", "wc", "sed", "jq", "du", "file", "nl",
@@ -104,11 +104,11 @@ impl FileQuery {
             | "jq" | "awk" | "nl" => {}
             _ => return None,
         }
-        let query = Self::parse(tokens, true)?;
+        let query = Self::parse(tokens, true, false)?;
         query.paths.is_empty().then_some(query)
     }
 
-    fn parse(tokens: Vec<String>, stdin: bool) -> Option<Self> {
+    fn parse(tokens: Vec<String>, stdin: bool, literal_inputs: bool) -> Option<Self> {
         if tokens.len() > 20 {
             return None;
         }
@@ -132,7 +132,9 @@ impl FileQuery {
             ["head" | "tail", arg, ..] if arg.strip_prefix('-').is_some_and(context_count) => 2,
             ["head" | "tail", "-c", count] if stdin && context_count(count) => 3,
             ["head" | "tail", "-c", count, path]
-                if !stdin && context_count(count) && Path::new(path).is_absolute() =>
+                if !stdin
+                    && context_count(count)
+                    && (literal_inputs || Path::new(path).is_absolute()) =>
             {
                 3
             }
@@ -185,7 +187,7 @@ impl FileQuery {
                 continue;
             }
             if !Self::literal_path(word)
-                && !(values[0] == "sed" && plus_path(word))
+                && !((values[0] == "sed" || literal_inputs) && plus_path(word))
                 && !directory_pattern(word)
                 && !SiblingPath::parse(word).is_some_and(|p| p.input(values[0]))
             {
@@ -247,7 +249,7 @@ impl FileQuery {
             .expect("validated reader")
     }
 
-    pub(crate) fn ready(&self, cwd: &Path) -> bool {
+    pub(crate) fn ready(&self, cwd: &Path, literal_inputs: bool) -> bool {
         if (self.tokens[0] == "rg" && std::env::var_os("RIPGREP_CONFIG_PATH").is_some())
             || (self.tokens[0] == "grep" && std::env::var_os("GREP_OPTIONS").is_some())
         {
@@ -255,10 +257,18 @@ impl FileQuery {
         }
         self.tokens
             .iter()
-            .filter(|p| !p.starts_with('-'))
-            .all(|p| resolvable_prefix(&cwd.join(p)))
+            .enumerate()
+            .filter(|(_, p)| !p.starts_with('-'))
+            .all(|(index, p)| {
+                // Literal operands get the stronger component walk below.
+                (literal_inputs && self.paths.contains(&index) && !p.contains(['*', '{']))
+                    || resolvable_prefix(&cwd.join(p))
+            })
             && self.paths.iter().all(|index| {
                 let word = &self.tokens[*index];
+                if literal_inputs && !word.contains(['*', '{']) {
+                    return Self::input(cwd, word, false).is_some();
+                }
                 if word.contains('+') {
                     // Do not expand the sibling, absolute or symlink contract.
                     let mut path = cwd.to_owned();
@@ -726,8 +736,7 @@ fn find_tests(mut args: &[&str]) -> bool {
     true
 }
 
-// Only sed print and rg input operands. A leading '+' can be an option
-// in other readers. Keep the shared Git and glob grammars unchanged.
+// Never let a leading '+' introduce an option or expand the glob grammar.
 fn plus_path(word: &str) -> bool {
     word.contains('+')
         && !word.starts_with(['+', '/'])

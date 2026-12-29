@@ -50,7 +50,8 @@ class NativePretoolFileTests(unittest.TestCase):
                         self.assertEqual(before, snapshot())
                         native = invoke(*args, PATH=str(self.empty), **flags)
                         if suffix:
-                            self.assertEqual((0, b"", b""), result(invoke(*args, PATH=str(self.empty))))
+                            self.assertEqual(127, invoke(*args, PATH=str(self.empty)).returncode)
+                            self.assertEqual((0, b"", b""), result(invoke(*args)))
                             self.assertEqual(127, native.returncode)
                             self.assertEqual("deny", json.loads(reference[1])["hookSpecificOutput"]["permissionDecision"])
                             self.assertEqual(reference, result(invoke(*args, **flags)))
@@ -105,17 +106,21 @@ class NativePretoolFileTests(unittest.TestCase):
                     args = self.launcher, self.base, self.project, alias, request(self.project, command)
                     env = {} if flag is None else {"MORU_SCOPE_FIREWALL": flag}
                     self.assertEqual((0, b"", b""), result(invoke(*args, backend="python", **env)))
-                    self.assertEqual((0, b"", b""), result(invoke(*args, PATH=str(self.empty), **env)))
+                    self.assertEqual(127 if command == "cat .env" else 0,
+                                     invoke(*args, PATH=str(self.empty), **env).returncode)
+                    self.assertEqual((0, b"", b""), result(invoke(*args, **env)))
 
     def test_supported_file_forms_match_python_without_starting_it(self):
         external = self.base / "external.txt"
         external.write_text("synthetic\n")
         (self.project / "linked.txt").symlink_to(external)
+        for alias in ("claude-pretool-gate", "codex-pretool-gate"):
+            self.assertEqual(127, self.run_query(alias, "cat linked.txt", native_only=True).returncode)
         commands = ["rg --files", "rg --files src", "rg --files . src", "rg -n TODO",
                     "rg -n TODO notes.txt", "rg -n TODO src/code.py", "cat notes.txt",
                     "cat -n notes.txt src/code.py", "head notes.txt", "head -n 20 notes.txt",
                     "head -n 0 notes.txt", "head -n 1000000 notes.txt", "cat\tnotes.txt",
-                    "cat ./notes.txt", "cat linked.txt", "cat " + str(external)]
+                    "cat ./notes.txt", "cat " + str(external)]
         for alias in ("claude-pretool-gate", "codex-pretool-gate"):
             for command in commands:
                 with self.subTest(alias=alias, command=command):
@@ -128,9 +133,9 @@ class NativePretoolFileTests(unittest.TestCase):
     def test_shell_options_and_unsupported_neighbors_require_python(self):
         neighbors = ["rg --pre evil TODO", "rg --pre=evil TODO", "rg -n --pre=evil notes.txt",
                      "rg -n TODO --pre evil", "rg --files --pre=evil", "rg --files --hidden",
-                     "cat", "cat -u notes.txt", "head -n -1 notes.txt", "head -c 10 notes.txt",
+                     "cat", "cat -u notes.txt", "head -n -1 notes.txt", "head -c 10 notes.txt >out",
                      "rg -n -foo notes.txt", "rg -n TODO --output=written", "sed -i x notes.txt",
-                     "cat missing", "cat src/../notes.txt", "cat 한글.txt",
+                     "cat missing >out", "cat src/../notes.txt", "cat 한글.txt",
                      "CAT notes.txt", "/bin/cat notes.txt", "env cat notes.txt"]
         for base in ("rg --files", "rg -n TODO notes.txt", "cat notes.txt", "head -n 20 notes.txt"):
             neighbors.extend(base + tail for tail in ("; touch written", " && touch written", " | cat",
@@ -175,7 +180,7 @@ class NativePretoolFileTests(unittest.TestCase):
                     self.assertEqual(result(baseline), result(self.run_query(alias, command, native_only=True)))
 
     def test_ls_uncertainty_keeps_python_and_local_alias_checks(self):
-        commands = ["ls -R", "ls -l -a", "ls --color=always", "ls missing", "ls ../",
+        commands = ["ls -R", "ls -l -a", "ls --color=always", "ls missing >out", "ls ../",
                     "ls -la > written", "ls -la; touch written", "ls $(touch written)"]
         for alias in ("claude-pretool-gate", "codex-pretool-gate"):
             for command in commands:
@@ -195,7 +200,7 @@ class NativePretoolFileTests(unittest.TestCase):
                     "sed -n '1,5p;w written' notes.txt", "sed -n '1,5w written' notes.txt",
                     "sed -n '1,5e' notes.txt", "sed -n '$p' notes.txt", "sed -n '0p' notes.txt",
                     "sed -n '5,1p' notes.txt", "sed -n '1,1000001p' notes.txt",
-                    "sed -n '1,5p' -i notes.txt", "sed -n '1,5p' missing"]
+                    "sed -n '1,5p' -i notes.txt", "sed -n '1,5p' missing >out"]
         commands += [base + suffix for base in ("tail notes.txt", "wc -l notes.txt", "sed -n '1,5p' notes.txt")
                      for suffix in ("; touch written", " > written", " | cat", "$(touch written)")]
         for alias in ("claude-pretool-gate", "codex-pretool-gate"):

@@ -68,6 +68,34 @@ def options():
         yield f"{programs[row]} {args} notes | head -{i + 1}"
 
 
+def inputs(root):
+    rng = random.Random(836128)
+    pick = rng.choice
+    os.mkfifo(root / "fifo")
+    (root / "secret-link").symlink_to(".env")
+    (root / "notes").write_text("fixture")
+    (root / "café").touch()
+    names = ("notes", "missing", "a+b", "src/absent", ".hidden", "'two words'",
+             "../sibling/notes", "../missing/item", f"'{root}/absent'", "src", "café",
+             "cafe\u0301", "NOTES", "notes/", "fifo", "/dev/null", "linked/notes",
+             "secret-link", ".ENV", ".env", "src/../notes", "'*.txt'", "'{a,b}'",
+             "--output=out", "'-o'", "notes missing", "missing src/notes")
+    readers = ("cat", "head -c 7", "tail -c 4", "grep -n seed", "rg -n seed",
+               "ls -la", "wc -l", "sed -n 1p", "sort", "uniq", "nl -ba")
+    hazards = (" >out", " | tee out", " --output=out", " -o out", " --pre=tool",
+               " && touch out", " ; git push", " | sort -o out", " --exec=tool")
+    for i in range(200_000):
+        if i % 3:
+            command = f"{pick(readers)} {pick(names)}"
+        else:
+            target = pick(("../sibling", "../missing", "linked", "../outside", "src",
+                           "notes", "fifo", "secret-link", "../sibling/../outside"))
+            command = f"git -C {target} {pick(('status -sb', 'log -1', 'diff --stat', 'worktree list'))}"
+        if rng.randrange(40):
+            command += pick(hazards)
+        yield f"{command} | head -{i + 1}"
+
+
 def compare(base):
     env = environment(base)
     env.update(MORU_SCOPE_FIREWALL="1", MORU_LAUNCHER_BACKEND="python")
@@ -85,7 +113,7 @@ def compare(base):
         subprocess.run(["git", "init", "-q", str(checkout)], check=True, capture_output=True)
         (checkout / "AGENTS.md").write_text("uses moru-hook\n")
     sweep = "--options" in sys.argv
-    commands = list(options() if sweep else generate(root))
+    commands = list(options() if sweep else inputs(root) if "--inputs" in sys.argv else generate(root))
     print(root)
     for command in commands:
         print(json.dumps(command))
