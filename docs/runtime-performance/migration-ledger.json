@@ -172,8 +172,9 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "agent-hook, cancel, checkpoint, fingerprint, finish, gate, gate-batch, handoff, repair-verify, resume, review, skill-curate, skill-draft, skill-feedback, skill-maintenance, skill-review, start, verify",
-      "remaining": "Python owns every lifecycle command. Gate, gate-batch and checkpoint no longer probe Rust for a result Python recomputes. Port whole commands with their authority and state logic; verify native and installed parity.",
+      "remaining": "Python retains other lifecycle commands and unsupported gate inputs, including repairs, requirements updates, pending mutations, dirty structure previews, reusable gaps and stored memory checks. Linux and installed acceptance remain open.",
       "verification": {
+        "gate_lifecycle": "Set MORU_TEST_NATIVE_LAUNCHER to the absolute release moru-native-launcher path and run python3 tests/test_native_gate_lifecycle.py. The macOS Codex fixtures compare output, registry, ledger and continuation bytes after normalizing timestamps and elapsed time. They cover cleanup and review batches, source docs, tests, ordinary retrospective records, read-only and destructive modes, refusal before publication, partial writes and Python closeout.",
         "doc_transcript": "Shared doc-delivery compaction/alignment file scans now run through a source-bound Rust owner; see native-doc-transcript.md for exact source/native, caller marker and transported proof. Lifecycle authority, evidence binding, marker writes and remaining owned code stay Python; unit5 is partial."
       },
       "supporting_sources": ["scripts/agent_required_doc_delivery.py", "scripts/support/native_doc_transcript.py"]

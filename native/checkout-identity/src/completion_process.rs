@@ -1002,3 +1002,20 @@ fn capsule_json_integers(value: &Value) -> bool {
         _ => true,
     }
 }
+
+impl CompletionProcess {
+    pub(crate) fn gate_policy(payload: &Value) -> Option<()> {
+        let mut policy = payload.clone();
+        if policy["gate_evidence"].get("retrospective check").is_some() {
+            let catalog = skill_catalog::SkillCatalog::canonical(&serde_json::json!({
+                "project": policy["project"], "rules": policy["rules"], "paths": policy["required_docs"]
+            }))?;
+            if catalog["loaded"] != policy["loaded_skill_ids"] {
+                return None;
+            }
+            policy["allowed_skill_ids"] = catalog["ids"].clone();
+        }
+        let result = finish_gate_policy_batch::FinishGatePolicyBatch::evaluate(&policy)?;
+        (result["failures"] == serde_json::json!([]) && result["memory_store_check"].is_null()).then_some(())
+    }
+}
