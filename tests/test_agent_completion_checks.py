@@ -75,7 +75,7 @@ class CompletionIntegrationTests(unittest.TestCase):
         payload = {"session_id": "bound-session", "cwd": str(self.run.project)}
         def stop(**flags):
             with patch("codex_stop_gate.resolve_runtime_evidence", return_value=self.run.evidence), \
-                    patch("codex_stop_gate.record_turn_boundary", return_value=True), \
+                    patch("agent_run_interruption.record_turn_boundary", return_value=True), \
                     redirect_stdout(io.StringIO()) as output:
                 codex_stop_gate.decide({**payload, **flags})
             return output.getvalue()

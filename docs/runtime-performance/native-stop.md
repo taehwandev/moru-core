@@ -136,7 +136,7 @@ retained state only.
 
 | First isolated reason | Claude before → after | Codex before → after |
 | --- | ---: | ---: |
-| Other session's interrupted checkpoint | 8 → 0 | 23 → 0 |
+| Other session's interrupted checkpoint | 11 → 0 | 20 → 0 |
 | Missing interrupted preflight behind that checkpoint | 0 → 3 | 0 → 0 |
 | Unreported edits requiring a block | 14 → 14 | 0 → 0 |
 | Completed preflight over 1 MiB | 2 → 2 | 10 → 10 |
