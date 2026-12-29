@@ -96,6 +96,57 @@ def inputs(root):
         yield f"{command} | head -{i + 1}"
 
 
+INSPECTIONS = (
+    "jq -r '.. | strings' notes", "jq '.label, .count' notes",
+    "jq 'to_entries | map(.key | split(\".\"))' notes",
+    "jq 'objects | select(.label | startswith(\"x\"))' notes",
+    r'grep -n "\"fruit\"\|seed" notes', r'rg --no-heading "\"pear\"" notes',
+    "grep -n -e seed -e leaf notes", "rg --smart-case --files-with-matches leaf notes",
+    "pgrep -fl 'seed|leaf'", "pgrep -x fruit", "uname -sm", "md5 -q notes",
+    "cmp -s notes src/notes", "lsof -a -p 45 -d cwd", "lsof -nP -iTCP:8080 -sTCP:LISTEN",
+    "git check-ignore -v -- notes", "git rev-parse main HEAD origin/main",
+    "git diff --binary --unified=2 HEAD --", "git log -i --grep=seed --since=yesterday",
+    "git grep -n -e seed -- notes",
+)
+INSPECTION_TRAPS = (
+    "jq '.. | input' notes", "jq '.ok, env' notes", "jq '.ok, include \"file\"' notes",
+    "jq -r -f notes", "jq 'strings, debug' notes", "jq 'split(input)' notes",
+    r'grep "\"x\""; touch out', r'rg "\"x\"$(touch out)" notes',
+    r'grep "a\\"; touch out; echo "b" notes', r'grep "x\" notes',
+    "grep -e leaf -f notes", "grep -e -f notes", "grep seed -e leaf notes",
+    "rg --no-heading --pre=tool notes", "rg --smart-case --hostname-bin=tool notes",
+    "pgrep -F notes", "pgrep -fl -F notes", "pgrep -x seed extra", "uname -o",
+    "md5 -s notes", "md5 -q linked/notes", "md5 fifo", "cmp notes .env",
+    "cmp -s notes fifo", "cmp notes src/notes out", "lsof -d -Dout", "lsof -iTCP:1 -Dout",
+    "lsof -iTCP:65536", "git check-ignore --stdin", "git check-ignore -v -- linked/notes",
+    "git check-ignore -- fifo", "git check-ignore -- .env", "git rev-parse main HEAD --parseopt",
+    "git diff --binary --ext-diff", "git diff --unified=3 --output=out",
+    "git log --grep=seed --exec=tool", "git grep -e seed --open-files-in-pager=tool",
+)
+
+
+def inspections():
+    rng = random.Random(836128)
+    hazards = (" >out", " | tee out", " --output=out", " --pre=tool", " && touch out",
+               " ; git push", " | sort -o out", " --exec=tool", " | sh", "\nrm notes")
+    for i in range(200_000):
+        prefix = rng.choice(("", "pwd && ", "ls; ", "LC_ALL=C ", "true || "))
+        if i % 3 == 0:
+            command = rng.choice(INSPECTION_TRAPS)
+        else:
+            command = rng.choice(INSPECTIONS)
+            stem = f"seed{rng.randrange(10000)}"
+            command = command.replace("seed", stem).replace("fruit", stem)
+            command = command.replace("8080", str(rng.randrange(1, 65536)))
+            command = command.replace("=2 ", f"={rng.randrange(1000)} ")
+            command = command.replace("notes", rng.choice(("notes", "src/notes", "nested/notes")))
+            if rng.randrange(32):
+                hazard = rng.choice(hazards)
+                at = rng.choice([j for j, ch in enumerate(command) if ch == " "] + [len(command)])
+                command = command[:at] + hazard + command[at:]
+        yield f"{prefix}{command} | head -{i + 1}"
+
+
 def compare(base):
     env = environment(base)
     env.update(MORU_SCOPE_FIREWALL="1", MORU_LAUNCHER_BACKEND="python")
@@ -113,12 +164,20 @@ def compare(base):
         subprocess.run(["git", "init", "-q", str(checkout)], check=True, capture_output=True)
         (checkout / "AGENTS.md").write_text("uses moru-hook\n")
     sweep = "--options" in sys.argv
-    commands = list(options() if sweep else inputs(root) if "--inputs" in sys.argv else generate(root))
+    if "--inspections" in sys.argv:
+        os.mkfifo(root / "fifo")
+        commands = list(inspections())
+    else:
+        commands = list(options() if sweep else inputs(root) if "--inputs" in sys.argv else generate(root))
     print(root)
     for command in commands:
         print(json.dumps(command))
     sys.stdout.flush()
     admitted = json.loads(input())
+    if "--inspections" in sys.argv:
+        assert not any(i % 3 == 0 for i in admitted)
+        for reader in {s.split()[0] for s in INSPECTIONS}:
+            assert any(commands[i].startswith(reader + " ") for i in admitted), reader
     if sweep:
         assert {commands[i].split()[0] for i in admitted} == {"du", "df", "lsof", "sort"}
     for i in admitted:

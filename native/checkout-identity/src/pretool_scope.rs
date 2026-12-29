@@ -331,7 +331,8 @@ fn split_stage(command: &str) -> Option<(&str, &str, &str)> {
         let tail = &command[index..];
         let separator = match ch {
             '\'' | '"' => {
-                let (end, _) = chars.find(|&(_, c)| c == ch)?;
+                let end = index + 1 + LiteralArgs::quote_end(&tail[1..], ch)?;
+                chars.find(|&(i, _)| i == end)?;
                 // Python's shlex strips quotes before its policy splits tokens.
                 // A standalone quoted operator can introduce another command.
                 let value = &command[index + 1..end];
@@ -382,6 +383,12 @@ fn seeded_compound_implication() {
 #[ignore = "explicit option and operand differential"]
 fn reader_option_implication() {
     differential(200_000, &["--options"]);
+}
+
+#[test]
+#[ignore = "explicit reader and Git inspection differential"]
+fn inspection_implication() {
+    differential(200_000, &["--inspections"]);
 }
 
 #[test]

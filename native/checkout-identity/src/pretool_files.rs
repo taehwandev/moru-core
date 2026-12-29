@@ -174,10 +174,30 @@ impl FileQuery {
         };
         const OPTIONAL: &[&str] = &[
             "ls", "echo", "date", "df", "du", "printf", "true", "test", "which", "basename",
-            "dirname", "lsof", "ps", "sleep",
+            "dirname", "lsof", "ps", "sleep", "pgrep", "uname",
         ];
         if !stdin && operands == values.len() && !OPTIONAL.contains(&values[0]) {
             return None;
+        }
+        if matches!(values[0], "md5" | "cmp") && !literal_inputs {
+            return None;
+        }
+        match values[0] {
+            "uname" if operands != values.len() => return None,
+            "cmp" if values.len() != operands + 2 => return None,
+            "pgrep" => {
+                let [pattern] = &values[operands..] else {
+                    return None;
+                };
+                if pattern.is_empty() || pattern.starts_with(['-', '=']) {
+                    return None;
+                }
+                return Some(Self {
+                    tokens,
+                    paths: vec![],
+                });
+            }
+            _ => {}
         }
         let mut paths = Vec::new();
         let mut index = operands;
@@ -233,6 +253,10 @@ impl FileQuery {
         "nl",
         "lsof",
         "ps",
+        "pgrep",
+        "uname",
+        "md5",
+        "cmp",
         "sleep",
         "/usr/bin/grep",
         "/usr/bin/sed",
@@ -252,6 +276,7 @@ impl FileQuery {
     pub(crate) fn ready(&self, cwd: &Path, literal_inputs: bool) -> bool {
         if (self.tokens[0] == "rg" && std::env::var_os("RIPGREP_CONFIG_PATH").is_some())
             || (self.tokens[0] == "grep" && std::env::var_os("GREP_OPTIONS").is_some())
+            || (self.tokens[0] == "lsof" && std::env::var_os("LSOFDEVCACHE").is_some())
         {
             return false;
         }
@@ -458,7 +483,19 @@ fn read_operand(path: &Path) -> bool {
 }
 
 fn grep_operands(words: &[&str]) -> Option<usize> {
-    let index = grep_options(words, 1)?;
+    let end = words.iter().position(|s| *s == "-e").unwrap_or(words.len());
+    let index = grep_options(&words[..end], 1)?;
+    if words.get(index) == Some(&"-e") {
+        let mut i = index;
+        while words.get(i) == Some(&"-e") {
+            let pattern = words.get(i + 1)?;
+            if pattern.is_empty() || pattern.starts_with(['-', '=']) {
+                return None;
+            }
+            i += 2;
+        }
+        return Some(i);
+    }
     let pattern = words.get(index)?;
     (!pattern.is_empty() && !pattern.starts_with('=')).then_some(index + 1)
 }
@@ -499,6 +536,30 @@ struct Options {
 
 const OPTIONS: &[Options] = &[
     Options {
+        program: "pgrep",
+        flags: "flxia",
+        numbers: "",
+        needs_input: true,
+    },
+    Options {
+        program: "uname",
+        flags: "amnprsv",
+        numbers: "",
+        needs_input: false,
+    },
+    Options {
+        program: "md5",
+        flags: "qr",
+        numbers: "",
+        needs_input: true,
+    },
+    Options {
+        program: "cmp",
+        flags: "sl",
+        numbers: "",
+        needs_input: true,
+    },
+    Options {
         program: "du",
         flags: "ahkmscHx",
         numbers: "dt",
@@ -529,6 +590,23 @@ impl Options {
         let mut i = 1;
         while let Some(option) = words.get(i).and_then(|w| w.strip_prefix('-')) {
             i += 1;
+            if self.program == "lsof" {
+                match option {
+                    "d" if words.get(i) == Some(&"cwd") => {
+                        i += 1;
+                        continue;
+                    }
+                    "iTCP" | "sTCP:LISTEN" => continue,
+                    value
+                        if value.strip_prefix("iTCP:").is_some_and(|port| {
+                            context_count(port) && port.parse::<u16>().is_ok()
+                        }) =>
+                    {
+                        continue
+                    }
+                    _ => {}
+                }
+            }
             if option == "-" {
                 break;
             }
@@ -569,6 +647,10 @@ impl Options {
 #[test]
 fn option_mutations() {
     let cases = [
+        ("pgrep", "-fl", "seed", 2),
+        ("uname", "-sm", "notes", 2),
+        ("md5", "-q", "notes", 2),
+        ("cmp", "-s", "notes", 2),
         ("du", "-hd", "2", 3),
         ("du", "-t", "3G", 3),
         ("df", "-hi", "notes", 2),
@@ -581,7 +663,8 @@ fn option_mutations() {
                 && cases.iter().filter(|c| c.0 == copy.program).all(
                     |&(name, flags, value, first)| {
                         copy.operands(&[name, flags, value, "notes"], false) == Some(first)
-                            && copy.operands(&[name], false).is_some() == (name != "sort")
+                            && copy.operands(&[name], false).is_some()
+                                == !matches!(name, "sort" | "pgrep" | "md5" | "cmp")
                     },
                 )
         };
@@ -825,6 +908,11 @@ fn rg_paths(tokens: &[&str]) -> Option<Vec<usize>> {
                     | "--no-ignore"
                     | "--no-filename"
                     | "--no-messages"
+                    | "--no-heading"
+                    | "--ignore-case"
+                    | "--smart-case"
+                    | "--files-with-matches"
+                    | "--only-matching"
                     | "--count"
                     | "--line-number"
                     | "--fixed-strings"

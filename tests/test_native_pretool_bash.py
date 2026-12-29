@@ -355,6 +355,34 @@ class BashFixture(unittest.TestCase):
 
 
 class NativeBashTests(BashFixture):
+    def test_inspection_profiles_and_replay(self):
+        from native_pretool_compounds import INSPECTIONS, INSPECTION_TRAPS
+        from native_session_profiles import PROFILES, profile
+
+        (self.project / "src/notes").write_text("other")
+        (self.project / "linked").symlink_to(self.project / "src")
+        os.mkfifo(self.project / "fifo")
+        for alias in ALIASES:
+            names = [name for name in PROFILES if name.startswith(alias.split("-")[0] + "-")]
+            for i, command in enumerate(INSPECTIONS):
+                with self.subTest(alias=alias, command=command):
+                    raw = encode(request(self.project, command))
+                    env = profile(names[i % len(names)], self.project, "synthetic-pretool")
+                    before = self.gate_state()
+                    self.assertEqual(SILENT, self.call(alias, raw, backend="python", **env))
+                    self.assertEqual(before, self.gate_state())
+                    self.assertEqual(SILENT, self.call(alias, raw, PATH=self.path, **env))
+                    self.assertEqual(before, self.gate_state())
+            for command in INSPECTION_TRAPS:
+                with self.subTest(alias=alias, command=command):
+                    self.assertFalse(self.native(alias, encode(request(self.project, command))))
+            for command, key in (("lsof -d cwd", "LSOFDEVCACHE"),
+                                 ("rg --no-heading leaf notes", "RIPGREP_CONFIG_PATH"),
+                                 ("grep -e seed notes", "GREP_OPTIONS")):
+                raw = encode(request(self.project, command))
+                self.assertEqual((73, raw, b""), self.call(alias, raw, PATH=self.path, **{key: "notes"}))
+        self.assertFalse((self.project / "out").exists())
+
     def test_literal_reader_inputs(self):
         os.mkfifo(self.project / "fifo")
         (self.project / "link").symlink_to(".env")

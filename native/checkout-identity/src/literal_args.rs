@@ -5,6 +5,21 @@
 pub(crate) struct LiteralArgs;
 
 impl LiteralArgs {
+    // The stage splitter and argv parser must agree on every quote boundary.
+    // Reject backslash pairs so an even run cannot hide a closing quote.
+    pub(crate) fn quote_end(text: &str, quote: char) -> Option<usize> {
+        let mut chars = text.char_indices();
+        while let Some((i, ch)) = chars.next() {
+            if ch == quote {
+                return Some(i);
+            }
+            if ch == '\\' && quote == '"' && chars.next()?.1 == '\\' {
+                return None;
+            }
+        }
+        None
+    }
+
     pub(crate) fn parse(command: &str) -> Option<Vec<String>> {
         let (words, patterns) = Self::with_patterns(command)?;
         patterns.is_empty().then_some(words)
@@ -33,21 +48,32 @@ impl LiteralArgs {
                     return None;
                 }
                 let quote = rest.as_bytes()[offset];
-                let end = offset + 1 + rest[offset + 1..].find(quote as char)?;
+                let end = offset + 1 + Self::quote_end(&rest[offset + 1..], quote as char)?;
                 let value = &rest[offset + 1..end];
                 if (prefix.is_none() && value.starts_with('-'))
                     || value.chars().any(char::is_control)
                     || value.contains('`')
                     || (value.contains('$') && !(quote == b'\'' && words == ["awk"]))
-                    // Double-quoted regex escapes survive shlex unless the
-                    // backslash itself or the closing quote would be escaped.
-                    || (quote == b'"' && value.contains('\\')
+                    // Keep shell separators next to escaped quotes on replay.
+                    || (quote == b'"' && value.contains('"')
+                        && (!matches!(words[0].as_str(), "grep" | "rg")
+                            || value.contains([';', '&'])
+                            || value.contains("||")
+                            || value.contains(" |")
+                            || value.contains("| ")))
+                    || (quote == b'"'
+                        && value.contains('\\')
                         && (!matches!(words[0].as_str(), "grep" | "rg" | "printf" | "tr")
-                            || value.ends_with('\\') || value.contains("\\\\")))
+                            || value.ends_with('\\')
+                            || value.contains("\\\\")))
                 {
                     return None;
                 }
-                (format!("{}{value}", prefix.unwrap_or("")), &rest[end + 1..])
+                let mut word = format!("{}{value}", prefix.unwrap_or(""));
+                if quote == b'"' && value.contains('"') {
+                    word = word.replace("\\\"", "\"");
+                }
+                (word, &rest[end + 1..])
             } else {
                 let end = rest.find([' ', '\t']).unwrap_or(rest.len());
                 let value = &rest[..end];

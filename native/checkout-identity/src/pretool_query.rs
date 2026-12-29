@@ -45,6 +45,18 @@ pub(crate) fn executable(command: &str, cwd: &Path, literal_inputs: bool) -> Opt
     let rest = rest.strip_prefix(&["--no-optional-locks"]).unwrap_or(rest);
     let rest = rest.strip_prefix(&["--no-pager"]).unwrap_or(rest);
     match rest {
+        ["check-ignore", args @ ..] if literal_inputs && !tokens.contains(&"-C") => {
+            let args = match args {
+                ["-v" | "--verbose" | "-q" | "--quiet", tail @ ..] => tail,
+                _ => args,
+            };
+            let inputs = args.strip_prefix(&["--"]).unwrap_or(args);
+            (paths(inputs)
+                && inputs
+                    .iter()
+                    .all(|p| FileQuery::input(cwd, p, false).is_some()))
+            .then_some("git")
+        }
         ["grep", args @ ..] => {
             let args = match args {
                 [flag, tail @ ..]
@@ -56,7 +68,7 @@ pub(crate) fn executable(command: &str, cwd: &Path, literal_inputs: bool) -> Opt
                 }
                 _ => args,
             };
-            let (pattern, tail) = args.split_first()?;
+            let (pattern, tail) = args.strip_prefix(&["-e"]).unwrap_or(args).split_first()?;
             if pattern.is_empty() || pattern.starts_with(['-', '=']) {
                 return None;
             }
@@ -88,7 +100,9 @@ pub(crate) fn executable(command: &str, cwd: &Path, literal_inputs: bool) -> Opt
         {
             Some("git")
         }
-        ["rev-parse", left, right] if history_tip(left) && history_tip(right) => Some("git"),
+        ["rev-parse", refs @ ..] if refs.len() >= 2 && refs.iter().all(|rev| history_tip(rev)) => {
+            Some("git")
+        }
         ["rev-parse", rev] if history_tip(rev) => Some("git"),
         ["rev-parse", "--git-dir"
         | "--git-common-dir"
@@ -223,11 +237,23 @@ fn diff_args(mut args: &[&str]) -> bool {
             "--stat" | "--check" | "--name-only" | "--name-status" | "--numstat" if !selector => {
                 selector = true
             }
-            "--" => return paths(&args[1..]),
-            "--exit-code" | "--no-renames" | "--color=never" | "--no-color" | "--no-ext-diff"
-            | "--no-textconv" | "--quiet" | "-w" | "-p" => {}
+            "--" => return (revisions > 0 && args.len() == 1) || paths(&args[1..]),
+            "--exit-code"
+            | "--no-renames"
+            | "--color=never"
+            | "--no-color"
+            | "--no-ext-diff"
+            | "--no-textconv"
+            | "--quiet"
+            | "-w"
+            | "-p"
+            | "--binary"
+            | "--minimal"
+            | "--ignore-space-change"
+            | "--ignore-all-space" => {}
             s if s
                 .strip_prefix("-U")
+                .or_else(|| s.strip_prefix("--unified="))
                 .is_some_and(|n| n.parse::<u16>().is_ok()) => {}
             rev if revisions < 2 && history_tip(rev) => revisions += 1,
             range if revisions == 0 && history_range(range) => revisions = 2,
@@ -257,6 +283,19 @@ fn log_args(mut args: &[&str], log: bool) -> bool {
                 continue;
             }
             "--first-parent" | "--reverse" | "--merges" | "--abbrev-commit" if log => continue,
+            "-i" | "--regexp-ignore-case" | "--fixed-strings" if log => continue,
+            value
+                if log
+                    && ["--grep=", "--since=", "--until=", "--author="]
+                        .iter()
+                        .any(|p| {
+                            value
+                                .strip_prefix(p)
+                                .is_some_and(|v| !v.is_empty() && !v.starts_with('-'))
+                        }) =>
+            {
+                continue
+            }
             "--date=short" | "--date=iso" | "--date=iso-strict" | "--date=relative"
             | "--date=local" => continue,
             "--decorate" | "--no-decorate" | "--graph" | "--all" | "--no-merges" => continue,
