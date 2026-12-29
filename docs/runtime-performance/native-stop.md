@@ -82,7 +82,14 @@ visits them. Duplicate evidence keys or run IDs select Python. A `paused`,
 names another session, its private checkpoint of at most 24 KiB is bound to
 those exact preflight bytes, and no publication record exists beside it. Every
 completed row is still checked, so a newer finish cannot hide an older
-publication duty. The registry text read before the source check must be
+publication duty. A completed row with the canonical evidence key for
+`.moru/runs/<run_id>/preflight.json` may outlive its entire run directory.
+Python cannot select a session binding there. Rust verifies the directory
+is absent without following symlinks, both during selection and under lock.
+An existing directory with missing or truncated evidence still selects Python.
+This exception never applies to unfinished rows. It adds no new write and
+leaves later publication checks and the active interruption transaction intact.
+The registry text read before the source check must be
 unchanged under both locks.
 
 Claude's legacy edit marker must be absent, already covered by a newer/equal
@@ -97,6 +104,28 @@ hyphen/underscore session id up to 128 bytes and at most 64 KiB JSON. Unsupporte
 inputs/arguments preserve Python behavior. The selected project must have an
 ordinary local `.moru` directory, distinct from global state, proving it is the
 same opted-in nearest Git root selected by the Python adapters.
+
+## Completed directory replay
+
+On macOS ARM64, a bounded sample used the last 500 KB of each of 95 recent
+session files per runtime. Claude Stop summaries and Codex task completions
+provided session and checkout identities. Repeated identities were weighted
+by event count. The same isolated copies of registry and claim state were
+used for both release binaries, with synthetic Git roots, peer registrations
+and quiet mailbox locks. This measures history admission with Python absent
+from PATH, not historical live callback frequency or installed performance.
+
+| Runtime | Missing completed directory | Foreign running | Own unfinished | Other declines | Native before → after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Claude | 65 | 50 | 6 | 6 | 11/138 → 37/138 |
+| Codex | 53 | 56 | 2 | 2 | 11/124 → 15/124 |
+
+The first matching history condition labels each baseline decline. Of 118
+missing-directory cases, 88 still needed Python after further checks.
+For an isolated Codex active interruption preceded by one retired completed
+row, 12 alternating AB/BA pairs after warm-up gave median wall time
+428.3 ms before and 128.9 ms after. Each call started from identical
+registry bytes and ended interrupted. Timing excludes fixture setup.
 
 ## Active session verification
 
