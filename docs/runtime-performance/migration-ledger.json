@@ -1161,6 +1161,7 @@
     "scripts/agent_published_checkout.py",
     "scripts/agent_retire_archives.py",
     "scripts/agent_retire_delivery.py",
+    "scripts/agent_settled_draft.py",
     "scripts/agent_sub_run_recovery.py",
     "scripts/claude_hq_lead_command.py",
     "scripts/claude_process_guard.py",
