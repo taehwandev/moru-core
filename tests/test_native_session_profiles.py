@@ -78,7 +78,7 @@ def cases(project, base):
     yield "--goal-rollout-usage-probe rollout.jsonl review", {}
 
 
-@unittest.skipUnless(sys.platform == "darwin" and gate.BIN.is_file(), "needs macOS release launcher")
+@unittest.skipUnless(sys.platform == "darwin" and gate.BIN is not None, "needs a macOS launcher")
 class Profiles(unittest.TestCase):
     def test_entries(self):
         with tempfile.TemporaryDirectory() as folder:

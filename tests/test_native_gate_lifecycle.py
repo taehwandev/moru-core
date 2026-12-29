@@ -20,9 +20,15 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+from native_launcher_support import require_launcher_binary
+
 HOOK = ROOT / "scripts/agent-hook.py"
-BIN = Path(os.environ.get("MORU_TEST_NATIVE_LAUNCHER") or os.environ.get("MORU_GATE_BINARY")
-           or ROOT / ".moru/native-gate-target/release/moru-native-launcher").resolve()
+try:
+    BIN = require_launcher_binary("MORU_TEST_NATIVE_LAUNCHER" if os.environ.get("MORU_TEST_NATIVE_LAUNCHER")
+                                  else "MORU_GATE_BINARY")
+except unittest.SkipTest:
+    BIN = None
 SESSION = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 GATE = ["gate", "--gate-name", "tests", "--status", "SUCCESS", "--gate-evidence", "Parser examples passed",
         "--field", "check=python3 -m unittest tests.test_parser", "--field", "result=4 tests passed, exit 0"]
@@ -31,7 +37,7 @@ BATCH = ["gate-batch", "--gate-record", json.dumps({
     "fields": dict(item.split("=", 1) for item in GATE[8::2])})]
 
 
-@unittest.skipUnless(sys.platform == "darwin" and BIN.is_file(), "requires a macOS gate launcher")
+@unittest.skipUnless(sys.platform == "darwin" and BIN is not None, "requires a macOS gate launcher")
 class NativeGate(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

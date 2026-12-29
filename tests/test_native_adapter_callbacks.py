@@ -59,7 +59,7 @@ class AdapterCallbacks(unittest.TestCase):
 
     def snapshot(self):
         return {str(path.relative_to(self.base)): path.read_bytes()
-                for root in (self.agy, self.grok, self.project, self.base / "state")
+                for root in (self.agy, self.grok, self.project, self.base / "other", self.base / "state")
                 for path in root.rglob("*") if path.is_file()}
 
     def replay(self, adapter, event, payload, **env):
@@ -317,6 +317,44 @@ class AdapterCallbacks(unittest.TestCase):
         self.replay("agy-hook", "pre-invocation", self.step)
         self.replay("agy-hook", "pre-tool", self.command("moru-hook finish"))
 
+    def test_agy_shared_reader_parity(self):
+        from native_pretool_compounds import INSPECTIONS, INSPECTION_TRAPS
+
+        other = self.base / "other"
+        other.mkdir()
+        (self.project / "notes").write_text("here only")
+        (other / "src").mkdir()
+        (other / "src/notes").write_text("reader fixture")
+        (other / "linked").symlink_to(other / "src")
+        os.mkfifo(other / "fifo")
+
+        def case(text):
+            payload = self.command(text)
+            payload["workspacePaths"] = [str(other), str(self.project)]
+            return "agy-hook", "pre-tool", payload
+
+        # The first workspace has no notes file. A literal missing leaf is
+        # still a read, even when another workspace contains that name.
+        before = self.snapshot()
+        for text in ("cat notes", "head -c 3 notes", "tail -c 2 src/notes", "cat a+b",
+                     "cat ../project/notes", "cat ../project/missing",
+                     "git -C ../missing status", "git -C src log -1", *INSPECTIONS):
+            with self.subTest(text=text):
+                expected = self.invoke(*case(text), backend="python")
+                self.assertEqual((0, b'{"decision": "allow"}\n', b""), expected)
+                self.assertEqual(before, self.snapshot())
+                self.assertEqual(expected, self.invoke(*case(text), PATH=str(self.trap)))
+                self.assertEqual(before, self.snapshot())
+        self.assertFalse((self.base / "home/calls").exists())
+
+        for text in ("cat linked/notes", "cat fifo", "cat notes >out", "cat state.json",
+                     "head -c 3 linked/notes", "tail -c 2 fifo", "cat '+a'", "cat src/notes/child",
+                     "cat ../project/../notes", "git -C linked status",
+                     "git -C src/notes log -1", *INSPECTION_TRAPS):
+            with self.subTest(text=text):
+                self.replay(*case(text))
+                self.assertEqual(self.invoke(*case(text), backend="python"), self.invoke(*case(text)))
+
     def test_agy_command_replays_uncertain_or_effectful_requests_once(self):
         other = self.base / "other"
         other.mkdir()
@@ -326,7 +364,6 @@ class AdapterCallbacks(unittest.TestCase):
             self.command("pwd && touch notes"), self.command("pwd", IsDaemon=True),
             self.command("pwd", IsDaemon="false"), self.command("pwd", Cwd=str(other)),
             self.command(["pwd"]), {**self.command(), "hookEventName": "Stop"},
-            {**self.command("cat notes"), "workspacePaths": [str(other), str(self.project)]},
             {**self.command(), "workspacePaths": ["relative"]},
             {**self.command(), "conversationId": ""},
             encode(self.command()).ljust(128 * 1024 + 1),
