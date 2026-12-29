@@ -14,6 +14,71 @@ SUPERVISOR = "python3 tools/agent_shell_run.py start --name local -- "
 
 
 class BoundScope(unittest.TestCase):
+    def test_python_input_is_one_body_with_a_proven_terminator(self):
+        script = "python3 - <<'PY'\nprint(2)\nPY"
+        for runtime in edits.RUNTIMES:
+            g, flags = checkout(self, runtime, "linked")
+            for command in (script, 'python3 -B - <<"PY"\nprint(4 // 2)\nPY\nhead -2 file',
+                            script + "\nrg needle . | head"):
+                with self.subTest(runtime=runtime, command=command):
+                    g.effects(bash(g, command), **flags)
+            for command in (
+                script.replace("'PY'", "PY"), script.replace("'PY'", "'PY\""),
+                script.replace("<<", "<<-"), script.replace("python3", "sh"),
+                script.replace("python3", "python3 -x"), script.replace("2", "'//host'"),
+                script.replace("2", "'$HOME'"), script.replace("2", "'git push'"),
+                script.replace("2", "'.env'"), script.replace("2", "'a/escaped\\ name'"),
+                script.replace("2", "'codex exec work'"), script.replace("2", "'rm file'"),
+                script[:-1], script + " ", script + "\n" + script, script + "\nprobe out",
+                script + "\ngit push", script + "\nhead file > out", script + "\n. worker.sh",
+                script + "\ncat file\ncat file", script.replace("\nPY", "\n PY\nPY"),
+                script.replace("\nPY", "\\\nPY"), script.replace("\n", "\r\n"),
+            ):
+                with self.subTest(runtime=runtime, command=command):
+                    g.check_path(bash(g, command), **flags)
+            outside = g.base / "other"
+            edits.write(outside / ".agents/shared/worktree-policy.json", g.policy_data)
+            (g.project / "alias").symlink_to(outside)
+            for path in (outside, g.project / "alias"):
+                call = script.replace("print(2)", f"print('{path}/out')")
+                g.check_path(bash(g, call), **flags)
+            (g.project / "python3").symlink_to(g.launcher)
+            g.check_path(bash(g, script), **flags)
+
+    def test_pythonpath_is_an_unknown_effect_even_for_a_local_module(self):
+        prefix = "PYTHONPATH=scripts:tests python3 -B "
+        for runtime in edits.RUNTIMES:
+            g, flags = checkout(self, runtime, "active")
+            for suffix in ("scripts/report.py", "-W ignore scripts/report.py", "-m unittest test_gate"):
+                g.effects(bash(g, prefix + suffix), **flags)
+            for command in (
+                prefix + "scripts/report.py --output x", prefix + "-W error scripts/report.py",
+                prefix + "scripts/package-release.py", prefix + "scripts/report.py && git push",
+                prefix + "-m pytest test_gate", prefix + "-m unittest --unknown",
+                prefix.replace(" -B", "") + "-m unittest test_gate",
+                prefix.replace("scripts:tests", "external") + "scripts/report.py",
+            ):
+                with self.subTest(runtime=runtime, command=command):
+                    g.check_path(bash(g, command), **flags)
+            (g.project / "tests").symlink_to(g.base)
+            g.check_path(bash(g, prefix + "scripts/report.py"), **flags)
+            g.check_path(bash(g, SUPERVISOR + "env PYTHONPATH=tests:scripts python3 -m unittest test_x"),
+                         **flags)
+
+    def test_interpreter_forms_require_a_writable_nonleader_binding(self):
+        for runtime in edits.RUNTIMES:
+            for state in ("none", "read-only", "leader"):
+                g, flags = checkout(self, runtime, "none" if state == "none" else "active")
+                if state == "read-only":
+                    g.data["execution_mode"]["read_only"] = True
+                    edits.write(g.evidence, g.data)
+                if state == "leader":
+                    edits.write(g.state / "hq/owner.json", dict(
+                        schema=1, kind="leader", state="running", sessionId=edits.SESSION))
+                for command in ("python3 - <<'PY'\npass\nPY", SUPERVISOR + "python3 -m unittest test_x",
+                                "PYTHONPATH=scripts:tests python3 -B scripts/report.py"):
+                    g.check_path(bash(g, command), **flags)
+
     def test_stash_display_stays_a_listing(self):
         for runtime in edits.RUNTIMES:
             g, flags = checkout(self, runtime)

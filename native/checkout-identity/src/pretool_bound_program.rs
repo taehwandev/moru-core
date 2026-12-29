@@ -109,7 +109,22 @@ fn python(projects: &mut Projects, root: &Path, cwd: &Path, args: &[&str]) -> Op
 }
 
 pub(super) struct Program;
+fn import_roots(projects: &mut Projects, cwd: &Path) -> Option<()> {
+    for dir in ["scripts", "tests"] {
+        let path = projects.resolve(cwd, dir)?;
+        if path != cwd.join(dir) {
+            return None;
+        }
+        projects.directory(&path)?;
+    }
+    Some(())
+}
+
 impl Program {
+    pub(super) fn python_stdin(projects: &mut Projects, root: &Path) -> Option<()> {
+        executable(projects, root, "python3")
+    }
+
     // The runner does not classify the payload of an ordinary program as
     // another build. A Python script and a shell runner transport differ
     // here: only publication follows the latter's argv.
@@ -120,9 +135,38 @@ impl Program {
         argv: &[&str],
     ) -> Option<&'static str> {
         let (&program, args) = argv.split_first()?;
+        // PYTHONPATH is not an inert prefix. Python reports an unknown
+        // effect for the whole invocation, even if the script is a reader.
+        if let ["PYTHONPATH=scripts:tests", "python3", "-B", rest @ ..] = argv {
+            import_roots(projects, cwd)?;
+            executable(projects, root, "python3")?;
+            // The raw build guard requires a complete module invocation.
+            let script = match rest {
+                ["-m", "unittest", args @ ..] => {
+                    return super::words::targets(args).then_some("unknown")
+                }
+                [path] | ["-W", "ignore", path] => *path,
+                _ => return None,
+            };
+            if script.starts_with('-')
+                || !script.ends_with(".py")
+                || script.contains(".env")
+                || !script
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-/".contains(&b))
+            {
+                return None;
+            }
+            Words::publication(&["python3", script], 0)?;
+            python(projects, root, cwd, &[script])?;
+            return Some("unknown");
+        }
         executable(projects, root, program)?;
         match program {
             "python" | "python3" => {
+                if args.contains(&"-m") && args.iter().any(|s| s.starts_with("PYTHONPATH=")) {
+                    import_roots(projects, cwd)?;
+                }
                 Words::publication(argv, 0)?;
                 python(projects, root, cwd, args)?;
                 Some("unknown")
