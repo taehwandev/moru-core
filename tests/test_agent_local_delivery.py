@@ -76,6 +76,74 @@ class LocalFinishTests(fixtures.FinishBase):
         git(self.project, 'checkout', '-q', 'main')
         git(self.project, 'merge', '--ff-only', 'work')
 
+    def _landed_hq(self):
+        import agent_sub_run as sub
+        self.assertEqual(0, self.finish()[0])
+        self.project = self.project.resolve()
+        self.evidence = self.evidence.resolve()
+        self.commit()
+        git(self.project, 'commit', '--allow-empty', '-qm', 'follow-up')
+        self.integrate()
+        git(self.project, 'checkout', '-q', 'work')
+        tip = git(self.project, 'rev-parse', 'HEAD')
+        folder = self.project / '.moru/hq'
+        inbox = 'leadreq-one'
+        before, after = 'hqrun-first', 'hqrun-last'
+        core = self.evidence.parent.name
+        common = dict(origin='lead_sub', inboxId=inbox, workDir=str(self.project), approvedEffect='git_write')
+        def put(path, **data):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(data))
+        put(folder / 'runs' / before / 'status.json', **common, runId=before, state='failed', continuedBy=after,
+            coreRunId=core, coreEvidence=str(self.evidence), coreFinish=dict(verified=True, coreRunId=core))
+        put(folder / 'runs' / after / 'status.json', **common, runId=after, state='done', previousRunId=before,
+            verifiedTip=tip, closeout='finished')
+        put(self.evidence.with_name('finish.json'), verdict='passed', run_id=core, hq_run_id=before,
+            project=str(self.project), preflight_evidence=str(self.evidence))
+        done = folder / 'lead-inbox' / (inbox + '.done.json')
+        put(done, schema=1, id=inbox, state='done', deliveries=[
+            dict(runId=after, state='main-integrated', reviewedSha=tip, targetRepo=str(self.project))])
+        record = dict(branch='work', workDir=str(self.project), targetRepo=str(self.project))
+        def reconcile():
+            with patch.object(sub, '_checkout_receipt', return_value=([before, after], record)), \
+                    patch.object(sub, '_hq_checkout_matches', return_value=True), \
+                    patch('agent_checkout_usage.checkout_busy', return_value=False):
+                sub.reconcile_landed_delivery(self.project, before, self.project, 'work', tip)
+        return done, reconcile
+
+    def test_hq_observes_landed_prior_attempt_and_preserves_receipt_on_replay(self):
+        from agent_delivery_retention import DeliveryRetention
+        done, reconcile = self._landed_hq()
+        self.assertIn('publication.commit', DeliveryRetention.reason(self.project))
+        done_bytes = done.read_bytes()
+        done.unlink()
+        reconcile()
+        self.assertEqual(['pending', 'pending'], [i['state'] for i in self.receipt()['items']])
+        done.write_bytes(done_bytes)
+        reconcile()
+        self.assertEqual('', DeliveryRetention.reason(self.project))
+        receipt = self.receipt()
+        self.assertEqual(['observed', 'observed'], [i['state'] for i in receipt['items']])
+        reconcile()
+        self.assertEqual(receipt, self.receipt())
+        self.assertEqual(done_bytes, done.read_bytes())
+
+    def test_hq_refuses_foreign_finish_dirty_checkout_and_moved_main(self):
+        _, reconcile = self._landed_hq()
+        finish = self.evidence.with_name('finish.json')
+        original = finish.read_bytes()
+        finish.write_text(json.dumps({**json.loads(original), 'hq_run_id': 'hqrun-other'}))
+        reconcile()
+        finish.write_bytes(original)
+        scratch = self.project / 'untracked'
+        scratch.write_text('draft')
+        reconcile()
+        scratch.unlink()
+        git(self.project, 'update-ref', 'refs/heads/main', 'HEAD~1')
+        with self.assertRaises(RuntimeError):
+            reconcile()
+        self.assertEqual(['pending', 'pending'], [i['state'] for i in self.receipt()['items']])
+
     def test_finish_commit_then_integration_are_distinct_observed_outcomes(self):
         code, details = self.finish()
         self.assertEqual(0, code, details)

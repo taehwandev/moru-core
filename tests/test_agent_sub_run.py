@@ -1371,6 +1371,27 @@ class SubRunTests(unittest.TestCase):
         self.git(self.project, "merge", "--ff-only", branch)
         return work, branch
 
+    def test_retire_stale_run_only_when_clean_and_on_origin(self):
+        work, branch = self.local_main_checkout()
+        registry = work / ".moru/run-registry.json"
+        stale = {"state": "failed", "owner": {"pid": 99999999, "start_token": "gone"}}
+        registry.write_text(json.dumps({"runs": [stale]}))
+        self.assertFalse(sub.retire_finished_checkout(self.project, "hqrun-9")["worktreeRemoved"])
+        self.git(self.project, "update-ref", "refs/remotes/origin/main", "HEAD")
+        (work / "draft").touch()
+        self.assertFalse(sub.retire_finished_checkout(self.project, "hqrun-9")["worktreeRemoved"])
+        (work / "draft").unlink()
+        registry.write_text(json.dumps({"runs": [{"state": "running"}]}))
+        self.assertFalse(sub.retire_finished_checkout(self.project, "hqrun-9")["worktreeRemoved"])
+        for change in ({"hq_run_id": "hqrun-other"}, {"owner": None}, {"owner": {"pid": os.getpid()}}):
+            registry.write_text(json.dumps({"runs": [{**stale, **change}]}))
+            self.assertFalse(sub.retire_finished_checkout(self.project, "hqrun-9")["worktreeRemoved"])
+        registry.write_text(json.dumps({"runs": [stale]}))
+        result = sub.retire_finished_checkout(self.project, "hqrun-9")
+        self.assertTrue(result["worktreeRemoved"], result)
+        self.assertFalse(work.exists())
+        self.assertEqual("", self.git(self.project, "branch", "--list", branch))
+
     def test_retire_local_main_retries_only_after_release_with_current_receipt(self):
         work, branch = self.local_main_checkout()
         remote = self.git(self.project, "rev-parse", "origin/main")
