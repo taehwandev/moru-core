@@ -36,6 +36,27 @@ from support.native_probe_transport import callback_scope
 TEST = "pretool_process::edit::active_bash::tests::bound_scope_differential"
 
 
+def interpreter_cases(i, pick):
+    tag = "INPUT_" + str(i)
+    quote = pick(["'", '"'])
+    header = pick(["python3 -", "python3 -B -", "python3 -", "bash", "python3 -"])
+    end = pick([tag, tag, tag, tag + " ", tag, " " + tag])
+    body = pick(["print(3 // 2)", "pass", "print('~/repo/report')", "print('/tmp/note')",
+                 "print('git push')", "print('codex exec task')", "print('$HOME')", "print(3)"])
+    doc = f"{header} <<{quote}{tag}{quote}\n{body}\n{end}"
+    target = f"test_module_{i}"
+    runner = "python3 tools/agent_shell_run.py " + pick(["start --heavy", "run --passthrough", "start"])
+    runner += f" --name job-{i} -- "
+    module = "python3 -m unittest " + pick([target, f"discover -s tests -p {target}.py"])
+    wrapped = runner + pick(["", "env PYTHONPATH=tests:scripts ", ""]) + module
+    assigned = "PYTHONPATH=scripts:tests python3 -B " + pick([
+        "work/report.py", "-W ignore work/report.py", f"-m unittest {target}", "-m unittest --out x",
+        f"work/{target}.py", "work/report.py --config alt"])
+    return pick([doc, doc + "\nhead -2 file", doc + "\n. worker.sh", wrapped, assigned,
+                 wrapped + " && " + wrapped, assigned + " && git push",
+                 doc + "\n" + doc, wrapped + " && cargo test", module])
+
+
 def guard_cases(count, part):
     pick = random.Random(836128 + part).choice
     stages = ["git status", "cat skills/file", "echo skill", "rg skill .", "ls .", "head -2 notes",
@@ -44,7 +65,13 @@ def guard_cases(count, part):
               "command -v codex exec", "claude -p task", "echo . worker.sh", "echo source worker.sh",
               "echo $(kill 0)", "echo skill '", "bash -c 'pkill app'", "rg skills . worker.sh"]
     for i in range(count):
-        base = pick(["git diff -- skills/file", "rg skill .", "cat skills/file", "ls .", "echo skill"])
+        if i % 4 == 0:
+            yield interpreter_cases(i, pick)
+            continue
+        base = pick(["git diff -- skills/file", "rg skill .", "cat skills/file", "ls .", "echo skill",
+                     r"rg 'skill\.name' .", "rg 'name|cargo test' .", "echo 'file|xcodebuild'",
+                     r"df -h; rg 'skill\.name' .", r"which git && rg 'skill\.name' .",
+                     "echo 'file|codex exec'", "echo 'word|kill -9 0'", "rg 'name'|cargo test"])
         sep = pick(["; ", " && ", " || ", "\n", " | "])
         left, right = (base, pick(stages)) if i % 2 else (pick(stages), base)
         yield f"{left}{sep}{right} | head -{i + 1}"
@@ -65,6 +92,8 @@ def guards(binary, count, part):
         (g.project / "worker.sh").write_text("codex exec work\n")
         env = dict(environment(g.base), **flags)
         env.update(PWD=str(g.project), MORU_TEST_SCOPE_STREAM="1", MORU_LAUNCHER_BACKEND="python")
+        if part & 2:
+            env["MORU_TEST_ACTIVE"] = "1"
         stack.enter_context(patch.dict(os.environ, env, clear=True))
         stack.enter_context(callback_scope())
         stack.callback(os.chdir, Path.cwd())
@@ -151,7 +180,18 @@ def chains(count, part):
         path = pick(["work/file", "nested/file", "doc/file", "$HOME/repo/out", "../outside/file"])
         quote = pick(["'", '"'])
         script = f"python3 -c {quote}value = {i}\nprint(value){quote}"
-        other = pick([script, f"probe {path} {i}", f"probe {path} {i}"])
+        if i % 3 == 0:
+            first = interpreter_cases(i, pick)
+            second = pick(["head -2 file", "git push", "echo ok", "command -v pkill", "rg needle .",
+                           f"cat {path}", "cargo test", "git status", "probe result"])
+            yield first + ("\n" if "<<" in first else " && ") + second
+            continue
+        if i % 7 == 0:
+            yield pick([r"rg 'skill\.name' .", "rg 'file|cargo test' .", "echo 'file|go test'",
+                        "rg 'file' | cargo test", "command -v pkill"]) + f" | head -{i + 1}"
+            continue
+        other = pick([script, f"probe {path} {i}", f"probe {path} {i}",
+                      "PYTHONPATH=scripts:tests python3 -B work/report.py"])
         stage = pick(stages)
         sep = pick(["; ", " && ", " || ", "\n", " | "])
         yield other + sep + stage if i % 2 else stage + sep + other

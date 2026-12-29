@@ -60,10 +60,11 @@ impl PretoolProcess {
         // The gate inspects the original text even when the kind reader
         // would accept the entire sequence. Keep both Bash paths behind it.
         if guarded_command(command) {
-            return false;
+            return quoted_reader(command)
+                && edit::active_bash::quiet(launcher, &args[0], payload, command, true).is_some();
         }
         if !possible_reader(command) {
-            return edit::active_bash::quiet(launcher, &args[0], payload, command).is_some();
+            return edit::active_bash::quiet(launcher, &args[0], payload, command, false).is_some();
         }
         let Some(cwd) = payload.get("cwd").and_then(Value::as_str) else {
             return false;
@@ -105,7 +106,7 @@ impl PretoolProcess {
             return false;
         }
         let Some(executable) = crate::pretool_scope::read_sequence(command, &effective) else {
-            return edit::active_bash::quiet(launcher, &args[0], payload, command).is_some();
+            return edit::active_bash::quiet(launcher, &args[0], payload, command, false).is_some();
         };
         crate::pretool_guard::CallbackGuard::pretool_ready(launcher, &args[0], executable)
     }
@@ -129,13 +130,36 @@ fn guarded_command(command: &str) -> bool {
     let text = command.replace("\\\n", "").replace(['\'', '"', '\\'], "");
     (text.contains("kill")
         && (text.matches("kill").count() != command.matches("skill").count()
-            || !edit::active_bash::Words::direct_stages(command)))
+            || !edit::active_bash::Words::direct_stages(command, false)))
         || text
             .split(|c: char| c.is_whitespace() || ";&|(){}<>#".contains(c))
             .any(|word| matches!(basename(word), "claude" | "codex"))
-        || text
+        || (text
             .split([';', '&', '|', '(', ')', '\n', '<', '>'])
             .any(possible_build)
+            && !edit::active_bash::Words::module_arguments(command))
+}
+
+// The raw scan sees separators inside search patterns. The process and
+// build lexers preserve those quoted operands. Require both the stage proof
+// and the full reader check under a writable binding for this exception.
+fn quoted_reader(command: &str) -> bool {
+    if command.len() > 16384 || !command.contains(['\'', '"']) || worker_syntax(command) {
+        return false;
+    }
+    let text = command.replace(['\'', '"', '\\'], "");
+    text.matches("kill").count() == command.matches("skill").count()
+        && !text.contains("agent_sub_run.py")
+        && !text.contains(".env")
+        && !text
+            .split(|c: char| c.is_whitespace() || ";&|(){}<>#".contains(c))
+            .any(|w| {
+                matches!(
+                    basename(w),
+                    "claude" | "codex" | "agy" | "agy-real" | "grok"
+                )
+            })
+        && edit::active_bash::Words::direct_stages(command, true)
 }
 
 fn basename(word: &str) -> &str {

@@ -13,10 +13,67 @@ class PreReadGuards(unittest.TestCase):
             g.effects(bash(g, script), **flags)
             g.effects(bash(g, 'python3 -c "value = 1\nprint(value)" | head'), **flags)
             for command in (script + " && git push", 'python3 -c "value = 1\n$(kill 0)"',
-                            "python3 -c 'pass\n", "python3 - <<'PY'\npass\nPY", "probe 'first\nsecond'"):
+                            "python3 -c 'pass\n", "python3 - <<PY\npass\nPY", "probe 'first\nsecond'"):
                 g.check_path(bash(g, command), **flags)
             missing, flags = checkout(self, runtime, "none")
             missing.check_path(bash(missing, script), **flags)
+
+    def test_supervised_module_arguments(self):
+        supervisor = "python3 tools/agent_shell_run.py start --name local -- "
+        run = supervisor + "python3 -m unittest "
+        for runtime in edits.RUNTIMES:
+            g, flags = checkout(self, runtime, "active")
+            for command in (
+                run + "test_gate test_app", run + "discover -s tests",
+                run.replace("start", "run --passthrough") + "discover -s tests -p test_gate.py",
+                supervisor.replace("start", "start --heavy")
+                + "env PYTHONPATH=tests:scripts python3 -B -m unittest test_gate",
+                run + "test_a && " + run + "test_b",
+            ):
+                with self.subTest(runtime=runtime, command=command):
+                    g.effects(bash(g, command), **flags)
+            for command in (
+                run + "discover -s tests --output file", run + "test_gate && cargo test",
+                run + "test_gate && git push", run + "test_gate ; kill -9 0",
+                run.replace("--name", "--unknown") + "test_gate",
+                run.replace("unittest", "pytest") + "test_gate",
+                run.replace(" -- ", " ") + "test_gate", run + ".env",
+                supervisor + "env PATH=local python3 -m unittest test_gate",
+                run + "test_a && python3 -m unittest test_b",
+            ):
+                with self.subTest(runtime=runtime, command=command):
+                    g.check_path(bash(g, command), **flags)
+
+    def test_quoted_operands_and_actual_stage_boundaries(self):
+        pattern = r"rg 'skill\.name' ."
+        build = "rg 'file|cargo test' ."
+        for runtime in edits.RUNTIMES:
+            g, flags = checkout(self, runtime, "linked")
+            for command in (pattern, build, "df -h; " + pattern, "which git && " + pattern,
+                            'echo "file|cargo test" | head'):
+                with self.subTest(runtime=runtime, command=command):
+                    g.parity(bash(g, command), native=True, **flags)
+            for command in ("rg 'file'|cargo test", pattern + " | command -v pkill",
+                            pattern + " | command -v cargo test", pattern + " && k'ill' 0",
+                            pattern + " && codex exec work", pattern + " .env",
+                            pattern + " | bash", pattern + " && git push", pattern + " && rm file",
+                            pattern + " worker.sh", r"rg 'skill\.name .", r"rg 'kill\.name' ."):
+                with self.subTest(runtime=runtime, command=command):
+                    g.check_path(bash(g, command), **flags)
+            other = g.base / "foreign"
+            edits.write(other / ".agents/shared/worktree-policy.json", g.policy_data)
+            (g.project / "alias").symlink_to(other)
+            g.check_path(bash(g, pattern + " alias/file"), **flags)
+            missing, missing_flags = checkout(self, runtime, "none")
+            missing.check_path(bash(missing, pattern), **missing_flags)
+            g.data["execution_mode"]["read_only"] = True
+            edits.write(g.evidence, g.data)
+            g.check_path(bash(g, pattern), **flags)
+            g.data["execution_mode"]["read_only"] = False
+            edits.write(g.evidence, g.data)
+            edits.write(g.state / "hq/owner.json", dict(
+                schema=1, kind="leader", state="running", sessionId=edits.SESSION))
+            g.check_path(bash(g, pattern), **flags)
 
     def test_signal_substring_and_dot_before_a_separator(self):
         for runtime in edits.RUNTIMES:

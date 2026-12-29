@@ -55,6 +55,7 @@ pub(in super::super) fn quiet(
     alias: &OsStr,
     payload: &Value,
     command: &str,
+    guarded_read: bool,
 ) -> Option<()> {
     use crate::pretool_firewall::Firewall;
     if Firewall::enabled() && Firewall::secret_command(command) {
@@ -95,6 +96,28 @@ pub(in super::super) fn quiet(
         return None;
     }
     let global = global_state(runtime)?;
+    if guarded_read {
+        let inspect = || {
+            isolated(root)?.then_some(())?;
+            crate::pretool_scope::read_sequence(command, root)?;
+            let mut projects = operands::Projects::new(&global)?;
+            for word in Words::split(command)? {
+                if word.contains('/')
+                    || word.starts_with('~')
+                    || (!word.starts_with('-') && !word.contains('\\') && !Words::separator(&word))
+                {
+                    projects.operand(root, &word)?;
+                }
+            }
+            projects.roots.iter().all(|p| p == root).then_some(projects)
+        };
+        let initial = inspect()?;
+        CallbackGuard::root(launcher, "python3")?;
+        confirmed(root, runtime, session, || {
+            (inspect()? == initial).then_some(())
+        })?;
+        return Some(());
+    }
     let scope = scope::Scope::inspect(command, root, &global)?;
     if scope.kind == "read_only" || scope.projects.roots != [root] || !isolated(root)? {
         return None;
@@ -124,6 +147,22 @@ fn record(
     session: &str,
     recheck: impl FnOnce() -> Option<()>,
 ) -> Option<()> {
+    let _locks = confirmed(root, runtime, session, recheck)?;
+    // Bash never pays the file budget or an Edit checkpoint. From the
+    // first best-effort write onward replay is no longer possible.
+    let writes = Record::activity(root, global, session, root, false)?;
+    for write in writes {
+        write.apply();
+    }
+    Some(())
+}
+
+fn confirmed(
+    root: &Path,
+    runtime: &str,
+    session: &str,
+    recheck: impl FnOnce() -> Option<()>,
+) -> Option<(fs::File, fs::File)> {
     let claims = root.join(".moru/claims");
     let claim = {
         let _locks = locked(root)?;
@@ -141,13 +180,7 @@ fn record(
     if run::Admission::bash(root, runtime, session)? != claim {
         return None;
     }
-    // Bash never pays the file budget or an Edit checkpoint. From the
-    // first best-effort write onward replay is no longer possible.
-    let writes = Record::activity(root, global, session, root, false)?;
-    for write in writes {
-        write.apply();
-    }
-    Some(())
+    Some(_locks)
 }
 
 #[cfg(test)]
