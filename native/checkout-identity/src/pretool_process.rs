@@ -135,6 +135,7 @@ fn possible_reader(command: &str) -> bool {
         .unwrap_or_default();
     first.starts_with('#')
         || first.contains('=')
+        || (first == "for" && command.contains("\"$"))
         || matches!(first, "cd" | "pwd" | "git")
         || crate::pretool_files::FileQuery::READERS.contains(&first)
 }
