@@ -14,6 +14,41 @@ use sha2::{Digest, Sha256};
 use std::path::Path;
 
 impl Binding {
+    pub(super) fn owner_error(row: &Value, folder: &Path) -> std::io::Error {
+        let owner = &row["owner"];
+        let pid = owner["pid"].as_i64().unwrap_or_default() as i32;
+        let state = row["state"].as_str().unwrap_or("unknown");
+        let id = row["run_id"].as_str().unwrap_or_default();
+        let mut live = pid > 0
+            && (unsafe { libc::kill(pid, 0) } == 0
+                || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM));
+        #[cfg(target_os = "macos")]
+        if live {
+            if let Some((_, _, token)) = crate::darwin_process::DarwinParent::runtime_info(pid) {
+                live = owner["start_token"]
+                    .as_str()
+                    .is_none_or(|v| v.is_empty() || v == token);
+            }
+        }
+        let status = if pid < 1 {
+            format!("unrecorded (run_state={state})")
+        } else {
+            let label = if live { "alive" } else { "exited" };
+            format!("{label} (pid={pid}, run_state={state})")
+        };
+        let next = if live {
+            "wait for the live owner to finish or start a fresh run in a separate worktree"
+                .to_owned()
+        } else {
+            format!("start a fresh run with --continue-from {id}")
+        };
+        let ledger = folder.join("gate-evidence.json");
+        std::io::Error::other(format!(
+            "owner_changed at /run_id; owner_state={status}; ledger_path={}; next_action={next}",
+            ledger.display()
+        ))
+    }
+
     pub(super) fn ignored(project: &Path, folder: &Path) -> Option<bool> {
         let path = folder.join("continuation.json");
         Some(Git::git(project, &["check-ignore", "-q", "--", path.to_str()?], 128)?.1 == 0)

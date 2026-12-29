@@ -8,7 +8,7 @@ use std::{
     ffi::CString,
     fs::{self, File},
     io::{self, Write},
-    os::unix::fs::MetadataExt,
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     time::Instant,
 };
@@ -22,7 +22,7 @@ pub(super) struct Transaction {
     root: PathBuf,
     original: String,
     preflight: String,
-    expected_registry: String,
+    run: Value,
     registry: Option<String>,
     ledger: String,
     packet: Value,
@@ -122,6 +122,7 @@ impl Transaction {
             }
             ledger["entries"].as_array_mut()?.push(entry);
         }
+        let run = run.clone();
         let registry = if b.refresh {
             if pretty(registry.clone())? != current {
                 return None;
@@ -138,11 +139,10 @@ impl Transaction {
         let timings =
             Atomic::open_relative(&dir, c"timings.jsonl", libc::O_WRONLY | libc::O_APPEND)?;
         drop(probe);
-        let expected_registry = registry.clone().unwrap_or(current);
         Some(Self {
             output,
             next,
-            expected_registry,
+            run,
             original,
             preflight,
             project: project.into(),
@@ -193,38 +193,82 @@ impl Transaction {
         ])
     }
 
-    // Once a heartbeat or ledger could be visible, an intervening change
-    // terminates this invocation. No error here can select compatibility.
-    fn reclaim(&mut self, checkpoint: bool) -> io::Result<()> {
-        let state = self.project.join(".moru");
-        let busy = || io::Error::from(io::ErrorKind::WouldBlock);
-        self.locks.extend(Self::claim(&state).ok_or_else(busy)?);
-        if !checkpoint {
-            self.locks
-                .push(State::lock(&self.folder.join(".gate-evidence.json.lock")).ok_or_else(busy)?);
+    // Python state_lock uses blocking flock. Never fall back after publication.
+    fn wait(path: &Path) -> io::Result<File> {
+        let file = File::options()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)?;
+        if !file.metadata()?.is_file() {
+            return Err(io::ErrorKind::InvalidData.into());
         }
-        let expected = if checkpoint {
-            &self.ledger
-        } else {
-            &self.original
-        };
-        if Binding::read(&state.join("run-registry.json")).as_ref() != Some(&self.expected_registry)
-            || Binding::read(&self.folder.join("gate-evidence.json")).as_ref() != Some(expected)
-            || Binding::read(&self.folder.join("preflight.json")).as_ref() != Some(&self.preflight)
-            || Binding::read(&self.folder.join("continuation.json")).as_ref()
-                != Some(&self.packet.to_string())
-            || !Binding::ignored(&self.project, &self.folder).unwrap_or(false)
-            || self.dir.metadata()?.ino() != fs::symlink_metadata(&self.folder)?.ino()
+        file.lock()?;
+        Ok(file)
+    }
+
+    fn registry_snapshot(&mut self) -> io::Result<Value> {
+        let state = self.project.join(".moru");
+        self.locks
+            .push(Self::wait(&state.join(".state.lock.lock"))?);
+        self.locks
+            .push(Self::wait(&state.join(".run-registry.json.lock"))?);
+        if self.dir.metadata()?.ino() != fs::symlink_metadata(&self.folder)?.ino()
             || self.base.metadata()?.ino() != fs::symlink_metadata(&state)?.ino()
+            || Binding::read(&self.folder.join("preflight.json")).as_ref() != Some(&self.preflight)
         {
             return Err(io::Error::other("gate state changed during publication"));
         }
-        Ok(())
+        let raw =
+            Binding::read(&state.join("run-registry.json")).ok_or(io::ErrorKind::InvalidData)?;
+        Ok(serde_json::from_str(&raw)?)
+    }
+
+    fn ledger_claim(&mut self) -> io::Result<bool> {
+        let registry = self.registry_snapshot()?;
+        self.locks
+            .push(Self::wait(&self.folder.join(".gate-evidence.json.lock"))?);
+        let rows = registry["runs"]
+            .as_array()
+            .ok_or(io::ErrorKind::InvalidData)?;
+        let Some(row) = rows
+            .iter()
+            .rev()
+            .find(|r| r["evidence_key"] == self.run["evidence_key"])
+        else {
+            return Ok(false);
+        };
+        if Binding::read(&self.folder.join("gate-evidence.json")).as_ref() != Some(&self.original) {
+            return Err(io::Error::other("gate state changed during publication"));
+        }
+        Ok(row["run_id"] == self.run["run_id"]
+            && row["owner"] == self.run["owner"]
+            && matches!(
+                row["state"].as_str(),
+                Some("running" | "paused" | "resuming" | "failed" | "reconcile_required")
+            ))
+    }
+
+    fn owner(&mut self, opening: Option<&Value>) -> io::Result<Value> {
+        let registry = self.registry_snapshot()?;
+        let row = registry["runs"]
+            .as_array()
+            .and_then(|rows| rows.iter().find(|r| r["run_id"] == self.run["run_id"]))
+            .ok_or_else(|| io::Error::other("unknown_run at /run_id"))?;
+        if opening.is_some() && !matches!(row["state"].as_str(), Some("running" | "resuming")) {
+            return Err(io::Error::other("run_not_active at /run_id"));
+        }
+        if row["owner"] != self.run["owner"] {
+            return Err(Binding::owner_error(row, &self.folder));
+        }
+        if opening.is_some_and(|v| v != &row["resume_generation"]) {
+            return Err(io::Error::other("resume_generation_changed at /run_id"));
+        }
+        Ok(row["resume_generation"].clone())
     }
 
     pub fn commit(mut self, req: Request, start: Instant) -> i32 {
         match self.write(&req, start) {
-            Ok(()) => 0,
+            Ok(code) => code,
             Err(e) => {
                 eprintln!(
                     "gate lifecycle write failed at {}: {e}",
@@ -235,28 +279,68 @@ impl Transaction {
         }
     }
 
-    fn write(&mut self, req: &Request, start: Instant) -> io::Result<()> {
+    fn write(&mut self, req: &Request, start: Instant) -> io::Result<i32> {
+        let hook = if req.batch { "gate-batch" } else { "gate" };
+        let mut writable = true;
         if let Some(registry) = &self.registry {
             self.locks.pop();
             replace(&self.base, "run-registry.json", registry)?;
             self.locks.clear();
-            self.reclaim(false)?;
+            // Recheck the local-only boundary outside the shared registry locks.
+            if !Binding::ignored(&self.project, &self.folder).unwrap_or(false) {
+                return Err(io::Error::other("gate state changed during publication"));
+            }
+            writable = self.ledger_claim()?;
         }
-        replace(&self.dir, "gate-evidence.json", &self.ledger)?;
+        if writable {
+            replace(&self.dir, "gate-evidence.json", &self.ledger)?;
+        }
         self.locks.clear();
         let mut out = io::stdout().lock();
-        out.write_all(self.output.as_bytes())?;
-        self.locks.push(
-            State::lock(&self.folder.join(".checkpoint-transaction.lock"))
-                .ok_or(io::ErrorKind::WouldBlock)?,
-        );
+        if writable {
+            out.write_all(self.output.as_bytes())?;
+        } else {
+            writeln!(out, "FAIL {hook}\n- gate evidence ledger update failed: gate evidence write rejected: this run claim is not writable by the caller; either another live session owns it, the claim changed, or the run is already settled. A failed or reconcile_required run stays writable so its owner can record the missing gates and rerun finish.\n- invocation request: this call was rejected before any gate ran, so no checkpoint failed and there is nothing to repair. Do not run repair-verify; correct the reported argument and rerun the same hook")?;
+        }
+        let checkpoint = self.checkpoint(req, writable);
+        self.locks.clear();
+        match checkpoint {
+            Ok(()) => writeln!(out, "- continuation checkpoint: lifecycle recorded")?,
+            Err(e) => writeln!(
+                out,
+                "- continuation checkpoint: unavailable ({e}); lifecycle continues"
+            )?,
+        }
+        let stamp = Binding::now().ok_or(io::ErrorKind::InvalidData)?;
+        let elapsed = start.elapsed().as_millis();
+        let status = if writable { "SUCCESS" } else { "FAIL" };
+        let line=format!("{{\"hook\": \"{hook}\", \"recorded_at\": \"{stamp}\", \"status\": \"{status}\", \"timings\": {{\"hook_total\": {elapsed}}}}}\n");
+        self.timings.write_all(line.as_bytes())?;
+        Ok(i32::from(!writable))
+    }
+
+    fn checkpoint(&mut self, req: &Request, writable: bool) -> io::Result<()> {
+        let _transaction = Self::wait(&self.folder.join(".checkpoint-transaction.lock"))?;
+        let generation = self.owner(None)?;
+        self.locks.clear();
+        if !self.folder.join("continuation.json").try_exists()? {
+            return Err(io::Error::other("missing_packet at "));
+        }
         let drift = Binding::drift(
             &self.project,
             &self.root,
             &self.packet["drift"]["required_docs_sha256"],
         )
         .ok_or(io::ErrorKind::InvalidData)?;
-        self.reclaim(true)?;
+        self.owner(Some(&generation))?;
+        if Binding::read(&self.folder.join("continuation.json")).as_ref()
+            != Some(&self.packet.to_string())
+            || !Binding::ignored(&self.project, &self.folder).unwrap_or(false)
+        {
+            return Err(io::Error::other(
+                "checkpoint_generation_changed at /generation",
+            ));
+        }
         self.packet["drift"] = drift;
         self.packet["generation"] = json!(
             self.packet["generation"]
@@ -266,17 +350,19 @@ impl Transaction {
         );
         self.packet["updated_at"] = json!(Binding::now().ok_or(io::ErrorKind::InvalidData)?);
         self.packet["checkpoint"]["first_unfinished"] = json!(self.next);
-        if !req.batch {
+        if writable && !req.batch {
             self.packet["checkpoint"]["last_completed"] = json!(req.entries[0].0);
         }
         self.packet.sort_all_objects();
-        replace(&self.dir, "continuation.json", &self.packet.to_string())?;
-        self.locks.clear();
-        writeln!(out, "- continuation checkpoint: lifecycle recorded")?;
-        let hook = if req.batch { "gate-batch" } else { "gate" };
-        let stamp = Binding::now().ok_or(io::ErrorKind::InvalidData)?;
-        let elapsed = start.elapsed().as_millis();
-        let line=format!("{{\"hook\": \"{hook}\", \"recorded_at\": \"{stamp}\", \"status\": \"SUCCESS\", \"timings\": {{\"hook_total\": {elapsed}}}}}\n");
-        self.timings.write_all(line.as_bytes())
+        replace(&self.dir, "continuation.json", &self.packet.to_string()).map_err(|e| {
+            if let Some(n) = e.raw_os_error() {
+                io::Error::other(format!(
+                    "[Errno {n}] {}",
+                    e.to_string().split(" (os error").next().unwrap_or_default()
+                ))
+            } else {
+                e
+            }
+        })
     }
 }

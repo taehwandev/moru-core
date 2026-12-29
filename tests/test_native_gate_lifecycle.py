@@ -1,4 +1,6 @@
 """Compare the native gate launcher with a real temporary Python run."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 import fcntl
 import hashlib
 import json
@@ -9,7 +11,7 @@ import signal
 import stat
 from datetime import datetime, timedelta, timezone
 from statistics import median
-from time import perf_counter
+from time import perf_counter, sleep
 from pathlib import Path
 import shutil
 import subprocess
@@ -276,6 +278,122 @@ class NativeGate(unittest.TestCase):
                 self.declined()
         (self.project / "drift.txt").write_text("unobserved work")
         self.declined()
+
+    def test_publication_windows(self):
+        # Queue behind the initial native lock holder during its Git capture.
+        # Python refreshes before capture, so observe the heartbeat directly.
+        marker = self.project.parent / "capture"
+        git = Path(self.path) / "git"
+        wrapper = git.with_suffix(".sh")
+        wrapper.write_text(f'#!/bin/sh\ncase " $* " in *" rev-parse "*|*" status "*) : > "{marker}";; esac\n'
+                           f'exec "{git.resolve()}" "$@"\n')
+        wrapper.chmod(0o700)
+        wrapper.replace(git)
+        for window in ("heartbeat", "ledger", "checkpoint"):
+            actions = ["peer", "state", "registry", "gate", "checkpoint", "superseded", "resumed", "owner"]
+            if window == "ledger":
+                actions.append("missing")
+            for action in actions:
+                with self.subTest(window=window, action=action):
+                    expected = self.race(window, action, marker, False)
+                    actual = self.race(window, action, marker, True)
+                    self.assertEqual(expected[:3], actual[:3])
+                    self.assertEqual(expected[3].keys(), actual[3].keys())
+                    for path, data in expected[3].items():
+                        self.assertEqual(data, actual[3][path], str(path))
+
+    def race(self, window, action, marker, native):
+        self.restore()
+        marker.unlink(missing_ok=True)
+        registry = self.state / "run-registry.json"
+        ledger = self.run_dir / "gate-evidence.json"
+        locks = dict(state=self.state / ".state.lock.lock", registry=self.state / ".run-registry.json.lock",
+                     gate=self.run_dir / ".gate-evidence.json.lock", checkpoint=self.run_dir / ".checkpoint-transaction.lock")
+        data = json.loads(registry.read_bytes())
+        row = data["runs"][0]
+        row["updated_at"] = (datetime.now(timezone.utc) - timedelta(minutes=2)).isoformat()
+        data["runs"].insert(0, dict(row, run_id="b" * 32, evidence_key="d" * 64))
+        registry.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
+        initial, original = registry.stat().st_ino, ledger.stat().st_ino
+
+        def peer():
+            end = perf_counter() + 8
+
+            def wait_until(condition):
+                while not condition():
+                    self.assertLess(perf_counter(), end)
+                    sleep(.001)
+
+            with ExitStack() as stack:
+                def hold(name):
+                    handle = stack.enter_context(locks[name].open("rb"))
+                    fcntl.flock(handle, fcntl.LOCK_EX)
+                    return handle
+
+                if native:
+                    wait_until(marker.exists)
+                else:
+                    wait_until(lambda: registry.stat().st_ino != initial)
+                if window == "heartbeat":
+                    barrier = hold("checkpoint" if action == "checkpoint" else "state")
+                    wait_until(lambda: registry.stat().st_ino != initial)
+                    self.assertEqual(ledger.stat().st_ino, original)
+                else:
+                    checkpoint = hold("checkpoint")
+                    wait_until(lambda: ledger.stat().st_ino != original)
+                    if action == "missing":
+                        (self.run_dir / "continuation.json").rename(self.run_dir / "previous.json")
+                        return
+                    if window == "checkpoint":
+                        checkpoint.close()
+                        # Python can also invoke Git for its gate summary before
+                        # entering the checkpoint. Only observe capture inside it.
+                        def transaction_started():
+                            with locks["checkpoint"].open("rb") as probe:
+                                try:
+                                    fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                                except BlockingIOError:
+                                    return True
+                            return False
+
+                        wait_until(transaction_started)
+                        marker.unlink(missing_ok=True)
+                        wait_until(marker.exists)
+                if action in locks:
+                    if not (action in ("state", "checkpoint") and window == "heartbeat" or
+                            action == "checkpoint" and window == "ledger"):
+                        hold(action)
+                    if window == "heartbeat" and action not in ("state", "checkpoint"):
+                        barrier.close()
+                    if window == "ledger" and action != "checkpoint":
+                        checkpoint.close()
+                    sleep(.4)
+                    return
+                hold("registry")
+                current = json.loads(registry.read_bytes())
+                own = current["runs"][1]
+                if action == "peer":
+                    current["runs"][0]["updated_at"] = "2026-12-29T00:00:00+00:00"
+                elif action == "superseded":
+                    own["state"] = "cancelled"
+                elif action == "owner":
+                    own["owner"]["pid"] = 99999999
+                else:
+                    own["resume_generation"] += 1
+                tmp = registry.with_suffix(".tmp")
+                tmp.write_text(json.dumps(current, indent=2, sort_keys=True) + "\n")
+                tmp.replace(registry)
+
+        head = [BIN, self.launcher] if native else [sys.executable, HOOK]
+        with ThreadPoolExecutor(1) as pool:
+            update = pool.submit(peer)
+            result = subprocess.run([*head, *GATE, "--rules", ROOT, "--project", self.project],
+                                    cwd=self.project, env={**self.env, "PATH": self.path if native else self.path + ":" + self.env["PATH"]},
+                                    capture_output=True, text=True, timeout=20)
+            update.result()
+        if action == "peer":
+            self.assertEqual(json.loads(registry.read_bytes())["runs"][0]["updated_at"], "2026-12-29T00:00:00+00:00")
+        return result.returncode, result.stdout, result.stderr, self.snapshot(True)
 
     def test_no_replay_after_heartbeat(self):
         registry = self.state / "run-registry.json"
