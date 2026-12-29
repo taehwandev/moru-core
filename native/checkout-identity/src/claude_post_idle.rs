@@ -5,7 +5,7 @@
 //! verification: locked session parity, refusal before effects and failed interpreter.
 #[path = "claude_post_failed.rs"]
 mod failed;
-use super::{bound_run, project_root};
+use super::{bound_run, project_root, target::direct_edit};
 use crate::{callback_state::LocalState, python_json::Value, stop_state::StopState};
 use std::{fs, path::Path};
 
@@ -129,29 +129,6 @@ fn marker_history(state: &Path, payload: &Value) -> Option<bool> {
             "rs" | "py" | "ts" | "tsx" | "js" | "jsx" | "swift" | "kt" | "go" | "md" | "txt"
         ))
     .then_some(false)
-}
-
-// The lexical and resolved target must both select the cwd checkout.
-// Never infer ownership of a missing file, an alias or a nested checkout.
-fn direct_edit(payload: &Value, cwd: &Path, root: &Path) -> Option<()> {
-    let input = payload.get("tool_input")?.as_object()?;
-    let path = Path::new(input.get("file_path")?.as_str()?);
-    if input.contains_key("notebook_path")
-        || payload.get("tool_use_id")?.as_str()?.is_empty()
-        || cwd.as_os_str() != root.as_os_str()
-        || !path.is_absolute()
-        || path
-            .strip_prefix(root)
-            .ok()?
-            .iter()
-            .any(|v| v == ".git" || v == ".moru")
-        || !path.is_file()
-        || path.canonicalize().ok()?.as_os_str() != path.as_os_str()
-        || project_root(path.parent()?)? != root
-    {
-        return None;
-    }
-    Some(())
 }
 
 #[cfg(test)]

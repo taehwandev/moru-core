@@ -2,8 +2,12 @@
 //! forbidden imports: command execution, lifecycle transitions, test attestation;
 //! callers/tests: quiet_hook_process, test_native_claude_post;
 //! verification: Python-free non-test callbacks, byte-identical state and pre-effect replay.
+#[path = "claude_post_active.rs"]
+mod active;
 #[path = "claude_post_idle.rs"]
 mod idle;
+#[path = "claude_post_target.rs"]
+mod target;
 use crate::{
     atomic_sibling::AtomicSibling, callback_state::LocalState, discovery_fs::DiscoveryFs,
     pending_publication_receipt::PendingPublicationReceipt as Artifact, python_json::PythonJson,
@@ -46,11 +50,14 @@ pub(super) fn observe(raw: &[u8], sources_current: impl FnOnce() -> bool) -> Opt
         return sources_current().then_some(true);
     }
     let session = payload["session_id"].as_str()?;
-    if session.is_empty()
-        || env::var_os("MORU_WORKER_EVIDENCE").is_some()
-        || env::var_os("MORU_SUB_RUN_EVIDENCE").is_some()
-    {
+    if session.is_empty() || env::var_os("MORU_WORKER_EVIDENCE").is_some() {
         return None;
+    }
+    if env::var_os("MORU_SUB_RUN_EVIDENCE").is_some() {
+        return match tool {
+            "Edit" | "Write" => active::close(&payload, session, sources_current),
+            _ => None,
+        };
     }
     if matches!(tool, "Edit" | "Write") {
         return idle::unbound(&payload, session, sources_current);

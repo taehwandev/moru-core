@@ -6,14 +6,15 @@ type: ai-generated
 
 # Edit callbacks for one active run
 
-## Decision before implementation
+## Ownership
 
-Keep both Claude checkpoint transitions in Python. A new pending packet must
+Keep the Claude opening checkpoint in Python. A new pending packet must
 have a published baseline. After publishing that file, the Python store opens
 the private run directory and checks Git ignore again. Moving that check ahead
 of the first write loses an observation. Replaying after it fails would repeat
 effects. The Stop writer interrupts a settled run and cannot implement this
-transaction. Codex patch admission has no checkpoint transition and can reuse
+transaction. A single adopted Claude post can finish all reads before its
+first write. Codex patch admission has no checkpoint transition and can reuse
 the edit gate when every target belongs to one proven checkout.
 
 ## Inputs and refusal boundary
@@ -141,11 +142,115 @@ streams empty. The gate never applies a patch.
   `local_boundary_unavailable` counts as unavailable storage. The adapter
   blocks other checkpoint refusals and bound pre exceptions. Post observes
   without blocking. A newer orphan baseline cannot
-  authorize a close. Keep `claude_post_tool.rs` out of edit reconciliation.
-  A future writer needs process-death checks at every effect, including
-  intermediate sibling writes and unlink, with exact recovery comparisons.
+  authorize a close. Explicit reconciliation stays in Python.
+
+## Adopted edit callbacks
+
+Both fast paths require an already adopted, generation-one sub-run on Darwin.
+Match the exact canonical cwd, runtime, session, preflight, binding marker,
+owner receipt, live ancestor PID and birth token. Require a born loose branch,
+ordinary files, no sparse or nested checkout, no unresolved handoff and no
+foreign path claims. Check actual Git and state files again across the reads.
+Missing, busy or redirected locks and unsupported shapes replay the full event
+before output or writes. No handoff, registry update or denial is native here.
+
+* `claude_post_active.rs` accepts a single matching pending Edit or Write,
+  including failure notifications. Resolve under project then registry locks.
+  Check the adoption lock and packet ignore, take the transaction lock and
+  repeat the locked proof. Under that transaction read both fresh ignores,
+  the private predecessor and its baseline. Require a canonical v1 packet
+  with simple work, the exact binding digest, relative target and tool digest.
+  Check the ordered gates and latest results. Clear the last pending operation
+  and add only a changed declared target. A second operation, nonempty
+  verification or remaining work, rename, deletion, unproven filename or
+  unsupported status requires Python.
+* Keep the same nine Git processes, or twelve with a distinct rules checkout.
+  Bracket the immutable-OID diff and the rules snapshot with fresh porcelain
+  and Trace2 root checks. Use optional locks off and disable automatic index
+  refresh on diff. A stat-only rescan can otherwise rewrite the Git index
+  during a decline. Require the scan count to match tracked worktree changes.
+  Reread the ignored baseline and recapture dirty state. Reacquire project
+  then registry, recheck the predecessor and repeat the ignore lookup after
+  opening the private directory. Read the selected claim again after the last
+  Git call. Reject changes to the target, Git metadata, ledger or packet.
+  Publish in the order above, with no replay after exclusive sibling creation.
+* `pretool_edit_adopted.rs` extends Codex patch admission under the existing
+  project and registry locks. Try the owner and transaction locks without
+  waiting in reverse order. With settled delivery, inspect up to 8 MiB of
+  quiet transcript tail. An unanswered boundary is safe only with an empty
+  before list. Recheck the claim and every target immediately before delivery
+  or activity effects. Codex has no paired post-edit hook.
 
 ## Measurement and interruption checks
+
+### Own running session at 37298a8c
+
+On macOS ARM64, screen up to 200 recent local session logs per runtime,
+cap each checkout at 60 calls, deduplicate and match live registry sessions.
+Exclude dynamic or ambiguous patch expressions. Freeze the selected IDs by
+digest. Bind copies to temporary linked worktrees and isolated homes. Reuse
+the tool inputs with relocated targets, current matching records and a local
+test owner. Reconstruct one pending operation per direct Claude target with
+Python, controlled before/after bytes and a separate rules checkout. These
+are replays, not a reconstruction of historical file contents.
+
+At baseline the sub-run evidence override was the first replay for all
+100 pre and 83 post callbacks. Ordinary matched fixture medians in ms over
+12 iterations include instrumentation. Lock time measures flock waits.
+Startup estimates launcher, interpreter entry and shutdown outside the
+instrumented Python interval. Python imports and other logic are in total.
+
+| Call | Count | Total | Git processes | Git | Locks | SHA-256 | Startup |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Edit pre | 66 | 513.42 | 10 | 167.04 | 0.066 | 0.143 | 55.71 |
+| Edit post | 66 | 513.55 | 12 | 179.41 | 0.032 | 0.110 | 58.36 |
+| Write pre | 17 | 501.86 | 10 | 150.18 | 0.073 | 0.133 | 54.06 |
+| Write post | 17 | 504.93 | 12 | 166.83 | 0.034 | 0.098 | 52.34 |
+| apply_patch pre | 17 | 296.65 | 0 | 0 | 0.035 | 0.037 | 48.88 |
+
+Weighting those ordinary costs by frequency gives 47.46 s before and
+42.48 s after. The larger pool improved by only 6 of 100 calls. Claude
+opening still has the post-publication check above. For Codex, four
+targets were nonordinary, three had empty hunks and four lacked settled
+delivery. Within Claude the post side had the higher estimated cost.
+
+Alternate the old and new release launchers, restore identical state and
+check native completion with a failing interpreter. For each completion
+compare the original Python exit code, both streams, bytes and modes at
+the same clock instant. There were zero differences. Medians in ms below
+cover the completed pairs. The baseline completed none in Rust.
+
+| Call | Rust / total | Wall before | Wall after | CPU before | CPU after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Edit post | 60 / 66 | 492.66 | 245.35 | 484.57 | 211.33 |
+| Write post | 9 / 17 | 521.66 | 235.99 | 504.54 | 221.35 |
+| Claude post | 69 / 83 | 494.57 | 243.86 | 486.01 | 212.26 |
+| Codex patch pre | 6 / 17 | 279.36 | 27.12 | 271.22 | 24.42 |
+
+Ten Claude targets were outside the project and two in project state.
+Two other declines were transient. Both completed on repeat. Keep the
+original denominator and timings. The exact cause was not captured.
+
+As a separate warm-cache control in a primary checkout, use the unmodified
+interpreter path and 18 alternating pairs per callback. Claude post wall
+fell from 192.18 to 137.63 ms and CPU from 168.95 to 98.57 ms. Codex patch
+wall fell from 111.05 to 23.88 ms and CPU from 104.57 to 21.42 ms.
+
+Shuffle generated operations with seeds 37298 through 37301 in primary and
+linked checkouts. Compare 36 closes including stat-only Python refreshes and
+16 patches, with eight peer or repeat controls. Separately inject one of nine
+peer changes just after each of the nine Git reads. Change the target, HEAD,
+ref, Git index, ignore file, running state, owner receipt, sidecar or packet.
+All 81 declined before writing. Updating unrelated completed history at the
+last read still allowed the native close.
+
+In a disposable instrumented copy, terminate after packet sibling creation,
+write, fsync, rename, directory sync and baseline removal. For Codex stop
+after words creation, write and rename, activity directory creation, open
+and truncation, project index directory creation, open and append. Compare
+interrupted bytes and modes and retry through Python. All 15 states matched,
+including the leftover baseline after replacement and before unlink. No
+installed or Linux acceptance.
 
 ### Earlier unbound observations with a surviving edit marker
 

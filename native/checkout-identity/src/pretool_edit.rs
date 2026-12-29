@@ -3,6 +3,8 @@
 //! verification: generated launcher parity and failing Python on PATH.
 #[path = "pretool_active_bash.rs"]
 pub(super) mod active_bash;
+#[path = "pretool_edit_adopted.rs"]
+mod adopted;
 #[path = "pretool_edit_delivery.rs"]
 pub(super) mod delivery;
 #[path = "pretool_edit_patch.rs"]
@@ -28,6 +30,9 @@ pub(super) fn quiet(launcher: &OsStr, alias: &OsStr, payload: &Value) -> Option<
     let root = Path::new(payload.get("cwd")?.as_str()?);
     let session = payload.get("session_id")?.as_str()?;
     let event = payload.get("hook_event_name");
+    let tool = payload.get("tool_name")?.as_str()?;
+    let patch = matches!(tool, "apply_patch" | "ApplyPatch");
+    let subrun = patch && runtime == "codex" && env::var_os("MORU_SUB_RUN_EVIDENCE").is_some();
     let firewall = Firewall::enabled();
     if root.canonicalize().ok()?.as_os_str() != root.as_os_str()
         || session.len() > 128
@@ -42,13 +47,16 @@ pub(super) fn quiet(launcher: &OsStr, alias: &OsStr, payload: &Value) -> Option<
                     key.as_ref(),
                     "MORU_SCOPE_FIREWALL" | "MORU_OWNED_SCOPE" | "MORU_FORBIDDEN_SCOPE"
                 );
-            !scoped && OVERRIDES.split_whitespace().any(|k| key.starts_with(k))
+            let binding = subrun
+                && matches!(
+                    key.as_ref(),
+                    "MORU_SUB_RUN_EVIDENCE" | "MORU_SUB_RUN_SESSION_ID"
+                );
+            !binding && !scoped && OVERRIDES.split_whitespace().any(|k| key.starts_with(k))
         })
     {
         return None;
     }
-    let tool = payload.get("tool_name")?.as_str()?;
-    let patch = matches!(tool, "apply_patch" | "ApplyPatch");
     let (names, added) = if patch {
         let parsed = patch::Targets::parse(payload)?;
         (parsed.names, parsed.added)
@@ -117,7 +125,13 @@ pub(super) fn quiet(launcher: &OsStr, alias: &OsStr, payload: &Value) -> Option<
         }
     }
     // Last compatibility decision. Never replay after committing any record.
-    delivery::settled(&dir, payload, core)?;
+    let claim;
+    if subrun {
+        claim = adopted::Claim::hold(root, &dir, session, &targets, added)?;
+        claim.deliver(&dir, payload, core)?;
+    } else {
+        delivery::settled(&dir, payload, core)?;
+    }
     for write in writes {
         write.apply();
     }
