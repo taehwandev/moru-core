@@ -2,7 +2,7 @@
 //! forbidden imports: execution, filesystem, authority; callers/tests: bound Bash, test_native_pretool_bound;
 //! verification: bash_invocation differential, quoted separators, malformed input.
 use crate::literal_args::LiteralArgs;
-pub(super) struct Words;
+pub(in crate::pretool_process) struct Words;
 
 fn push(words: &mut Vec<String>, word: &mut String) -> Option<()> {
     if word.is_empty() {
@@ -18,6 +18,22 @@ fn push(words: &mut Vec<String>, word: &mut String) -> Option<()> {
 }
 
 impl Words {
+    // The process guard recurses into shells, opaque wrappers and substitutions.
+    // Prove every stage starts with a direct program and shlex cannot fail.
+    pub(in crate::pretool_process) fn direct_stages(command: &str) -> bool {
+        const DIRECT: &str = "git rg sed cat grep cd pwd echo printf wc ls head tail sort nl find \
+                              awk python3 jq diff test true date stat uname du cut tr";
+        !command.contains('\\')
+            && Self::split(command).is_some_and(|tokens| {
+                tokens.iter().all(|s| !s.contains('\n'))
+                    && tokens.split(|s| Self::separator(s)).all(|stage| {
+                        stage.first().is_some_and(|head| {
+                            DIRECT.split_ascii_whitespace().any(|name| name == head)
+                        })
+                    })
+            })
+    }
+
     pub(super) fn split(text: &str) -> Option<Vec<String>> {
         for tail in text.split("${").skip(1) {
             let (name, _) = tail.split_once('}')?;
@@ -68,12 +84,15 @@ impl Words {
                 }
                 '\'' | '"' => {
                     let start = word.len();
+                    // shlex preserves embedded newlines in a quoted script.
+                    // Keep it one operand for the ordinary path and owner checks.
+                    let script = word.is_empty() && words == ["python3", "-c"];
                     loop {
                         let x = chars.next()?;
                         if c == x {
                             break;
                         }
-                        if x == '\n' || (x == '\\' && c == '"') {
+                        if (x == '\n' && !script) || (x == '\\' && c == '"') {
                             return None;
                         }
                         word.push(x);

@@ -22,6 +22,8 @@ mod scope;
 #[path = "pretool_shell_words.rs"]
 mod words;
 
+pub(in super::super) use words::Words;
+
 fn global_state(runtime: &str) -> Option<PathBuf> {
     if env::var_os("MORU_PRETOOL_RUNTIME").is_some_and(|v| v != runtime)
         || env::vars_os().any(|(key, _)| {

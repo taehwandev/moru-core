@@ -3,6 +3,33 @@ use super::*;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
+#[test]
+fn guard_differential() {
+    use crate::pretool_process as gate;
+    use std::io::BufRead;
+    if env::var_os("MORU_TEST_SCOPE_STREAM").is_none() {
+        return;
+    }
+    let root = env::current_dir().unwrap();
+    for line in std::io::stdin().lock().lines() {
+        let (cmd, denied): (String, bool) = serde_json::from_str(&line.unwrap()).unwrap();
+        let admitted = !gate::guarded_command(&cmd)
+            && !gate::worker_syntax(&cmd)
+            && !gate::possible_leader(&root)
+            && crate::pretool_scope::read_sequence(&cmd, &root).is_some();
+        println!(
+            "guard {}",
+            if !admitted {
+                "-"
+            } else if denied {
+                "!"
+            } else {
+                "+"
+            }
+        );
+    }
+}
+
 // No command, operand or path is written to the log even on mismatch.
 #[test]
 fn bound_scope_differential() {

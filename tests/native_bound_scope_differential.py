@@ -16,6 +16,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
@@ -28,10 +29,69 @@ import claude_pretool_cli_worker
 import claude_pretool_gate as gate
 import claude_pretool_publication as publication
 import claude_process_guard
+import moru_project_leader
 import moru_visible_workers
 from support.native_probe_transport import callback_scope
 
 TEST = "pretool_process::edit::active_bash::tests::bound_scope_differential"
+
+
+def guard_cases(count, part):
+    pick = random.Random(836128 + part).choice
+    stages = ["git status", "cat skills/file", "echo skill", "rg skill .", "ls .", "head -2 notes",
+              "command -v pkill", "k'ill' -9 0", "kill -9 -1", "killall app", "xargs kill",
+              "eval 'pkill app'", "command -V cargo test", "python3 -m pytest", "env make",
+              "command -v codex exec", "claude -p task", "echo . worker.sh", "echo source worker.sh",
+              "echo $(kill 0)", "echo skill '", "bash -c 'pkill app'", "rg skills . worker.sh"]
+    for i in range(count):
+        base = pick(["git diff -- skills/file", "rg skill .", "cat skills/file", "ls .", "echo skill"])
+        sep = pick(["; ", " && ", " || ", "\n", " | "])
+        left, right = (base, pick(stages)) if i % 2 else (pick(stages), base)
+        yield f"{left}{sep}{right} | head -{i + 1}"
+
+
+def guards(binary, count, part):
+    from test_native_pretool_nonread import checkout, edits
+
+    runtime = ("claude", "codex")[part % 2]
+    leader = bool(part & 4)
+    case = unittest.TestCase()
+    with contextlib.ExitStack() as stack:
+        stack.callback(case.doCleanups)
+        g, flags = checkout(case, runtime, "active" if part & 2 else "none")
+        if leader:
+            edits.write(g.state / "hq/owner.json", dict(
+                schema=1, kind="leader", state="running", sessionId=edits.SESSION))
+        (g.project / "worker.sh").write_text("codex exec work\n")
+        env = dict(environment(g.base), **flags)
+        env.update(PWD=str(g.project), MORU_TEST_SCOPE_STREAM="1", MORU_LAUNCHER_BACKEND="python")
+        stack.enter_context(patch.dict(os.environ, env, clear=True))
+        stack.enter_context(callback_scope())
+        stack.callback(os.chdir, Path.cwd())
+        os.chdir(g.project)
+        rows = []
+        for cmd in guard_cases(count, part):
+            event = request(g.project, cmd)
+            body = event["tool_input"]
+            try:
+                decisions = (claude_process_guard.unsafe_termination(cmd),
+                             agent_build_guard.shell_kind(cmd),
+                             claude_pretool_cli_worker.foreground_cli_worker_denial(event),
+                             moru_visible_workers.denial("Bash", body, env, cwd=g.project),
+                             moru_project_leader.denial("Bash", body, env, g.project))
+                deny = any(decisions)
+            except (OSError, ValueError, RuntimeError):
+                deny = True
+            rows.append(json.dumps([cmd, deny]))
+        name = TEST.rsplit("::", 1)[0] + "::guard_differential"
+        with binary.open("rb") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            result = subprocess.run([binary, "--exact", name, "--nocapture", "--test-threads=1"],
+                                    input="\n".join(rows) + "\n", text=True, capture_output=True, check=True)
+        stats = collections.Counter(line.split("guard ")[-1] for line in result.stdout.splitlines()
+                                    if "guard " in line)
+        print(part, count, dict(stats), flush=True)
+        return int(stats["+"] + stats["-"] != count or bool(stats["+"]) == leader)
 
 
 def layout(base):
@@ -78,6 +138,23 @@ def generated(base, count, part):
         arg = choose([path, "--out=" + path, "cat '" + path + "'", "q=" + path, "arg:" + path])
         yield (choose(chains) + choose(programs) + " " + shlex.quote(arg) +
                " " + choose(["--flag", "data", "--id", "한글"]) + str(i % 47) + choose(tails))
+
+
+def chains(count, part):
+    pick = random.Random(914740 + part).choice
+    stages = ["git rev-list --count main..HEAD", "git merge-base --is-ancestor main HEAD",
+              "git ls-files --stage", "git ls-tree -r --name-only HEAD", "git ls-files --out=log",
+              "git stash list --format=%gd", "git push", "sed -n '1,9p'", "sed -n 1,9p work/report.py",
+              "sed -n 1,5p doc/file", "sed -n '1,2w out'", "sed -n 2,5p -i file", "echo skill",
+              "command -v pkill", "rg skill .", "cat skills/file", "python3 -m pytest"]
+    for i in range(count):
+        path = pick(["work/file", "nested/file", "doc/file", "$HOME/repo/out", "../outside/file"])
+        quote = pick(["'", '"'])
+        script = f"python3 -c {quote}value = {i}\nprint(value){quote}"
+        other = pick([script, f"probe {path} {i}", f"probe {path} {i}"])
+        stage = pick(stages)
+        sep = pick(["; ", " && ", " || ", "\n", " | "])
+        yield other + sep + stage if i % 2 else stage + sep + other
 
 
 def sample(path, base, part, parts):
@@ -135,14 +212,20 @@ def main():
     parser.add_argument("--parts", type=int, default=3)
     parser.add_argument("--count", type=int, default=80000)
     parser.add_argument("--sample", type=Path)
+    parser.add_argument("--guards", action="store_true", help="parts 0-7 select alias, run and leader")
+    parser.add_argument("--chains", action="store_true")
     args = parser.parse_args()
     binary = args.binary.resolve()
+    if args.guards:
+        return guards(binary, args.count, args.part)
     previous = Path.cwd()
     with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
         base = Path(tmp).resolve()
         root = layout(base)
         stream = sample(args.sample.resolve(), base, args.part, args.parts) if args.sample else \
             generated(base, args.count, args.part)
+        if args.chains:
+            stream = chains(args.count, args.part)
         env = environment(base)
         env.update(profile("claude-hook-app", root, "synthetic-pretool"), TMPDIR=str(base / "tmp"),
                    OTHER=str(base / "outside"), PWD=str(root), MORU_TEST_SCOPE_STREAM="1")

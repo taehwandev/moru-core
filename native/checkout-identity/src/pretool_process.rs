@@ -127,7 +127,9 @@ fn guarded_command(command: &str) -> bool {
     // Same necessary condition as unsafe_termination. Check CLI names
     // across all word boundaries, including braces in the worker lexer.
     let text = command.replace("\\\n", "").replace(['\'', '"', '\\'], "");
-    text.contains("kill")
+    (text.contains("kill")
+        && (text.matches("kill").count() != command.matches("skill").count()
+            || !edit::active_bash::Words::direct_stages(command)))
         || text
             .split(|c: char| c.is_whitespace() || ";&|(){}<>#".contains(c))
             .any(|word| matches!(basename(word), "claude" | "codex"))
@@ -233,11 +235,22 @@ fn worker_syntax(command: &str) -> bool {
     }
     // In injected mode moru_visible_workers inspects script files even when
     // the shell name is an argument, e.g. "echo sh input.sh".
-    env::var_os("MORU_HARNESS_MODE").is_some_and(|mode| mode == "injected")
-        && command.split_whitespace().any(|word| {
-            matches!(
-                word.rsplit('/').next(),
-                Some("sh" | "bash" | "dash" | "zsh" | "source" | ".")
-            )
-        })
+    if !env::var_os("MORU_HARNESS_MODE").is_some_and(|mode| mode == "injected") {
+        return false;
+    }
+    let mut words = command.split_whitespace().peekable();
+    while let Some(word) = words.next() {
+        // _SCRIPT_RUN requires a filename after the dot. Whitespace may
+        // include a newline, but a pipe or command separator ends the match.
+        if word == "." && words.peek().is_none_or(|s| s.starts_with([';', '|', '&'])) {
+            continue;
+        }
+        if matches!(
+            word.rsplit('/').next(),
+            Some("sh" | "bash" | "dash" | "zsh" | "source" | ".")
+        ) {
+            return true;
+        }
+    }
+    false
 }
