@@ -18,23 +18,30 @@ fn digest(text: &str) -> String {
 // terminal transition must not invalidate an unrelated live admission.
 #[derive(PartialEq)]
 pub(super) struct Admission {
-    directory: PathBuf,
+    pub(super) directory: PathBuf,
     claim: Value,
     evidence: String,
 }
 
 impl Admission {
     // Both existing registry locks are held by the caller through the final path check.
-    pub(super) fn edit(root: &Path, runtime: &str, session: &str, patch: bool) -> Option<PathBuf> {
+    pub(super) fn edit(root: &Path, runtime: &str, session: &str, patch: bool) -> Option<Self> {
         let registry = registry(root)?;
-        let (run, history) = registry["runs"].as_array()?.split_last()?;
+        let rows = registry["runs"].as_array()?;
+        if patch && cfg!(target_os = "macos") && std::env::var_os("MORU_SUB_RUN_EVIDENCE").is_none()
+        {
+            let run =
+                super::adopted::identity::Identity::interactive(root, rows, runtime, session)?;
+            return validated(root, runtime, session, true, run);
+        }
+        let (run, history) = rows.split_last()?;
         if history.iter().any(|r| {
             !matches!(r["state"].as_str(), Some("completed" | "cancelled"))
                 || r["evidence_key"] == run["evidence_key"]
         }) {
             return None;
         }
-        Some(validated(root, runtime, session, patch, run)?.directory)
+        validated(root, runtime, session, patch, run)
     }
 
     // Use the same canonical evidence matcher as registered_session_matches.
@@ -92,9 +99,17 @@ fn validated(
     run: &Value,
 ) -> Option<Admission> {
     let state = root.join(".moru");
-    let generation = u64::from(
-        patch && runtime == "codex" && std::env::var_os("MORU_SUB_RUN_EVIDENCE").is_some(),
-    );
+    let generation = if patch && runtime == "codex" {
+        if std::env::var_os("MORU_SUB_RUN_EVIDENCE").is_some() {
+            1
+        } else if cfg!(target_os = "macos") {
+            run["resume_generation"].as_u64()?
+        } else {
+            0
+        }
+    } else {
+        0
+    };
     let id = run.get("run_id")?.as_str()?;
     let relative = format!(".moru/runs/{id}/preflight.json");
     if run["state"] != "running"

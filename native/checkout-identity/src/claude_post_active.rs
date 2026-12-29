@@ -1,4 +1,4 @@
-//! owner: active single-operation Claude edit close; allowed imports: local locks, edit proof, Git snapshots, packet and atomic files;
+//! owner: active Claude edit close; allowed imports: local locks, edit proof, Git snapshots, packet and atomic files;
 //! forbidden imports: admission, resume, registry updates, Python after publication;
 //! callers/tests: Claude post observer, test_native_claude_active;
 //! verification: packet and recovery comparisons with Python under matching claims.
@@ -79,52 +79,79 @@ fn private(p: &Path, max: u64) -> Option<String> {
     State::read(p, max)
 }
 
-fn publish(dir: File, temp: &CString, mut file: File, bytes: &[u8]) {
+fn publish(dir: &File, temp: &CString, mut file: File, bytes: &[u8], baseline: bool) -> bool {
     let fd = dir.as_raw_fd();
-    // A failed close is silent and leaves the baseline for reconciliation.
-    let ok = file.write_all(bytes).and_then(|_| file.sync_all()).is_ok();
+    let target = if baseline {
+        c".mutation-baseline.json"
+    } else {
+        c"continuation.json"
+    };
+    // Match os.fsync for the packet and directory. On Darwin sync_all can
+    // request a full device flush through fcntl instead.
+    let ok = file.write_all(bytes).is_ok()
+        && (baseline || unsafe { libc::fsync(file.as_raw_fd()) } == 0);
     drop(file);
-    if !ok || unsafe { libc::renameat(fd, temp.as_ptr(), fd, c"continuation.json".as_ptr()) } != 0 {
-        unsafe { libc::unlinkat(fd, temp.as_ptr(), 0) };
-        return;
+    if ok && baseline {
+        unsafe { libc::fchmodat(fd, temp.as_ptr(), 0o600, libc::AT_SYMLINK_NOFOLLOW) };
     }
-    let _ = dir.sync_all();
-    unsafe { libc::unlinkat(fd, c".mutation-baseline.json".as_ptr(), 0) };
+    if !ok || unsafe { libc::renameat(fd, temp.as_ptr(), fd, target.as_ptr()) } != 0 {
+        unsafe { libc::unlinkat(fd, temp.as_ptr(), 0) };
+        return false;
+    }
+    if !baseline {
+        unsafe { libc::fsync(fd) };
+    }
+    true
 }
 
 #[cfg(target_os = "macos")]
-fn sibling() -> Option<CString> {
+fn sibling(name: &str) -> Option<CString> {
     let mut uuid = [0u8; 16];
     unsafe {
         libc::arc4random_buf(uuid.as_mut_ptr().cast(), 16);
     }
     uuid[6] = uuid[6] & 15 | 64;
     uuid[8] = uuid[8] & 63 | 128;
-    CString::new(format!(
-        ".continuation.json.{:032x}.tmp",
-        u128::from_be_bytes(uuid)
-    ))
-    .ok()
+    CString::new(format!("{name}.{:032x}.tmp", u128::from_be_bytes(uuid))).ok()
 }
 #[cfg(not(target_os = "macos"))]
-fn sibling() -> Option<CString> {
+fn sibling(_: &str) -> Option<CString> {
     None
+}
+
+fn adopted_dir(
+    root: &Path,
+    session: &str,
+    evidence: &std::ffi::OsStr,
+) -> Option<std::path::PathBuf> {
+    let id = env::var("MORU_CORE_RUN_ID").ok()?;
+    if !hex(&id, 32) || env::var("MORU_SUB_RUN_SESSION_ID").ok()? != session {
+        return None;
+    }
+    let dir = root.join(".moru/runs").join(id);
+    (evidence == dir.join("preflight.json").as_os_str()).then_some(dir)
 }
 
 pub(super) fn close(event: &Event, session: &str, current: impl FnOnce() -> bool) -> Option<bool> {
     let cwd = Path::new(event.get("cwd")?.as_str()?);
     let root = super::project_root(cwd)?;
-    let id = env::var("MORU_CORE_RUN_ID").ok()?;
-    let dir = root.join(".moru/runs").join(&id);
-    if !hex(&id, 32)
+    let adopted = env::var_os("MORU_SUB_RUN_EVIDENCE");
+    let dir = if let Some(evidence) = &adopted {
+        adopted_dir(&root, session, evidence)?
+    } else {
+        match super::bound_run(&root, session)? {
+            Some(dir) => dir,
+            None => return super::idle::unbound(event, session, current),
+        }
+    };
+    let id = dir.file_name()?.to_str()?;
+    if !hex(id, 32)
         || session.len() > 128
         || !session
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
         || cwd.as_os_str() != root.as_os_str()
         || env::current_dir().ok()? != root
-        || env::var("MORU_SUB_RUN_SESSION_ID").ok()? != session
-        || env::var_os("MORU_SUB_RUN_EVIDENCE")? != dir.join("preflight.json").as_os_str()
         || env::vars_os().any(|(key, _)| {
             matches!(
                 key.to_str(),
@@ -142,7 +169,11 @@ pub(super) fn close(event: &Event, session: &str, current: impl FnOnce() -> bool
         let _pair = locks(&root)?;
         Claim::read(&root, &dir, session, event)?
     };
-    let _adopt = lock(&dir.join(".sub-run-owner.claim.lock"))?;
+    let _adopt = if adopted.is_some() {
+        Some(lock(&dir.join(".sub-run-owner.claim.lock"))?)
+    } else {
+        None
+    };
     Snapshot::ignored(&root, &file)?;
     let _transaction = lock(&dir.join(".checkpoint-transaction.lock"))?;
     {
@@ -155,7 +186,22 @@ pub(super) fn close(event: &Event, session: &str, current: impl FnOnce() -> bool
     let raw = private(&file, 24576)?;
     let target = Path::new(event.get("tool_input")?.get("file_path")?.as_str()?);
     let relative = target.strip_prefix(&root).ok()?.to_str()?;
-    let close = packet::Close::parse(&raw, &opening.pre, &id, event, relative)?;
+    let close = packet::Close::parse(&raw, &opening.pre, id, event, relative)?;
+    let targets = close
+        .paths
+        .iter()
+        .map(|name| root.join(name))
+        .collect::<Vec<_>>();
+    let observe = || {
+        targets
+            .iter()
+            .map(|p| {
+                State::safe_path(&root, p)?;
+                Identity::stamp(p)
+            })
+            .collect::<Option<Vec<_>>>()
+    };
+    let stamps = observe()?;
     let baseline = private(&sidecar, 2097152)?;
     let (snapshot, shared) = Snapshot::pair(&root, &opening.rules)?;
     if snapshot.facts["head"] != opening.head.oid.trim_end()
@@ -165,17 +211,21 @@ pub(super) fn close(event: &Event, session: &str, current: impl FnOnce() -> bool
     }
     Identity::single(&ledger)?;
     let gates = State::read(&ledger, 1048576)?;
-    let out = close.finish(&baseline, &snapshot, shared, &opening.pre, &gates)?;
-    Snapshot::ignored(&root, &sidecar)?;
-    if private(&sidecar, 2097152)? != baseline {
-        return None;
-    }
+    let (out, kept) = close.finish(&baseline, &snapshot, shared, &opening.pre, &gates)?;
+    let check_baseline = || {
+        Snapshot::ignored(&root, &sidecar)?;
+        (private(&sidecar, 2097152)? == baseline).then_some(())
+    };
+    check_baseline()?;
     snapshot.confirm(&root)?;
+    if kept.is_some() {
+        check_baseline()?;
+    }
     let _pair = locks(&root)?;
     if opening != Claim::read(&root, &dir, session, event)? {
         return None;
     }
-    Snapshot::ignored_set(&root, &dir, false)?;
+    Snapshot::ignored_set(&root, &dir, kept.is_some())?;
     if private(&file, 24576)? != raw {
         return None;
     }
@@ -184,28 +234,67 @@ pub(super) fn close(event: &Event, session: &str, current: impl FnOnce() -> bool
     if m.mode() & 0o777 != 0o700 || m.uid() != unsafe { libc::geteuid() } {
         return None;
     }
-    Snapshot::ignored_set(&root, &dir, false)?;
-    let tmp = sibling()?;
+    let stable = |expected: Option<&str>| {
+        let end = fs::symlink_metadata(&dir).ok()?;
+        (end.dev() == m.dev()
+            && end.ino() == m.ino()
+            && end.mode() == m.mode()
+            && end.uid() == m.uid()
+            && private(&sidecar, 2097152)? == expected.unwrap_or(&baseline)
+            && private(&file, 24576)? == raw
+            && State::read(&ledger, 1048576)? == gates
+            && observe()? == stamps
+            && opening == Claim::read(&root, &dir, session, event)?)
+        .then_some(())
+    };
+    install(&root, &dir, directory, out, kept, stable)
+}
+
+fn install(
+    root: &Path,
+    dir: &Path,
+    mut directory: File,
+    out: String,
+    kept: Option<String>,
+    stable: impl Fn(Option<&str>) -> Option<()>,
+) -> Option<bool> {
+    let tmp = sibling(".continuation.json")?;
     absent(&dir.join(tmp.to_str().ok()?))?;
-    let end = fs::symlink_metadata(&dir).ok()?;
-    if end.dev() != m.dev()
-        || end.ino() != m.ino()
-        || private(&sidecar, 2097152)? != baseline
-        || private(&file, 24576)? != raw
-        || State::read(&ledger, 1048576)? != gates
-        || opening != Claim::read(&root, &dir, session, event)?
-    {
-        return None;
+    let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL;
+    if let Some(text) = &kept {
+        let name = sibling(".mutation-baseline.json")?;
+        stable(None)?;
+        let temp = Fs::open_relative(&directory, &name, flags)?;
+        // Python reopens the directory and asks Git again *after* replacing
+        // the baseline. A failure leaves a newer orphan, never a replay.
+        if !publish(&directory, &name, temp, text.as_bytes(), true) {
+            return Some(true);
+        }
+        let Some(reopened) = Fs::open_directory(dir) else {
+            return Some(true);
+        };
+        directory = reopened;
+        if Snapshot::ignored_set(root, dir, false)
+            .and_then(|_| stable(Some(text)))
+            .is_none()
+        {
+            return Some(true);
+        }
+    } else {
+        Snapshot::ignored_set(root, dir, false)?;
+        stable(None)?;
     }
-    // An exclusive create failure has no effect. Nothing below a successful
-    // open may decline to the backend, including a failed sync or rename.
-    let temp = Fs::open_relative_with_mode(
-        &directory,
-        &tmp,
-        libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL,
-        0o600,
-    )
-    .ok()?;
-    publish(directory, &tmp, temp, out.as_bytes());
+    let Ok(temp) = Fs::open_relative_with_mode(&directory, &tmp, flags, 0o600) else {
+        return kept.map(|_| true);
+    };
+    if publish(&directory, &tmp, temp, out.as_bytes(), false) && kept.is_none() {
+        unsafe {
+            libc::unlinkat(
+                directory.as_raw_fd(),
+                c".mutation-baseline.json".as_ptr(),
+                0,
+            )
+        };
+    }
     Some(true)
 }
