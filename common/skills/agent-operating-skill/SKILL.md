@@ -13,15 +13,13 @@ type: ai-generated
 1. Keep outcome, target and authority; no unrequested redesign. Read instructions,
    required_docs (in full, not a range) and safety/check dependencies. Resolve
    isolation/branch before the first edit, not at commit/PR; reuse a bound worktree.
-2. Start unresolved in-scope decisions at the owner/nearest test and adjacent
-   sections/pages sharing the same thesis or state flow. Expand for
-   missing/conflicting evidence, applicable rules or failures. Empty searches
-   need a new lead.
-3. Optional reads/tools must answer a decision. Reuse unchanged reads and
-   compaction takeaways; read only new/changed/lost guidance. Deduplicate paths.
-   Links, spare budget, catalogs, tools, platform names and graph neighbors
-   select nothing alone. Stop at the answering entrypoint; report excess
-   selection, never waive it.
+2. For open in-scope decisions, start at the owner/nearest test and adjacent
+   pages sharing thesis or flow. Expand for gaps, conflicts, rules or failures.
+   Empty searches need a new lead.
+3. Optional reads/tools must answer a decision. Reuse reads and compaction
+   takeaways. Dedupe new/changed/lost guidance by path. Links, budget,
+   catalogs, tools, platforms and graph neighbors alone never select. Stop at
+   the answer. Report excess selection, never waive it.
 4. Judge readiness from epistemic state, never prompt keywords: execute settled
    work directly (including coupled in-scope consistency fixes, and Draft-First
    human prose on `writing`/`editorial`, started by you even if the route
@@ -33,6 +31,9 @@ type: ai-generated
    defect fixes may commit and push to `main` unasked (AGENTS.md Failure And
    Recovery). Unchanged pointers need no edit.
 5. Stop after the full outcome/checks, not a done subset; extra checks need evidence.
+
+For causal or decision analysis, consult
+[research](../../../workflows/skills/planning-research/SKILL.md).
 
 ## Live Session Continuity
 
