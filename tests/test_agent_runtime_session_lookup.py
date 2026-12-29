@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import _moru_test_support  # Make scripts importable in isolated discovery.
 import agent_runtime_session as runtime
 from support.native_probe_transport import NativeProbe
 
@@ -40,6 +41,66 @@ class RegisteredEvidenceLookupTests(unittest.TestCase):
         for record in data["runs"]:
             change(record)
         path.write_text(json.dumps(data))
+
+    def start_matches(self):
+        return runtime._session_runs_in(
+            self.project, runtime.SUPERSEDABLE_RUN_STATES, **self.session)
+
+    def test_start_discovery_preserves_order_peers_generation_and_missing_files(self):
+        paths = [self.add_run(f"runs/{i:032x}/preflight.json")[0] for i in reversed(range(6))]
+        paths[1].write_text("{")
+        paths[2].write_text(json.dumps({"runtime_session": dict(self.session, session_id="peer")}))
+        paths[3].write_text(json.dumps({"runtime_session": dict(self.session, resume_generation=2)}))
+        paths[4].unlink()
+        for i in range(100, 500):
+            (paths[0].parents[1] / f"{i:032x}").mkdir()
+        with patch.object(runtime, "_start_evidence_paths", return_value=None):
+            expected = self.start_matches()
+        self.assertEqual([paths[5], paths[0]], [path for path, _ in expected])
+        with patch.object(runtime.os, "walk", side_effect=AssertionError("recursive discovery")):
+            self.assertEqual(expected, self.start_matches())
+            paths[4].write_bytes(paths[0].read_bytes())
+            self.assertEqual(3, len(self.start_matches()))
+
+    def test_start_falls_back_for_redirects_and_custom_claims(self):
+        path, _ = self.add_run("runs/" + "a" * 32 + "/preflight.json")
+        target = path.rename(path.with_name("redirect"))
+        path.symlink_to(target)
+        with patch.object(runtime.os, "walk", wraps=os.walk) as walk:
+            self.assertEqual([], self.start_matches())
+            walk.assert_called()
+        custom, _ = self.add_run("custom/preflight.json")
+        self.assertEqual([custom], [p for p, _ in self.start_matches()])
+
+    def test_start_rechecks_session_evidence_after_path_discovery(self):
+        path, _ = self.add_run("runs/" + "a" * 32 + "/preflight.json")
+        discover = runtime._start_evidence_paths
+
+        def replace(project, bindings):
+            found = discover(project, bindings)
+            self.assertEqual((path,), found)
+            path.write_text(json.dumps({"runtime_session": dict(self.session, session_id="peer")}))
+            return found
+
+        with patch.object(runtime, "_start_evidence_paths", replace):
+            self.assertEqual([], self.start_matches())
+
+    def test_start_cannot_cancel_a_generation_replaced_during_discovery(self):
+        path, _ = self.add_run("runs/" + "b" * 32 + "/preflight.json")
+        discover = runtime._start_evidence_paths
+
+        def resume(project, bindings):
+            found = discover(project, bindings)
+            self.assertEqual((path,), found)
+            self.update_records(lambda record: record.update(resume_generation=1))
+            return found
+
+        with patch.object(runtime, "_start_evidence_paths", resume):
+            self.assertEqual([], runtime._settle_session_runs_in(
+                self.project, frozenset(), runtime.SUPERSEDABLE_RUN_STATES,
+                superseded_by="c" * 32, **self.session))
+        record = json.loads(registry_path(self.project).read_text())["runs"][0]
+        self.assertEqual(("running", 1), (record["state"], record["resume_generation"]))
 
     def test_owned_lookup_uses_only_exact_owned_claims(self):
         own, own_id = self.add_run("runs/" + "a" * 32 + "/preflight.json",
