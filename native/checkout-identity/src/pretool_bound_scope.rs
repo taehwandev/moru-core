@@ -129,6 +129,9 @@ fn discard(
 
 impl Scope {
     pub(super) fn inspect(command: &str, root: &Path, global: &Path) -> Option<Self> {
+        if command.contains("<<") {
+            return Self::heredoc(command, root, global);
+        }
         let words = Words::split(command)?;
         workers(command, &words)?;
         if command.contains('$') && words.iter().any(|s| s.contains("agent_shell_run.py")) {
@@ -202,6 +205,102 @@ impl Scope {
             command_cwd,
             simple,
             kind,
+        })
+    }
+
+    // Python keeps interpreter input intact. Its multiline lexer returns
+    // no argv, so command_effect is unknown and ownership uses raw paths.
+    fn heredoc(command: &str, root: &Path, global: &Path) -> Option<Self> {
+        let (header, rest) = command.split_once('\n')?;
+        let (consumer, delimiter) = header.split_once("<<")?;
+        if !matches!(
+            consumer.trim_end_matches([' ', '\t']),
+            "python3 -" | "python3 -B -"
+        ) || rest.contains("<<")
+            || command.contains(['$', '`', '\u{2028}', '\u{2029}'])
+            || command
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
+            || command.contains("\\\n")
+        {
+            return None;
+        }
+        let quoted = delimiter.trim_matches([' ', '\t']);
+        let quote = quoted.chars().next()?;
+        let tag = quoted.strip_prefix(quote)?.strip_suffix(quote)?;
+        if !matches!(quote, '\'' | '"')
+            || !tag.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            || !tag.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        {
+            return None;
+        }
+        let mut lines = rest.split('\n');
+        let end = lines.find(|line| line.trim() == tag)?;
+        if end != tag {
+            return None;
+        }
+        // A following line is a separate shell program. Admit only one
+        // complete read sequence, never another body or an opaque suffix.
+        let tail = lines
+            .filter(|line| !line.trim_matches([' ', '\t']).is_empty())
+            .collect::<Vec<_>>();
+        match tail.as_slice() {
+            [] => {}
+            [line] if !line.contains(['<', '>']) && !super::super::super::worker_syntax(line) => {
+                crate::pretool_scope::read_sequence(line, root)?;
+            }
+            _ => return None,
+        }
+        workers(command, &[])?;
+        let normalized = command.replace(['\'', '"', '\\'], "");
+        if [
+            "agent_shell_run.py",
+            "agent_sub_run.py",
+            "agent-hook.py",
+            "moru-hook",
+            ".env",
+            "subprocess",
+            "os.system",
+            "retire-",
+            "rmtree",
+        ]
+        .iter()
+        .any(|s| normalized.contains(s))
+            || command
+                .split(|c: char| !c.is_alphanumeric() && c != '_')
+                .any(|word| {
+                    matches!(
+                        word,
+                        "push"
+                            | "publish"
+                            | "release"
+                            | "deploy"
+                            | "upload"
+                            | "tag"
+                            | "eval"
+                            | "merge"
+                            | "gh"
+                            | "xargs"
+                            | "rm"
+                            | "remove"
+                            | "unlink"
+                            | "rmdir"
+                            | "delete"
+                    )
+                })
+        {
+            return None;
+        }
+        let mut projects = Projects::new(global)?;
+        Program::python_stdin(&mut projects, root)?;
+        projects.directory(root)?;
+        projects.raw(root, command)?;
+        Some(Self {
+            projects,
+            effective: root.to_owned(),
+            command_cwd: root.to_owned(),
+            simple: false,
+            kind: "unknown",
         })
     }
 }

@@ -379,6 +379,56 @@ comparisons, 58,748 matched and 141,252 replayed. With
 `--sample SAMPLE --parts 1`, 758 matched and 1,016 replayed.
 Neither scope run had a mismatch.
 
+### Additional bound Bash coverage after `2437cfdd`
+
+Reuse the frozen window, order, aliases and remapped homes above. On local
+macOS ARM64 the release completed 933 of 1,774 in each layout, up from
+872 (49.15% to 52.59%, +3.44 percentage points). All 61 gains were silent
+in Python. No earlier completion regressed. All 57 denials and the note
+replayed. The commands stayed inert and only counts were retained.
+
+| Rule, ranked by additional completions | Calls | Conditions |
+| --- | ---: | --- |
+| Quoted reader operands | 24 | Account for every signal substring, prove direct stage heads and recheck the full reader grammar. Revalidate the writable binding without recording activity. |
+| Single Python input body | 21 | Require a quoted identifier, literal terminator and Python stdin. Allow at most one following checked read line. |
+| Fixed Python import path and script | 9 | Resolve both import roots. Require bytecode suppression, optional warning suppression and one checked script. |
+| Supervised unit tests | 5 | Verify the runner options, delimiter, optional environment and literal test targets or discovery arguments. |
+| Unit tests with the fixed import path | 2 | Verify the bytecode flag precedes the module flag on the outer interpreter. |
+
+The raw guard runs first. The build check inspects the outer interpreter's
+first arguments. A runner payload still goes through publication checks.
+Python treats the import assignment as an unknown effect. It also leaves
+interpreter heredocs intact, with no parsed argv. For that case inspect
+absolute and home paths before and after quote removal. Both unknown effects
+require writable admission and the usual activity records. Ambiguous paths,
+other owners, delivery, worker, publication, removal, secret, read-only and
+leader cases still replay.
+
+Of the previous 902 replays, 844 were silent. Keep the previous decline
+cohorts fixed when counting overlapping signals. In 12 raw and 8 worker
+cases the earlier change had already cleared that check and a later check
+declined. The breakdown below uses categories only.
+
+| Previous cohort | Silent | Deciding words or forms |
+| --- | ---: | --- |
+| Raw guard | 216 | Literal skill 71, build or test stem 32, Codex 21, Python module 20, Node 15, later check 12, time 9, exec 7, xcodebuild and Claude 6 each, signal and npm 4 each, next, cargo and swift 2 each, npx, bash and go 1 each |
+| Other program | 152 | Launcher 44 (15 gate batches, 6 each start, gate, review and checkpoint, 2 each finish and pending publication, 1 other), other executable path 29, assignments 22 including 9 Python import paths, ffmpeg 10, copy and for 8 each, narrow and other literals 5 each, while and VibeGuard 4 each, gh 3, curl, adb and xargs 2 each, plutil, xcrun, mv and command 1 each |
+| Heredoc | 89 | Direct Python 44, cat and wrapped Python 10 each, directory prefix 9, other 6, multiple bodies 5, bytecode flag 3, assignment 2 |
+| Python | 35 | Shell runner 31, other script 4 |
+| Descriptor | 34 | Standard error duplicated onto standard output 34 |
+| Worker | 30 | Dot with operand 19, later check 8, sh, bash and source 1 each |
+
+Repeat the comparison commands above with the extended generators. In
+200,000 guard comparisons, 11,791 passed the native checks, including
+zero of 100,000 leader cases. In 200,000 compound comparisons, 49,935
+matched and 150,065 replayed. On the frozen scope comparison, 817
+matched and 957 replayed. All three comparisons had zero mismatches.
+In each layout, all 1,774 callback pairs matched on streams, exit status,
+byte-for-byte replay and files. Claude completed 113 reads and 31 of 266
+silent non-reads. Codex completed 556 reads and 233 of 575 silent non-reads.
+That gives 669 reads and 264 silent non-reads, including 77 compounds.
+Linux and installed acceptance remain open.
+
 ### Earlier replay evidence
 
 Use the fixed-cwd sample below without excluding words or path locations.

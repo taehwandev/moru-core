@@ -223,6 +223,30 @@ impl Projects {
                 paths.push(value);
             }
         }
+        self.targets(cwd, paths)
+    }
+
+    // No tokenization for an interpreter heredoc. raw_path_arguments
+    // reads the whole text twice, including paths assembled across quotes.
+    pub(super) fn raw(&mut self, cwd: &Path, text: &str) -> Option<()> {
+        let mut paths = Vec::new();
+        embedded(text, &mut paths)?;
+        embedded(&text.replace(['\'', '"'], ""), &mut paths)?;
+        paths.retain(|p| p != "/" && p != "~/");
+        for path in &mut paths {
+            if path.contains('\\') {
+                return None;
+            }
+            // Python resolves an isolated // (including floor division)
+            // to the filesystem root. Never normalize a //name prefix.
+            if path == "//" {
+                path.pop();
+            }
+        }
+        self.targets(cwd, paths)
+    }
+
+    fn targets(&mut self, cwd: &Path, paths: Vec<String>) -> Option<()> {
         for name in paths {
             let path = self.resolve(cwd, &name)?;
             let mut parent = path.as_path();

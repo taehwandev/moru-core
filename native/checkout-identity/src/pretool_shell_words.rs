@@ -20,18 +20,45 @@ fn push(words: &mut Vec<String>, word: &mut String) -> Option<()> {
 impl Words {
     // The process guard recurses into shells, opaque wrappers and substitutions.
     // Prove every stage starts with a direct program and shlex cannot fail.
-    pub(in crate::pretool_process) fn direct_stages(command: &str) -> bool {
+    pub(in crate::pretool_process) fn direct_stages(command: &str, reader: bool) -> bool {
         const DIRECT: &str = "git rg sed cat grep cd pwd echo printf wc ls head tail sort nl find \
                               awk python3 jq diff test true date stat uname du cut tr";
-        !command.contains('\\')
+        // split only accepts backslashes inside single quotes. A quoted
+        // punctuation-only argument has already been rejected by push.
+        (reader || !command.contains('\\'))
             && Self::split(command).is_some_and(|tokens| {
                 tokens.iter().all(|s| !s.contains('\n'))
                     && tokens.split(|s| Self::separator(s)).all(|stage| {
-                        stage.first().is_some_and(|head| {
-                            DIRECT.split_ascii_whitespace().any(|name| name == head)
+                        stage.first().is_some_and(|head| match head.as_str() {
+                            "python3" => !reader,
+                            "ps" | "pgrep" | "df" | "which" => reader,
+                            _ => DIRECT.split_ascii_whitespace().any(|name| name == head),
                         })
                     })
             })
+    }
+
+    // agent_build_queue checks args[:2] on the outer Python process.
+    // Neither a runner payload nor -B -m matches that build condition.
+    pub(in crate::pretool_process) fn module_arguments(command: &str) -> bool {
+        if !command.contains("-m")
+            || !command.contains("unittest")
+            || command.contains(['$', '`', '\\', '#', '<', '>'])
+            || command.contains(".env")
+        {
+            return false;
+        }
+        Self::split(command).is_some_and(|words| {
+            words.split(|s| Self::separator(s)).all(|part| {
+                let args = part.iter().map(String::as_str).collect::<Vec<_>>();
+                match args.as_slice() {
+                    ["PYTHONPATH=scripts:tests", "python3", "-B", "-m", "unittest", tail @ ..] => {
+                        targets(tail)
+                    }
+                    _ => supervised(&args),
+                }
+            })
+        })
     }
 
     pub(super) fn split(text: &str) -> Option<Vec<String>> {
@@ -209,6 +236,51 @@ impl Words {
             _ => return None,
         }
         Some(())
+    }
+}
+
+fn supervised(argv: &[&str]) -> bool {
+    let ["python3", script, "start" | "run", rest @ ..] = argv else {
+        return false;
+    };
+    if !literal(script) || script.rsplit('/').next() != Some("agent_shell_run.py") {
+        return false;
+    }
+    let options = match rest {
+        ["--heavy" | "--passthrough", tail @ ..] => tail,
+        _ => rest,
+    };
+    let ["--name", name, "--", nested @ ..] = options else {
+        return false;
+    };
+    if !literal(name) {
+        return false;
+    }
+    let nested = match nested {
+        ["env", "PYTHONPATH=scripts:tests" | "PYTHONPATH=tests:scripts", tail @ ..] => tail,
+        _ => nested,
+    };
+    let args = match nested {
+        ["python3", "-B", "-m", "unittest", tail @ ..]
+        | ["python3", "-m", "unittest", tail @ ..] => tail,
+        _ => return false,
+    };
+    targets(args)
+}
+
+fn literal(s: &str) -> bool {
+    !s.starts_with('-')
+        && !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"./_-:".contains(&b))
+}
+
+pub(super) fn targets(args: &[&str]) -> bool {
+    match args {
+        ["discover", "-s", dir] => literal(dir),
+        ["discover", "-s", dir, "-p", pattern] => literal(dir) && literal(pattern),
+        ["discover", ..] => false,
+        _ => !args.is_empty() && args.iter().all(|s| literal(s)),
     }
 }
 

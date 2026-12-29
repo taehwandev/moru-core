@@ -13,10 +13,17 @@ fn guard_differential() {
     let root = env::current_dir().unwrap();
     for line in std::io::stdin().lock().lines() {
         let (cmd, denied): (String, bool) = serde_json::from_str(&line.unwrap()).unwrap();
-        let admitted = !gate::guarded_command(&cmd)
+        let bound = env::var_os("MORU_TEST_ACTIVE").is_some();
+        let guarded = gate::guarded_command(&cmd);
+        let read = (!guarded || bound && gate::quoted_reader(&cmd))
             && !gate::worker_syntax(&cmd)
-            && !gate::possible_leader(&root)
             && crate::pretool_scope::read_sequence(&cmd, &root).is_some();
+        let writable = || {
+            let global = PathBuf::from(env::var_os("MORU_STATE_HOME").unwrap());
+            scope::Scope::inspect(&cmd, &root, &global)
+                .is_some_and(|s| s.kind != "read_only" && s.projects.roots == [root.as_path()])
+        };
+        let admitted = !gate::possible_leader(&root) && (read || bound && !guarded && writable());
         println!(
             "guard {}",
             if !admitted {
@@ -42,7 +49,10 @@ fn bound_scope_differential() {
     for line in std::io::stdin().lock().lines() {
         let row: Value = serde_json::from_str(&line.unwrap()).unwrap();
         let command = row[0].as_str().unwrap();
-        if crate::pretool_process::guarded_command(command) {
+        if crate::pretool_process::guarded_command(command)
+            && !(crate::pretool_process::quoted_reader(command)
+                && crate::pretool_scope::read_sequence(command, &root).is_some())
+        {
             println!("scope -");
             continue;
         }
