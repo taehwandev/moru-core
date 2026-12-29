@@ -3,9 +3,9 @@
 //! evaluation, writes or new policy. Tests: actual generated pretool callbacks.
 #[path = "pretool_edit.rs"]
 mod edit;
-pub(crate) use edit::delivery::settled as settled_delivery;
-use crate::pretool_firewall::Firewall;
 use crate::callback_replay::CallbackReplay;
+use crate::pretool_firewall::Firewall;
+pub(crate) use edit::delivery::settled as settled_delivery;
 use serde_json::Value;
 use std::{
     env,
@@ -57,6 +57,11 @@ impl PretoolProcess {
         let Some(command) = input.get("command").and_then(Value::as_str) else {
             return false;
         };
+        // The gate inspects the original text even when the kind reader
+        // would accept the entire sequence. Keep both Bash paths behind it.
+        if guarded_command(command) {
+            return false;
+        }
         if !possible_reader(command) {
             return edit::active_bash::quiet(launcher, &args[0], payload, command).is_some();
         }
@@ -96,11 +101,89 @@ impl PretoolProcess {
         } else {
             Path::new(cwd).to_owned()
         };
-        let Some(executable) = crate::pretool_scope::read_sequence(command, &effective) else {
+        if possible_leader(&effective) {
             return false;
+        }
+        let Some(executable) = crate::pretool_scope::read_sequence(command, &effective) else {
+            return edit::active_bash::quiet(launcher, &args[0], payload, command).is_some();
         };
         crate::pretool_guard::CallbackGuard::pretool_ready(launcher, &args[0], executable)
     }
+}
+
+fn possible_leader(cwd: &Path) -> bool {
+    env::var_os("MORU_SESSION_ID").is_some_and(|id| !id.is_empty())
+        && cwd.ancestors().take(12).any(|dir| {
+            !dir.join(".moru/hq/owner.json")
+                .symlink_metadata()
+                .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+        })
+}
+
+fn guarded_command(command: &str) -> bool {
+    if command.len() > 16384 {
+        return true;
+    }
+    // Same necessary condition as unsafe_termination. Check CLI names
+    // across all word boundaries, including braces in the worker lexer.
+    let text = command.replace("\\\n", "").replace(['\'', '"', '\\'], "");
+    text.contains("kill")
+        || text
+            .split(|c: char| c.is_whitespace() || ";&|(){}<>#".contains(c))
+            .any(|word| matches!(basename(word), "claude" | "codex"))
+        || text
+            .split([';', '&', '|', '(', ')', '\n', '<', '>'])
+            .any(possible_build)
+}
+
+fn basename(word: &str) -> &str {
+    Path::new(word)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+}
+
+// agent_build_guard peels assignments, clauses and wrappers before
+// agent_build_queue checks the program. Overestimate executable positions
+// around quoted separators. The closed parsers still have to prove syntax.
+fn possible_build(stage: &str) -> bool {
+    let mut words = stage.split_ascii_whitespace();
+    while let Some(word) = words.next() {
+        let name = basename(word);
+        match name {
+            "command" | "!" | "if" | "elif" | "then" | "else" | "while" | "until" | "for"
+            | "do" | "{" | "builtin" | "noglob" => continue,
+            _ if word.starts_with('-') || word.contains('=') => continue,
+            "env" | "exec" | "time" | "nohup" | "setsid" | "sh" | "bash" | "dash" | "ksh"
+            | "zsh" | "swift-build" | "swift-test" | "swiftc" | "swift-frontend" | "xcodebuild"
+            | "pytest" | "jest" | "vitest" | "make" | "ninja" | "gradle" | "gradlew" | "tsx"
+            | "tsc" | "npm" | "pnpm" | "yarn" | "bun" | "npx" | "next" | "swift" | "cargo"
+            | "go" => return true,
+            "node" => return !matches!(words.next(), Some("-e" | "--eval" | "-p" | "--print")),
+            _ if name.starts_with("python") => {
+                return words.any(|arg| {
+                    let script = basename(arg);
+                    arg == "-m"
+                        || (script.starts_with("build-") || script.starts_with("package-"))
+                            && script.ends_with(".py")
+                });
+            }
+            _ => {
+                let stem = name
+                    .split(|c: char| !c.is_alphanumeric() && c != '_')
+                    .next();
+                return matches!(
+                    name.to_ascii_lowercase().as_str(),
+                    "unity" | "unity.exe" | "il2cpp" | "il2cpp.exe"
+                ) || word != "test"
+                    && matches!(
+                        stem,
+                        Some("build" | "builds" | "test" | "tests" | "package" | "packages")
+                    );
+            }
+        }
+    }
+    false
 }
 
 // These tools do not enter the edit or shell gates. The visible-worker rule
