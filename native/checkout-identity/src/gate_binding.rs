@@ -94,6 +94,98 @@ pub(super) struct Binding {
     pub refresh: bool,
 }
 impl Binding {
+    fn check_packet(packet: &Value) -> Option<()> {
+        // Precomposed Hangul and printable ASCII are NFC. Defer every possible
+        // Python secret prefix and all other Unicode to its complete validator.
+        let objective = packet["work"]["objective"].as_str()?;
+        if objective.is_empty()
+            || objective.chars().count() > 280
+            || !objective
+                .chars()
+                .all(|c| c == ' ' || c.is_ascii_graphic() || ('가'..='힣').contains(&c))
+            || [
+                "-----BEGIN",
+                "AKIA",
+                "ASIA",
+                "ghp_",
+                "gho_",
+                "ghu_",
+                "ghs_",
+                "ghr_",
+                "github_pat_",
+                "sk-",
+                "xox",
+                "eyJ",
+                "://",
+            ]
+            .iter()
+            .any(|s| objective.contains(s))
+        {
+            return None;
+        }
+        if packet["storage_class"] != "project_local_never_sync"
+            || packet["checkpoint"]["mutation_count"].as_u64()? >= (1 << 53)
+            || packet["work"].as_object()?.len() != 8
+            || [
+                "blockers",
+                "changed_scope",
+                "decisions",
+                "inspected_scope",
+                "non_goals",
+                "remaining_work",
+                "verification",
+            ]
+            .iter()
+            .any(|k| packet["work"][k] != json!([]))
+        {
+            return None;
+        }
+        if packet["drift"].as_object()?.len() != 3 {
+            return None;
+        }
+        for root in ["project", "rules"] {
+            let facts = &packet["drift"][root];
+            if facts.as_object()?.len() != 3 {
+                return None;
+            }
+            for (key, size) in [
+                ("head", 40),
+                ("worktree_signature", 64),
+                ("worktree_fingerprint", 64),
+            ] {
+                let value = facts[key].as_str()?;
+                if value.len() != size
+                    || !value
+                        .bytes()
+                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                {
+                    return None;
+                }
+            }
+        }
+        let checkpoint = &packet["checkpoint"];
+        if !checkpoint["initial_head"]
+            .as_str()
+            .is_some_and(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            return None;
+        }
+        for key in ["first_unfinished", "last_completed"] {
+            let v = checkpoint.get(key)?;
+            if !v.is_null()
+                && !v.as_str().is_some_and(|s| {
+                    s.starts_with(|c: char| c.is_ascii_alphanumeric())
+                        && s.len() <= 64
+                        && s.bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b" _./-".contains(&b))
+                })
+            {
+                return None;
+            }
+        }
+        Some(())
+    }
+
     pub fn verify(
         project: &Path,
         root: &Path,
@@ -174,33 +266,19 @@ impl Binding {
             || packet["binding"]
                 != json!({"kind":"preflight_snapshot","filename":"preflight.json","binding_sha256":digest,"file_sha256":file})
             || packet["schema_version"] != 1
-            || packet["generation"].as_u64()? >= i64::MAX as u64
+            || packet["generation"].as_u64()? >= (1 << 53) - 1
             || packet["run_id"] != rid
-            || !matches!(packet["phase"].as_str()?, "scoped" | "acting" | "reviewing")
+            || !matches!(
+                packet["phase"].as_str()?,
+                "scoped" | "acting" | "reviewing" | "verifying"
+            )
             || packet["work"].get("requirements").is_some()
             || !packet["checkpoint"].get("mutation_pending")?.is_null()
             || packet["drift"]["required_docs_sha256"] != documents(&p, root)?
         {
             return None;
         }
-        if packet["storage_class"] != "project_local_never_sync"
-            || packet["checkpoint"]["mutation_count"].as_u64().is_none()
-            || packet["work"].as_object()?.len() != 8
-            || packet["work"]["objective"].as_str().is_none()
-            || [
-                "blockers",
-                "changed_scope",
-                "decisions",
-                "inspected_scope",
-                "non_goals",
-                "remaining_work",
-                "verification",
-            ]
-            .iter()
-            .any(|k| !packet["work"][k].is_array())
-        {
-            return None;
-        }
+        Self::check_packet(packet)?;
         let updated = run["updated_at"].as_str()?;
         for value in [
             updated,
