@@ -172,9 +172,9 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "agent-hook, cancel, checkpoint, fingerprint, finish, gate, gate-batch, handoff, repair-verify, resume, review, skill-curate, skill-draft, skill-feedback, skill-maintenance, skill-review, start, verify",
-      "remaining": "Python retains other lifecycle commands and unsupported gate inputs, including repairs, requirements updates, pending mutations, dirty structure previews, reusable gaps and stored memory checks. Linux and installed acceptance remain open.",
+      "remaining": "Python retains other lifecycle commands and unsupported gate inputs, including repairs, requirements updates, pending mutations, uncertain sessions and HQ handoffs, dirty previews beyond bounded Markdown changes, reusable gaps and stored memory checks. Linux and installed acceptance remain open.",
       "verification": {
-        "gate_lifecycle": "Set MORU_TEST_NATIVE_LAUNCHER to the absolute release moru-native-launcher path and run python3 tests/test_native_gate_lifecycle.py. The macOS Codex fixtures compare output, registry, ledger and continuation bytes after normalizing timestamps and elapsed time. They cover cleanup and review batches, source docs, tests, ordinary retrospective records, read-only and destructive modes, refusal before publication, partial writes and Python closeout.",
+        "gate_lifecycle": "Set MORU_TEST_NATIVE_LAUNCHER to the absolute release moru-native-launcher path and run python3 tests/test_native_gate_lifecycle.py. The macOS ARM64 Codex, Claude and Antigravity fixtures compare output, registry, ledger and continuation bytes after normalizing timestamps and elapsed time. They cover runtime precedence, AGY process markers, settled HQ bindings, named environment variables, Unicode escaping, Markdown previews, publication races, cleanup and review batches, source docs, tests, ordinary retrospective records, read-only and destructive modes, refusal before publication, partial writes and Python closeout.",
         "doc_transcript": "Shared doc-delivery compaction/alignment file scans now run through a source-bound Rust owner; see native-doc-transcript.md for exact source/native, caller marker and transported proof. Lifecycle authority, evidence binding, marker writes and remaining owned code stay Python; unit5 is partial."
       },
       "supporting_sources": ["scripts/agent_required_doc_delivery.py", "scripts/support/native_doc_transcript.py"]
@@ -412,7 +412,7 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "claude-stop-gate",
-      "remaining": "Rust completes quiet and settled Stop callbacks, including retired completed run directories, retained history of other sessions and scans of up to 96 linked checkouts, and interrupts one matching run that has reconciled scope, no remaining work or blockers and unchanged Git state. Port active-run continuation, checkpoint updates, close markers and mailbox acknowledgement.",
+      "remaining": "Rust completes quiet and settled Stop callbacks, including verified foreign running claims, scoped interruptions, settled finish snapshots and retired completed run directories, retained history of other sessions and scans of up to 96 linked checkouts, and interrupts one matching run that has reconciled scope, no remaining work or blockers and unchanged Git state. Port active-run continuation, checkpoint updates, close markers and mailbox acknowledgement.",
       "verification": {}
     },
     {
@@ -450,7 +450,7 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "codex-stop-gate",
-      "remaining": "Rust completes quiet and settled Stop callbacks, including retired completed run directories, and the quiet active interruption through the shared unit 22 owner. Port active continuation, task acknowledgement and Codex Stop decisions.",
+      "remaining": "Rust completes quiet and settled Stop callbacks, including verified foreign running claims, scoped interruptions, settled finish snapshots and retired completed run directories, and the quiet active interruption through the shared unit 22 owner. Port active continuation, task acknowledgement and Codex Stop decisions.",
       "verification": {}
     },
     {

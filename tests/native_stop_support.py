@@ -22,6 +22,8 @@ def prepare_stop(base, source=PROJECT):
     from support.stable_launcher import _launcher_script_text
     target = Path(os.environ.get("CARGO_TARGET_DIR", PROJECT / ".moru/cargo"))
     binary = Path(os.environ.get("MORU_TEST_NATIVE_LAUNCHER", target / "debug/moru-native-launcher"))
+    if not binary.is_file() and "MORU_TEST_NATIVE_LAUNCHER" not in os.environ:
+        binary = PROJECT / ".moru/native/bin/moru-native-launcher"
     if source == PROJECT and binary.is_file():
         launcher.write_text(_launcher_script_text(native=True))
         sibling = launcher.with_name("moru-hook-native")

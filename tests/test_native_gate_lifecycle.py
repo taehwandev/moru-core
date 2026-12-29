@@ -40,6 +40,10 @@ class NativeGate(unittest.TestCase):
         self.project = home / "project"
         self.project.mkdir()
         self.env = dict(HOME=str(home), PATH=os.environ["PATH"], CODEX_THREAD_ID=SESSION)
+        if self._testMethodName.startswith(("test_claude", "test_agy")):
+            key = ("CLAUDE_CODE_SESSION_ID" if self._testMethodName.startswith("test_claude")
+                   else "ANTIGRAVITY_CONVERSATION_ID")
+            self.env[key] = self.env.pop("CODEX_THREAD_ID")
         self.state = self.project / ".moru"
         self.launcher = home / ".moru/bin/moru-hook.py"
         self.launcher.parent.mkdir(parents=True)
@@ -144,6 +148,204 @@ class NativeGate(unittest.TestCase):
         self.assertEqual(before.keys(), self.snapshot(True).keys())
         for name, data in self.snapshot(True).items():
             self.assertEqual(before[name], data, str(name))
+
+    def test_claude_parity(self):
+        self.test_parity()
+
+    def test_agy_parity(self):
+        self.test_parity()
+
+    def test_claude_publication(self):
+        self.test_publication_windows()
+
+    def test_agy_publication(self):
+        self.test_publication_windows()
+
+    def test_claude_identity(self):
+        self.compare(GATE)
+        self.declined(CLAUDE_CODE_SESSION_ID="foreign")
+        self.declined(CODEX_THREAD_ID="foreign")
+        self.declined(ANTIGRAVITY_CONVERSATION_ID="foreign")
+        self.declined(ANTIGRAVITY_AGENT="1")
+        self.env.update(MORU_AI_TOOL="Claude", CODEX_THREAD_ID="parent")
+        self.compare(BATCH)
+        self.declined(MORU_AI_TOOL="codex")
+        self.declined(MORU_WORKER_EVIDENCE=str(self.run_dir / "preflight.json"))
+
+    def test_agy_identity(self):
+        self.declined(ANTIGRAVITY_CONVERSATION_ID="foreign")
+        self.declined(ANTIGRAVITY_CONVERSATION_ID="", ANTIGRAVITY_AGENT="1")
+        self.env.update(MORU_AI_TOOL="agy", CLAUDE_CODE_SESSION_ID="parent")
+        self.compare(BATCH)
+        self.declined(MORU_AI_TOOL="claude")
+        self.declined(MORU_PARENT_EVIDENCE_READONLY="1")
+
+    def test_environment(self):
+        for name in ("GIT_PAGER MORU_CLI_LAUNCHED MORU_CLI_SESSION_ID MORU_HARNESS_MODE MORU_PROJECT_ROOT "
+                     "MORU_AGY_HARNESS_PROMPT MORU_SESSION_ID MORU_PROJECT_ID MORU_TASK_ID MORU_RUN_ID "
+                     "MORU_HISTFILE MORU_USER_ZDOTDIR MORU_STARTUP_COMMAND MORU_ADE_BIN MORU_ADE_CATALOG_PATH "
+                     "MORU_HQ_PROJECT_ID MORU_HQ_TASK_ID MORU_HQ_RUN_ID MORU_HQ_ATTEMPT_RUN_ID "
+                     "MORU_HQ_SUB_REQUEST_ID MORU_HQ_REQUESTING_PROJECT MORU_HQ_TARGET_REPO "
+                     "MORU_HQ_APPROVED_EFFECT").split():
+            with self.subTest(name=name):
+                self.restore()
+                self.env[name] = "fixture"
+                self.compare(GATE)
+                del self.env[name]
+        for name in ("GIT_DIR", "GIT_UNKNOWN", "MORU_UNKNOWN", "MORU_SUB_RUN_SESSION_ID", "MORU_CORE_RUN_ID"):
+            self.declined(**{name: "fixture"})
+
+    def test_hq_binding(self):
+        path = self.run_dir / "preflight.json"
+        self.env.update(MORU_AI_TOOL="codex", MORU_SUB_RUN_EVIDENCE=str(path),
+                        MORU_SUB_RUN_SESSION_ID=SESSION, MORU_CORE_RUN_ID=self.run_dir.name)
+        self.declined()
+        marker = self.run_dir / "sub-run-binding.json"
+        marker.write_text(json.dumps(dict(schema=1, runtime="codex", placeholderSessionId=SESSION,
+                                          workDir=str(self.project), rebind=False)))
+        self.declined()
+        claim = self.run_dir / "sub-run-owner.claim"
+        claim.write_text(json.dumps(dict(sessionId="foreign")))
+        self.declined()
+        claim.write_text(json.dumps(dict(sessionId=SESSION)))
+        (self.run_dir / ".sub-run-owner.claim.lock").touch(mode=0o600)
+        self.compare(BATCH)
+        self.declined(MORU_SUB_RUN_SESSION_ID="other")
+        self.declined(MORU_CORE_RUN_ID="other")
+        self.declined(MORU_SUB_RUN_EVIDENCE=str(self.project / "preflight.json"))
+
+    def test_rebound(self):
+        path = self.run_dir / "preflight.json"
+        self.env.update(MORU_AI_TOOL="codex", MORU_SUB_RUN_EVIDENCE=str(path),
+                        MORU_SUB_RUN_SESSION_ID=SESSION, MORU_CORE_RUN_ID=self.run_dir.name,
+                        CODEX_THREAD_ID="bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee")
+        marker = self.run_dir / "sub-run-binding.json"
+        marker.write_text(json.dumps(dict(schema=1, runtime="codex", placeholderSessionId=SESSION,
+                                          workDir=str(self.project), rebind=True)))
+        self.declined()
+        self.reference(GATE)
+        self.assertEqual(json.loads(path.read_text())["sub_run_rebind"]["from"], SESSION)
+        self.compare(BATCH)
+        (self.run_dir / "sub-run-rebind.claim").write_text(json.dumps(dict(sessionId="foreign")))
+        self.declined()
+
+    def named_parent(self, name):
+        # Run the fixture under a real named process so both resolvers see the same birth token.
+        if os.environ.get("GATE_PARENT_FIXTURE") != name:
+            parent = self.project.parent / name
+            stub = """#include <unistd.h>
+#include <sys/wait.h>
+int main(int argc, char **argv) {
+    int status;
+    pid_t child = fork();
+    if (!child) { execv(argv[1], argv + 1); _exit(127); }
+    return child < 0 || waitpid(child, &status, 0) != child || !WIFEXITED(status) || WEXITSTATUS(status);
+}
+"""
+            subprocess.run(["cc", "-x", "c", "-", "-o", parent], input=stub, text=True, check=True)
+            subprocess.run([parent, sys.executable, __file__,
+                            "NativeGate." + self._testMethodName], check=True,
+                           env={**self.env, "GATE_PARENT_FIXTURE": name, "MORU_TEST_NATIVE_LAUNCHER": str(BIN)})
+            return False
+        return True
+
+    def test_muse_parent(self):
+        if self.named_parent("muse"):
+            self.declined()
+            self.env["MORU_AI_TOOL"] = "codex"
+            self.compare(GATE)
+
+    def test_agy_parent(self):
+        if not self.named_parent("agy"):
+            return
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import agent_run_owner
+        runtime, identity = agent_run_owner.runtime_ancestor()
+        self.assertEqual(runtime, "antigravity")
+        del self.env["ANTIGRAVITY_CONVERSATION_ID"]
+        self.env["CODEX_THREAD_ID"] = "parent"
+        marks = Path(self.env["HOME"]) / ".moru/agy-hook/process" / identity
+        marks.mkdir(parents=True)
+        self.declined()
+        (marks / "foreign").touch()
+        self.declined()
+        (marks / SESSION).touch()
+        self.declined()
+        os.utime(marks / "foreign", (1, 1))
+        (marks / "alias").symlink_to(marks / SESSION)
+        self.compare(GATE)
+
+    def test_preview_rules(self):
+        def git(*args):
+            subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.org", *args],
+                           cwd=self.project, env=self.env, check=True, capture_output=True)
+
+        def check(case, warning=None):
+            for markdown in (False, True):
+                with self.subTest(case=case, markdown=markdown):
+                    self.restore()
+                    if case == "invalid-local":
+                        (self.state / "structure-rules.json").write_text("{")
+                    if markdown:
+                        (self.project / "guide.md").write_text("notes")
+                    if warning:
+                        self.declined()
+                        self.assertIn(warning, self.reference(GATE).stdout)
+                    else:
+                        self.compare(GATE)
+            (self.project / "guide.md").unlink(missing_ok=True)
+            self.restore()
+
+        git("branch", "-M", "main")
+        check("none")
+        check("invalid-local", "is not valid JSON")
+        rules = self.project / ".agents/structure-rules.json"
+        rules.parent.mkdir()
+        git("checkout", "-qb", "added")
+        rules.write_text('{"limits": {}}')
+        git("add", ".agents")
+        git("commit", "-qm", "add policy")
+        check("added", "changed relative to base")
+        git("branch", "-f", "main", "HEAD")
+        check("same")
+        git("checkout", "-q", "main")
+        check("fallback", "HEAD fallback")
+        git("checkout", "-q", "added")
+        rules.write_text('{"limits": {}, "exclude_paths": []}')
+        git("commit", "-qam", "change policy")
+        check("changed", "changed relative to base")
+        rules.unlink()
+        git("commit", "-qam", "delete policy")
+        check("deleted", "changed relative to base")
+        git("update-ref", "refs/remotes/origin/custom", "HEAD")
+        git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/custom")
+        check("remote default wins")
+        rules.parent.mkdir(exist_ok=True)
+        rules.write_text("{")
+        git("add", ".agents")
+        git("commit", "-qm", "invalid policy")
+        git("update-ref", "refs/remotes/origin/custom", "HEAD")
+        check("invalid-base", "is not valid JSON")
+
+    def test_preview(self):
+        (self.project / "guide.md").write_text("Notes")
+        self.compare(GATE)
+        (self.project / "code.py").write_text("pass")
+        self.declined()
+        (self.project / "code.py").rename(self.project / "notes.mdx")
+        for index in range(24):
+            (self.project / f"file{index}.md").touch()
+        self.declined()
+
+    def test_unicode(self):
+        text = "한글 e\u0301 😀 \t\n\r\b\f\x01\x1f\x7f \"\\ 끝"
+        self.compare([*GATE[:6], text, *GATE[7:-1], "result=4 tests passed " + text])
+        self.compare(self.batch(dict(gate="tests", evidence=text + "\0",
+                                     fields=dict(check="python3 tests.py", result="4 tests passed"))))
+        self.compare([*GATE[:6], "한" * 8192, *GATE[7:]])
+        self.declined([*GATE[:6], "한" * 8193, *GATE[7:]])
+        self.declined([*GATE[:-1], "result=\x1c0 tests passed"])
+        self.declined([*GATE[:-1], "result=0 tests passed 한글"])
 
     def test_effects(self):
         for effect in ("read", "external_write", "destructive", "git_write"):

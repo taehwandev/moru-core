@@ -3,6 +3,8 @@
 //! verification: stale session, route, evidence and lock controls.
 #[path = "capsule_worktree_signature.rs"]
 mod git;
+#[path = "gate_preview.rs"]
+mod preview;
 
 use crate::{
     callback_state::LocalState, overhead_clock::OverheadClock, overhead_stamp::OverheadStamp,
@@ -47,6 +49,41 @@ impl Binding {
             "owner_changed at /run_id; owner_state={status}; ledger_path={}; next_action={next}",
             ledger.display()
         ))
+    }
+
+    pub(super) fn empty_preview(project: &Path, signature: &Value) -> Option<()> {
+        preview::empty_policy(project)?;
+        if signature == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" {
+            return Some(());
+        }
+        let (raw, status) = Git::git(
+            project,
+            &[
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--no-renames",
+                "--untracked-files=all",
+            ],
+            65536,
+        )?;
+        let records = std::str::from_utf8(&raw).ok()?.strip_suffix('\0')?;
+        if status != 0 || records.split('\0').count() > 25 {
+            return None;
+        }
+        for row in records.split('\0') {
+            let name = row.get(3..)?;
+            if !matches!(row.get(..3)?, " M " | "M  " | "A  " | "?? ")
+                || !name
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"_./-".contains(&c))
+                || !matches!(Path::new(name).extension()?.to_str()?, "md" | "mdx")
+                || !project.join(name).symlink_metadata().ok()?.is_file()
+            {
+                return None;
+            }
+        }
+        Some(())
     }
 
     pub(super) fn ignored(project: &Path, folder: &Path) -> Option<bool> {
@@ -225,7 +262,7 @@ impl Binding {
         project: &Path,
         root: &Path,
         path: &Path,
-        id: &str,
+        identity: (&str, &str),
         run: &Value,
         ledger: &Value,
         packet: &Value,
@@ -234,7 +271,9 @@ impl Binding {
         let p: Value = serde_json::from_str(&bytes).ok()?;
         let rid = path.parent()?.file_name()?.to_str()?;
         let relative = path.strip_prefix(project).ok()?.to_str()?;
-        let session = json!({"runtime":"codex","session_id":id});
+        let (runtime, id) = identity;
+        super::session::Session::settled(path, &p, runtime, id)?;
+        let session = json!({"runtime":runtime,"session_id":id});
         let class = &p["route"]["request_classification"];
         let envelope = &class["intent_envelope"];
         let generation = run["resume_generation"].as_u64()?;
