@@ -141,3 +141,50 @@ Public documentation contains no personal paths or real session data. Reverting
 this isolated unit restores full discovery; no schema, stored-data, native
 artifact, dependency or configuration migration is needed. Source integration,
 remote availability and installation remain separate delivery evidence.
+
+## Git calls during start
+
+The following inventory uses two distinct repositories, eight modified Python
+files and an uncached audit on writable routes. Git Trace2 counts include the
+audit subprocess. Python subprocess events identify the callers. Each row is
+one invocation unless its multiplicity is shown. Arguments follow `git`.
+
+| Group | Caller | Arguments | Purpose |
+|---|---|---|---|
+| P | _run_preflight_scoped | `status --short --untracked-files=all` | Human-readable evidence |
+| V | _git_state | `rev-parse --verify HEAD` ×2 | Project and rules revisions |
+| V | _git_state | `status --porcelain=v1 -z --untracked-files=all` ×2 | Exact paths for both content digests |
+| V | VibeGuard | `config --get remote.origin.url` | Remote identity |
+| V | VibeGuard | `config --get vibeguard.repositoryVisibility` | Visibility policy |
+| V | VibeGuard | `rev-parse --git-dir` | Checkout metadata |
+| V | VibeGuard | `rev-parse --git-common-dir` | Shared metadata |
+| V | VibeGuard | `diff --name-only --cached --diff-filter=ACMR` | Staged files |
+| V | VibeGuard | `diff --name-only --diff-filter=ACMR` | Unstaged files |
+| V | VibeGuard | `ls-files --others --exclude-standard` | Untracked files |
+| V | VibeGuard | `ls-files -co --exclude-standard` | Audit inventory |
+| S | resolve_structure_config_base_ref | `rev-parse --abbrev-ref HEAD` | Current branch |
+| S | resolve_structure_config_base_ref | `symbolic-ref --quiet refs/remotes/origin/HEAD` | Default remote branch |
+| S | missing_base_refs | `show-ref --quiet -- origin/develop origin/main origin/master develop main master origin/develop/HEAD origin/main/HEAD origin/master/HEAD develop/HEAD main/HEAD master/HEAD` | Base candidates |
+| S | _read_git_blob | `show HEAD:.agents/structure-rules.json` | Committed limits |
+| S | changed_source_paths | `rev-parse --verify HEAD` | Existing commit |
+| S | _head_tree_is_empty | `rev-parse --verify HEAD^{tree}` | Empty tree check |
+| S | collect_head_diff | `diff --name-status -z --diff-filter=ACDMRTUXB --relative HEAD --` | Changes and renames |
+| S | collect_head_diff | `diff --numstat -z --diff-filter=ACDMRTUXB --relative HEAD --` | Line counts |
+| S | _read_listings | `ls-files -z --others --exclude-standard --` | New sources |
+| S | reclassify_untracked_moves | `diff --name-only -z --diff-filter=D HEAD --` | Deleted move origins |
+| S | reclassify_untracked_copies | `ls-files -z --cached --` | Tracked copy origins |
+| S | inherited_merge_paths | `rev-parse --verify --quiet MERGE_HEAD` | Pending merge |
+| S | previous_top_level_type_declarations | `show HEAD:unit<N>.py` ×8 | Prior declarations for N = 0 through 7 |
+| F | git_states_for_paths | `rev-parse --show-toplevel` ×2 | Resolve both roots |
+| F | _capture_status | `status --porcelain=v2 -z --untracked-files=all --branch --no-ahead-behind` ×4 | Opening and closing status per repository |
+| F | hash_git_component | `diff <HEAD-OID> --binary --no-renames --diff-filter=a --no-ext-diff --no-textconv --` ×2 | Hash each repository against its opening revision |
+| C | _check_ignore | `check-ignore -q <absolute-continuation-path>` ×3 | Before drift capture, under lock and after private open |
+
+Feature, bugfix and small-change use P + V + S + F + C (44). Cleanup omits S
+(24). Review omits V and adds a separate F for read-only binding before
+registration (40). The later F binds the checkpoint. Opening and closing
+status bracket the diff. Ignore checks bracket drift capture and private
+directory opening. No exact duplicate remained within an uninterrupted phase.
+The audit signature already shares equal paths and checkpoint capture already
+shares equal repository roots. Combining independent revision queries would
+change their individual failure semantics.
