@@ -8,6 +8,7 @@ from typing import Dict, Tuple
 PUBLIC_DISCOVERY_DOCS = ("common/skills/public-discovery/SKILL.md",)
 FOLDABLE_LAYOUT_DOCS = ("common/skills/foldable-adaptive-layout/SKILL.md",)
 SOCIAL_SIGN_IN_DOCS = ("common/skills/social-sign-in-buttons/SKILL.md",)
+PHOTOREALISTIC_AI_VIDEO_DOCS = ("common/skills/photorealistic-ai-video/SKILL.md",)
 BUSINESS_ARTIFACT_HANDOFF = (
     "common/skills/product-spec-to-implementation/references/artifact-handoff.md"
 )
@@ -67,6 +68,9 @@ CONCERNS: Dict[str, Tuple[str, ...]] = {
         "platforms/swift/skills/swift-review/SKILL.md",
     ),
     "blender": ("common/skills/blender-asset-pipeline/SKILL.md",),
+    "photorealistic-video": PHOTOREALISTIC_AI_VIDEO_DOCS,
+    "photorealistic-media": PHOTOREALISTIC_AI_VIDEO_DOCS,
+    "ai-video": PHOTOREALISTIC_AI_VIDEO_DOCS,
     "multi-agent": ("workflows/skills/multi-agent-collaboration/SKILL.md",),
     "visible-output": ("workflows/skills/feature-implementation/references/visible-output.md",),
     "asset": ("common/skills/asset-lifecycle/SKILL.md",),

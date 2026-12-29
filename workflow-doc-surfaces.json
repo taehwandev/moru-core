@@ -20,6 +20,9 @@
     "foldable_adaptive_layout": [
       "common/skills/foldable-adaptive-layout/SKILL.md"
     ],
+    "photorealistic_ai_video_media": [
+      "common/skills/photorealistic-ai-video/SKILL.md"
+    ],
     "common_ui_quality": [
       "common/nodes/ui-state-render-boundary.md",
       "common/skills/minimal-visual-design/SKILL.md",
@@ -503,6 +506,38 @@
       "doc_sets": ["foldable_adaptive_layout"],
       "required_priority": 40,
       "reason": "Mobile adaptive layout and fold transitions require the shared window, region and state-continuity contract; platform details are read on demand."
+    },
+    {
+      "name": "photorealistic_ai_video_media",
+      "commands": [
+        "feature",
+        "bugfix",
+        "build",
+        "task",
+        "small-change",
+        "review",
+        "test",
+        "plan",
+        "prd",
+        "spec",
+        "docs"
+      ],
+      "subject_exclusion": true,
+      "required_priority": 40,
+      "request_any": [
+        "\\b(?:photo-?real(?:istic|ism)?|live[- ]action)\\b.{0,35}\\b(?:videos?|images?|photos?|stills?|shots?|clips?|films?|footages?|frames?)\\b",
+        "\\b(?:videos?|images?|photos?|stills?|shots?|clips?|films?|footages?|frames?)\\b.{0,35}\\b(?:photo-?real(?:istic|ism)?|live[- ]action)\\b",
+        "(?:실사(?:풍)?|포토리얼).{0,24}(?:영상|비디오|이미지|사진|스틸|샷|클립|프레임)",
+        "(?:영상|비디오|이미지|사진|스틸|샷|클립|프레임).{0,24}(?:실사(?:풍)?|포토리얼)"
+      ],
+      "request_all": [
+        [
+          "\\b(?:ai|ai[- ]generated|generative|gen-?ai|prompts?|prompting|text[- ]to[- ]video|image[- ]to[- ]video|text[- ]to[- ]image|t2v|i2v|t2i|keyframes?|first[- ]frames?|cinematography|shot[- ](?:list|prompt|review)|frame[- ]review|directing|generat(?:e|ing|ed|ion))\\b",
+          "(?:AI|생성형|프롬프트|첫\\s*프레임|프레임\\s*검수|샷\\s*(?:프롬프트|검수|연출|생성)|촬영\\s*(?:디렉팅|연출|프롬프트)|(?:영상|비디오|이미지|사진|스틸|샷)\\s*(?:생성|제작))"
+        ]
+      ],
+      "doc_sets": ["photorealistic_ai_video_media"],
+      "reason": "Generative photorealistic video and still-image production or frame review requires camera, optical, lighting, anatomy, physics, and first-frame checks without loading on ordinary code, media-player UI, or stylized art tasks."
     },
     {
       "name": "code_cleanup",
