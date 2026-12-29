@@ -97,7 +97,7 @@ class PromptHistory(PromptFixture):
                           "failed", "reconcile_required", "claiming", "unknown", "cancelled"):
                 with self.subTest(runtime=runtime, state=state):
                     self.save([dict(rows[0], state=state)])
-                    self.compare(runtime, self.raw(), native=state == "cancelled")
+                    self.compare(runtime, self.raw(), native=state in {"cancelled", "running", "interrupted", "blocked"})
 
     def test_failed_claim_with_missing_binding_requires_absent_packet(self):
         self.warm("claude")

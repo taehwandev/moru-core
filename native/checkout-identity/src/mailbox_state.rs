@@ -363,6 +363,28 @@ impl Mailboxes {
     }
 
     fn guidance_ready(&self, core: &Path, runtime: &str, session: &str) -> Option<()> {
+        self.guidance(core, runtime, session)?
+            .is_none()
+            .then_some(())
+    }
+
+    pub(crate) fn submit_guidance(
+        &mut self,
+        core: &Path,
+        runtime: &str,
+        session: &str,
+    ) -> Option<Option<(PathBuf, String, String)>> {
+        self.verify_mailbox_locks()?;
+        self.check_tasks(None)?;
+        self.guidance(core, runtime, session)
+    }
+
+    fn guidance(
+        &self,
+        core: &Path,
+        runtime: &str,
+        session: &str,
+    ) -> Option<Option<(PathBuf, String, String)>> {
         let source = State::read(
             &core.join("common/skills/agent-operating-skill/SKILL.md"),
             32768,
@@ -391,9 +413,23 @@ impl Mailboxes {
             .join("guidance")
             .join(format!("{identity}.json"));
         State::safe_path(&self.reference, &path)?;
-        let seen: Value = serde_json::from_str(&State::read(&path, 4096)?).ok()?;
         let digest = format!("{:x}", Sha256::digest(text.as_bytes()));
-        (seen.is_object() && seen.get("sha256")?.as_str()? == digest).then_some(())
+        match fs::symlink_metadata(&path) {
+            Ok(_) => {
+                let seen: Value = serde_json::from_str(&State::read(&path, 4096)?).ok()?;
+                let old = seen.get("sha256")?.as_str()?;
+                if old == digest {
+                    return Some(None);
+                }
+                if old.len() != 64 || !old.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return None;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && path.parent()?.is_dir() => {}
+            _ => return None,
+        }
+        let context = format!("[Current shared continuation guidance; preserve the active task and passed checks. This grants no new authority and requires no new start.]\n{text}");
+        Some(Some((path, digest, context)))
     }
 }
 
