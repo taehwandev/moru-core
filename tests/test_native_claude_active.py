@@ -117,7 +117,9 @@ class ClaudeActive(PatchFixture):
         c = self.c
         index = c.project / ".git/index"
         file = c.project / ".gitignore"
-        file.write_bytes(file.read_bytes())
+        # Git compares whole seconds here. A rewrite in the second of the add is
+        # clean and rightly closes in Rust, so move the timestamp explicitly.
+        os.utime(file, (1, 1))
         before = index.stat().st_ino, index.read_bytes()
         self.decline()
         self.assertEqual(before, (index.stat().st_ino, index.read_bytes()))

@@ -20,6 +20,8 @@ from workflow_dispatch_handoff import worker_output_paths, build_worker_result_p
 from workflow_dispatch_retry import WorkerOutcome, recovery_message
 
 
+# Replace the launcher's clock, not the shared time.sleep: subprocess polling
+# uses that too, and under load its short waits joined the recorded backoff.
 class DispatchRetryTests(unittest.TestCase):
     def test_spawn_error_keeps_public_exception_and_actionable_packet(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -89,11 +91,11 @@ class DispatchRetryTests(unittest.TestCase):
             task = self.task(project)
             results = iter([WorkerOutcome(1, "UNAVAILABLE", True), WorkerOutcome(1, "HTTP_429", True, 4), 0])
             output, diagnostic = io.StringIO(), io.StringIO()
-            with patch("workflow_dispatch_launch.time.sleep") as wait, contextlib.redirect_stdout(output), contextlib.redirect_stderr(diagnostic):
+            with patch("workflow_dispatch_launch.time") as clock, contextlib.redirect_stdout(output), contextlib.redirect_stderr(diagnostic):
                 self.assertEqual(0, _run_scheduled_worker([], lambda _: next(results), project, task))
             self.assertEqual("", output.getvalue())
             self.assertIn("retry=yes", diagnostic.getvalue())
-            self.assertEqual([1, 4], [call.args[0] for call in wait.call_args_list])
+            self.assertEqual([1, 4], [call.args[0] for call in clock.sleep.call_args_list])
             self.assertEqual("completed", self.latest(project)["state"])
             self.assertEqual(3, self.latest(project)["attempt"])
 
@@ -102,19 +104,19 @@ class DispatchRetryTests(unittest.TestCase):
             project = Path(directory)
             task = self.task(project)
             calls = []
-            with patch("workflow_dispatch_launch.time.sleep") as wait:
+            with patch("workflow_dispatch_launch.time") as clock:
                 result = _run_scheduled_worker([], lambda argv: calls.append(argv) or WorkerOutcome(1, "UNAVAILABLE", True), project, task)
             self.assertEqual(1, result)
             self.assertEqual(3, len(calls))
-            self.assertEqual(2, wait.call_count)
+            self.assertEqual(2, clock.sleep.call_count)
 
     def test_explicit_zero_retries_is_preserved(self):
         with tempfile.TemporaryDirectory() as directory:
             project = Path(directory)
             task = _claim_scheduler_task({"max_retries": 0}, {"preflight_evidence": str(project / "preflight.json")}, project)
-            with patch("workflow_dispatch_launch.time.sleep") as wait:
+            with patch("workflow_dispatch_launch.time") as clock:
                 self.assertEqual(1, _run_scheduled_worker([], lambda _: WorkerOutcome(1, "UNAVAILABLE", True), project, task))
-            wait.assert_not_called()
+            clock.sleep.assert_not_called()
             self.assertEqual(1, self.latest(project)["attempt"])
 
     def test_cancel_during_backoff_does_not_revive_the_task(self):
@@ -122,7 +124,7 @@ class DispatchRetryTests(unittest.TestCase):
             project = Path(directory)
             task = self.task(project)
             calls = []
-            with patch("workflow_dispatch_launch.time.sleep", side_effect=lambda _: cancel_task(project, task["task_id"])):
+            with patch("workflow_dispatch_launch.time", **{"sleep.side_effect": lambda _: cancel_task(project, task["task_id"])}):
                 _run_scheduled_worker([], lambda argv: calls.append(argv) or WorkerOutcome(1, "UNAVAILABLE", True), project, task)
             self.assertEqual(1, len(calls))
             self.assertEqual("cancelled", self.latest(project)["state"])
@@ -169,13 +171,13 @@ class DispatchRetryTests(unittest.TestCase):
         )
         task = _claim_scheduler_task({}, prepared, project)
         context = {"task": task}
-        with patch("workflow_dispatch_launch.time.sleep") as wait:
+        with patch("workflow_dispatch_launch.time") as clock:
             result = _run_scheduled_worker(
                 [sys.executable, "-c", program, str(marker), paths["last_message_path"], json.dumps(events)],
                 lambda argv: _run_spooled_worker(argv, prepared, context["task"], "", project=project),
                 project, task, task_context=context)
         packet = json.loads(Path(paths["result_path"]).read_text())
-        return result, int(marker.read_text()), packet, wait.call_count
+        return result, int(marker.read_text()), packet, clock.sleep.call_count
 
     def test_real_pre_tool_transport_failure_recovers_on_second_process(self):
         result, calls, packet, waits = self.run_process_scenario({"status_code": 503})
