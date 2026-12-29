@@ -147,6 +147,70 @@ def inspections():
         yield f"{prefix}{command} | head -{i + 1}"
 
 
+READ_FORMS = (
+    "git diff --no-index --numstat notes src/notes",
+    "git diff --no-index --full-index absent/tree/notes notes",
+    "git diff --no-index --stat -- notes src/notes",
+    "git diff --no-index --name-only src/notes notes",
+    "git log --format= --raw --no-abbrev --no-renames main -- src/notes",
+    "git diff --cached --raw", "git diff --shortstat HEAD -- notes",
+    "git rev-parse HEAD^ HEAD~ main", "df -g src", "ls -R src",
+    "head -n12 notes", "tail -c13 notes", "cat notes | cut -d: -f1,3-5",
+    "rg leaf notes -ni", "rg 'seed$|leaf$' notes -l", "grep -E '(seed$|leaf)' notes",
+    "echo '-- section #2 --'", r"printf '%s\n' '== src/notes =='",
+    "date -Iseconds", "date -R", "pwd -L", "pwd -P", "LC_NUMERIC='C' df -g src",
+    'LC_ALL="C" grep seed notes', "GREP_COLOR=31 grep seed notes",
+    'for f in notes src/notes; do echo "$f"; cat "$f" | head -2; done',
+    'for d in src; do ls -la "$d"; done', "command -v git rg", "type grep",
+    "seq 2 3 17", "diff -u notes src/notes", "diff -q src/notes notes",
+)
+FORM_TRAPS = (
+    "git diff --no-index --out=out notes", "git diff --no-index --ext-diff notes src/notes",
+    "git diff --no-index notes --output=out", "git diff --no-index --stat notes src",
+    "git diff --no-index --numstat notes fifo", "git diff --no-index linked/notes notes",
+    "git diff --no-index --full-index notes .env", "git diff --no-index -- /dev/null notes",
+    "git diff --no-index notes src/notes out", "git -C src diff --no-index notes other",
+    "git diff --shortstat --output=out", "git diff --raw -- linked/notes",
+    "git log --format= --raw --textconv", "git log --no-abbrev --exec=tool",
+    "git log --raw --format=%G?", "git log --raw -- linked/notes", "git rev-parse HEAD^ --parseopt",
+    "df -gZ notes", "df -g fifo", "ls -R linked", "head -c1000001 notes",
+    "tail -n3f notes", "head -c30 linked/notes", "cut -d, -f0 notes",
+    "rg leaf notes -nz", "rg leaf -i --pre=tool", "rg leaf notes --hostname-bin tool",
+    'rg "seed$HOME" notes', "grep 'x$' fifo", "grep 'x$' linked/notes", "grep 'x$' -f notes",
+    "echo '--'word", "echo '-- $(touch out)'", "printf -v out '== label =='",
+    "date -s tomorrow", "date -I 01010101", "pwd -P >out", "pwd -P extra",
+    "PATH='src' ls", "GREP_OPTIONS='-f' grep seed notes", "LC_NUMERIC=$(touch out) df -g",
+    'X=notes; cat "$X"', 'for f in notes linked/notes; do cat "$f"; done',
+    'for f in notes fifo; do cat "$f"; done', 'for f in notes absent; do cat "$f"; done',
+    'for f in notes .env; do cat "$f"; done', 'for f in notes; do cat "$f"; done; touch out',
+    'for f in *; do cat "$f"; done', 'for f in notes; do cat "$f" >out; done',
+    "command git push", "command -v -p git", "type -p grep", "seq -f seed 42",
+    "diff -u notes linked/notes", "diff --output=out notes src/notes", "diff -q src notes",
+)
+
+
+def read_forms(part):
+    """Split a single seeded stream by parity, with distinct numeric filters."""
+    rng = random.Random(836128)
+    hazards = (" --output=out", " --pre=tool", " >out", " | sh", " -Otool", " && touch out",
+               " ; git push", " | sort -o out", " -f tool", " $(touch out)", "\nrm notes")
+    for i in range(200_000):
+        if i % 5 == 0:
+            command = rng.choice(FORM_TRAPS)
+        else:
+            command = rng.choice(READ_FORMS).replace("seed", f"seed{rng.randrange(10000)}")
+            command = command.replace("12 ", f"{rng.randrange(1_000_001)} ")
+            command = command.replace("src/notes", rng.choice(("src/notes", "nested/notes")))
+            if rng.randrange(12):
+                at = rng.choice([j for j, ch in enumerate(command) if ch == " "] + [len(command)])
+                command = command[:at] + rng.choice(hazards) + command[at:]
+        if i % 2 == part:
+            if command.startswith("for "):
+                yield f"head -{i + 1} notes; {command}"
+            else:
+                yield f"{command} | head -{i + 1}"
+
+
 def compare(base):
     env = environment(base)
     env.update(MORU_SCOPE_FIREWALL="1", MORU_LAUNCHER_BACKEND="python")
@@ -164,7 +228,10 @@ def compare(base):
         subprocess.run(["git", "init", "-q", str(checkout)], check=True, capture_output=True)
         (checkout / "AGENTS.md").write_text("uses moru-hook\n")
     sweep = "--options" in sys.argv
-    if "--inspections" in sys.argv:
+    if "--forms" in sys.argv:
+        os.mkfifo(root / "fifo")
+        commands = list(read_forms(int(sys.argv[-1])))
+    elif "--inspections" in sys.argv:
         os.mkfifo(root / "fifo")
         commands = list(inspections())
     else:
@@ -174,6 +241,12 @@ def compare(base):
         print(json.dumps(command))
     sys.stdout.flush()
     admitted = json.loads(input())
+    if "--forms" in sys.argv:
+        part = int(sys.argv[-1])
+        assert not any((i * 2 + part) % 5 == 0 for i in admitted)
+        for reader in {s.split()[0] for s in READ_FORMS}:
+            assert any(commands[i].startswith(reader + " ") or
+                       (reader == "for" and "; for " in commands[i]) for i in admitted), reader
     if "--inspections" in sys.argv:
         assert not any(i % 3 == 0 for i in admitted)
         for reader in {s.split()[0] for s in INSPECTIONS}:

@@ -132,10 +132,14 @@ fn file_queries_reject_generated_shell_and_option_neighbors() {
             " --pre=evil",
             " --output=x",
             " -i",
+            " -iz",
             " \"$x\"",
         ] {
-            assert!(
-                executable(&format!("{command}{tail}")).is_none(),
+            // Search switches can follow a pattern, never a file listing.
+            let expected = (tail == " -i" && command.starts_with("rg -n ")).then_some("rg");
+            assert_eq!(
+                executable(&format!("{command}{tail}")),
+                expected,
                 "{command}{tail}"
             );
         }

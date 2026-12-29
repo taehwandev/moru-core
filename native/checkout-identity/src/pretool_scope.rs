@@ -42,11 +42,11 @@ pub(crate) fn read_sequence(command: &str, cwd: &Path) -> Option<&'static str> {
         // resume at an alternative or the next independent command.
         fallback |= first == Some("cd") && matches!(previous, ";" | "||" | "\n" | "#");
         if part.trim_start_matches([' ', '\t']).starts_with("for ") {
-            if first.is_none() || fallback || previous == "|" || separator != ";" || index > 27 {
+            if fallback || previous == "|" || separator != ";" || index > 27 {
                 return None;
             }
-            reader_loop(part, tail, &directory)?;
-            return first;
+            let body = reader_loop(part, tail, &directory)?;
+            return first.or(Some(body));
         }
         // An expanded filter can trigger filesystem checks even when the
         // next stage forces replay. Reject plain non-reader names first.
@@ -98,10 +98,10 @@ pub(crate) fn read_sequence(command: &str, cwd: &Path) -> Option<&'static str> {
     None
 }
 
-// A terminal loop after a checked prefix. Never evaluate shell text. Only a
+// A terminal loop with an optional checked prefix. Never evaluate shell text. Only a
 // whole double-quoted operand may vary, and every resulting stage must pass
 // the same reader, path and shadow checks. No nested control flow or Git.
-fn reader_loop(header: &str, tail: &str, cwd: &Path) -> Option<()> {
+fn reader_loop(header: &str, tail: &str, cwd: &Path) -> Option<&'static str> {
     if header.contains(['\'', '"']) {
         return None;
     }
@@ -130,6 +130,7 @@ fn reader_loop(header: &str, tail: &str, cwd: &Path) -> Option<()> {
     }
     let mut body = tail.trim_start_matches([' ', '\t']).strip_prefix("do ")?;
     let mut piped = false;
+    let mut first = None;
     for _ in 0..5 {
         let (stage, separator, rest) = split_stage(body)?;
         let program = stage.split_ascii_whitespace().next()?;
@@ -151,15 +152,19 @@ fn reader_loop(header: &str, tail: &str, cwd: &Path) -> Option<()> {
                 return None;
             }
             for item in items {
+                if program != "echo" {
+                    FileQuery::input(cwd, item, false)?;
+                    cwd.join(item).symlink_metadata().ok()?;
+                }
                 let expanded = stage.replace(&variable, &format!("\"{item}\""));
-                read_stage(&expanded, cwd, piped, false, false)?;
+                first.get_or_insert(read_stage(&expanded, cwd, piped, false, false)?);
             }
         } else {
-            read_stage(stage, cwd, piped, false, false)?;
+            first.get_or_insert(read_stage(stage, cwd, piped, false, false)?);
         }
         piped = separator == "|";
         if !piped && rest.trim_matches([' ', '\t']) == "done" {
-            return Some(());
+            return first;
         }
         body = rest;
     }
@@ -217,6 +222,10 @@ fn read_stage(
         let Some((name, value)) = prefix.split_once('=') else {
             break;
         };
+        let value = match value.chars().next()? {
+            quote @ ('\'' | '"') => value[1..].strip_suffix(quote)?,
+            _ => value,
+        };
         if !matches!(
             name,
             "LC_ALL"
@@ -227,6 +236,10 @@ fn read_stage(
                 | "LC_MESSAGES"
                 | "LC_TIME"
                 | "LC_COLLATE"
+                | "LC_NUMERIC"
+                | "LC_MONETARY"
+                | "GREP_COLOR"
+                | "GREP_COLORS"
                 | "LANGUAGE"
                 | "CLICOLOR"
                 | "CLICOLOR_FORCE"
@@ -389,6 +402,18 @@ fn reader_option_implication() {
 #[ignore = "explicit reader and Git inspection differential"]
 fn inspection_implication() {
     differential(200_000, &["--inspections"]);
+}
+
+#[test]
+#[ignore = "explicit weighted read-form differential, even indices"]
+fn read_form_implication_even() {
+    differential(100_000, &["--forms", "0"]);
+}
+
+#[test]
+#[ignore = "explicit weighted read-form differential, odd indices"]
+fn read_form_implication_odd() {
+    differential(100_000, &["--forms", "1"]);
 }
 
 #[test]
