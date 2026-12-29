@@ -2380,6 +2380,14 @@ def _add_gate_arguments(parser: argparse.ArgumentParser) -> None:
                       help='verify: named module/class/method relative to --test-directory; repeat for a bounded batch')
     gate.add_argument("--verify-timeout", type=int, default=600, help="verify: maximum test process seconds")
     gate.add_argument("--retry-reason", default="", help="verify: changed external condition requiring fresh verification")
+    gate.add_argument("--regression-check", action="store_true", default=False,
+                      help="verify: opt-in before/after regression check in an isolated auxiliary worktree")
+    gate.add_argument("--regression-base", default="HEAD",
+                      help="verify: git ref for pre-fix baseline during --regression-check (default: HEAD)")
+    gate.add_argument("--regression-test-path", action="append", default=[],
+                      help="verify: project-relative test file inside --test-directory for --regression-check; repeatable")
+    gate.add_argument("--regression-timeout", type=int, default=60,
+                      help="verify: timeout seconds for isolated pre-fix regression check (default: 60)")
     gate.add_argument("--gate-name", "--name", dest="gate_name",
                       help="route gate name to record in the structured ledger")
     gate.add_argument("--status", type=canonical_status, choices=("SUCCESS", "FAIL"), default="SUCCESS")
@@ -2492,6 +2500,8 @@ def _parse_args(parser: argparse.ArgumentParser) -> argparse.Namespace:
         parser.error("--from-plan requires gate-batch without --template or manual gate records")
     if args.test_selector and args.hook != 'verify':
         parser.error('--test-selector is only valid for verify')
+    if (getattr(args, "regression_check", False) or getattr(args, "regression_test_path", [])) and args.hook != "verify":
+        parser.error("--regression-check and --regression-test-path are only valid for verify")
     return args
 
 

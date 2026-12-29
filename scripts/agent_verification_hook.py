@@ -81,7 +81,10 @@ def _verify_selection(args, path, preflight, command):
         )
     started = monotonic()
     observed = {}
-    code, count, passed = execute_unittest(command, args.project, args.verify_timeout, observed=observed)
+    capture = {}
+    code, count, passed = execute_unittest(
+        command, args.project, args.verify_timeout, observed=observed, capture=capture,
+    )
     after = _snapshot(preflight, candidate)
     stable = before["reuse_snapshot"] == after["reuse_snapshot"]
     success, result, execution_json, failure_sig_input, fields = _evaluate_execution_verdict(
@@ -93,6 +96,31 @@ def _verify_selection(args, path, preflight, command):
     after["status"] = "SUCCESS" if success else "FAIL"
     if not success:
         after.pop("reuse_snapshot", None)
+    regression_report = None
+    if getattr(args, "regression_check", False):
+        from agent_regression_check import DEFAULT_REGRESSION_TIMEOUT, run_regression_check
+
+        regression_report = run_regression_check(
+            project=args.project,
+            command=command,
+            test_directory=args.test_directory,
+            test_pattern=args.test_pattern,
+            test_selectors=list(getattr(args, "test_selector", []) or []),
+            base_ref=str(getattr(args, "regression_base", "HEAD") or "HEAD"),
+            test_paths=list(getattr(args, "regression_test_path", []) or []),
+            timeout=getattr(args, "regression_timeout", DEFAULT_REGRESSION_TIMEOUT),
+            run_id=str(preflight.get("agent_run_id") or ""),
+            after_code=code,
+            after_count=count,
+            after_passed=passed,
+            after_stable=stable,
+            after_tail=capture.get("tail", ""),
+        )
+        after["fields"]["regression_status"] = regression_report["status"]
+        after["fields"]["regression_summary"] = regression_report["summary"]
+        after["fields"]["regression_check"] = json.dumps(
+            regression_report, ensure_ascii=False, separators=(",", ":"),
+        )
     record_many_gate_evidence(evidence_path=path, preflight=preflight, records=[after])
     if success:
         clear_verification_attempt(evidence_path=path, preflight=preflight, identity=identity, attempt=attempt)
@@ -103,13 +131,25 @@ def _verify_selection(args, path, preflight, command):
         record_failure_checkpoints(evidence_path=path, preflight=preflight, checkpoints=["tests"],
                                    signature=signature, checkpoint_signatures={"tests": signature})
     progress, guidance = _verification_progress(args, path, preflight, success)
+    messages = [result]
+    if regression_report is not None:
+        messages.append(regression_report["summary"])
+    messages.extend([
+        *guidance,
+        f"Execution record: receipt_ref={preflight.get('agent_run_id', '')}; execution_id={execution_id}",
+        f"Remaining route gates: {progress['remaining_gates']}",
+    ])
+    payload = {
+        "gate_evidence": after,
+        "gate_progress": progress,
+        "execution_reference": {"receipt_ref": preflight.get("agent_run_id", ""), "execution_id": execution_id},
+    }
+    if regression_report is not None:
+        payload["regression_check"] = regression_report
     return finish_with_result(
         "verify", success,
-        [result, *guidance,
-         f"Execution record: receipt_ref={preflight.get('agent_run_id', '')}; execution_id={execution_id}",
-         f"Remaining route gates: {progress['remaining_gates']}"],
-        getattr(args, "output", None), {"gate_evidence": after, "gate_progress": progress,
-            "execution_reference": {"receipt_ref": preflight.get('agent_run_id', ''), 'execution_id': execution_id}},
+        messages,
+        getattr(args, "output", None), payload,
         getattr(args, "repair_cycle", 0),
         verification_failure="" if success else "task_failure",
     )
@@ -290,7 +330,8 @@ def _native_selection_valid(operation: str, payload: dict) -> bool:
 
 def execute_unittest(command: list[str], project: Path, timeout: float,
                      extra_env: dict[str, str] | None = None,
-                     process_admission=None, observed: dict | None = None) -> tuple[int, int, bool]:
+                     process_admission=None, observed: dict | None = None,
+                     capture: dict[str, str] | None = None) -> tuple[int, int, bool]:
     # Spool output rather than retaining an unbounded child log in memory or
     # the ledger. Print a bounded tail for diagnosis; persist only result facts.
     if process_admission is not None and os.name != "posix":
@@ -317,6 +358,8 @@ def execute_unittest(command: list[str], project: Path, timeout: float,
         output.seek(0, 2)
         output.seek(max(0, output.tell() - 16384))
         tail = output.read().decode("utf-8", errors="replace")
+        if capture is not None:
+            capture["tail"] = tail
         print(tail, end="" if tail.endswith("\n") else "\n")
         native_receipt = _native_read_receipt(receipt, command[-1], observed)
         if native_receipt is not None:
