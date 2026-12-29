@@ -1,79 +1,34 @@
-//! owner: single local Python script under active Bash workflow admission;
+//! owner: non-read Bash activity under active workflow admission;
 //! allowed imports: pretool isolation, session and activity guards, std, serde_json;
 //! forbidden imports: execution, new authority, query parsing, lifecycle transitions;
 //! callers/tests: PretoolProcess, test_native_pretool_active_bash;
 //! verification: generated launcher parity, raw replay, state and failing Python.
-use super::{absent, identifier, isolated, lock, ordinary, records::Record, run, CallbackGuard};
+use super::{identifier, isolated, lock, records::Record, run, CallbackGuard};
 use super::{Renderer, State, OVERRIDES};
 use serde_json::Value;
 use std::{
     env,
     ffi::OsStr,
     fs,
-    io::ErrorKind,
     path::{Path, PathBuf},
 };
 
-// Accept exactly two words. Even ordinary filenames can select a Moru
-// control script, a build guard or a publication. No flags or shell syntax.
-const RESERVED: &str = "agent worker claude codex agy grok gemini moru hq shell bash nohup \
-    setsid disown spawn process exec kill pid stop signal sudo eval git push publish release \
-    deploy upload tag merge gh vercel sign notarize build make test package compile install \
-    cargo gradle xcode npm run workflow project-discover live_device path_claims figma setup \
-    hook secret token password passwd credential private key auth ssh env remove unlink delete \
-    trash discard purge clean retire wipe rm mv";
-
-fn script(command: &str) -> Option<&str> {
-    let relative = command.strip_prefix("python3 ")?;
-    let (dir, name) = relative.strip_suffix(".py")?.split_once('/')?;
-    for part in [dir, name] {
-        if part.starts_with('-') || part.len() > 64 || !identifier(part) {
-            return None;
-        }
-    }
-    let lower = relative.to_ascii_lowercase();
-    (!RESERVED.split_whitespace().any(|word| lower.contains(word))).then_some(relative)
-}
-
-fn local_script(root: &Path, relative: &str) -> Option<PathBuf> {
-    // path_arguments also inspects the program as a relative target and
-    // the slash suffix as an independent absolute path, even for dir/file.py.
-    absent(&root.join("python3"))?;
-    let target = root.join(relative);
-    let slash = Path::new("/");
-    absent(&slash.join(target.file_name()?))?;
-    for marker in [
-        ".git",
-        ".agents",
-        ".moru",
-        "AGENTS.md",
-        "CLAUDE.md",
-        "CODEX.md",
-    ] {
-        absent(&slash.join(marker))?;
-    }
-    ordinary(root, &target, false)?;
-    // A Python alias resolving to the launcher or another Moru program
-    // could select runtime control. Leave any unusual lookup to Python.
-    for dir in env::split_paths(&env::var_os("PATH")?) {
-        match dir.join("python3").canonicalize() {
-            Ok(p) => {
-                let suffix = p.file_name()?.to_str()?.strip_prefix("python3")?;
-                if !suffix.bytes().all(|c| c.is_ascii_digit() || c == b'.') {
-                    return None;
-                }
-            }
-            Err(e) if e.kind() == ErrorKind::NotFound => {}
-            _ => return None,
-        }
-    }
-    Some(target)
-}
+#[path = "pretool_operands.rs"]
+mod operands;
+#[path = "pretool_bound_program.rs"]
+mod program;
+#[path = "pretool_bound_scope.rs"]
+mod scope;
+#[path = "pretool_shell_words.rs"]
+mod words;
 
 fn global_state(runtime: &str) -> Option<PathBuf> {
     if env::var_os("MORU_PRETOOL_RUNTIME").is_some_and(|v| v != runtime)
         || env::vars_os().any(|(key, _)| {
             let key = key.to_string_lossy();
+            if key == "MORU_SCOPE_FIREWALL" {
+                return false;
+            }
             OVERRIDES
                 .split_whitespace()
                 .any(|prefix| key.starts_with(prefix))
@@ -99,7 +54,10 @@ pub(in super::super) fn quiet(
     payload: &Value,
     command: &str,
 ) -> Option<()> {
-    let relative = script(command)?;
+    use crate::pretool_firewall::Firewall;
+    if Firewall::enabled() && Firewall::secret_command(command) {
+        return None;
+    }
     let runtime = alias.to_str()?.strip_suffix("-pretool-gate")?;
     let session = payload.get("session_id")?.as_str()?;
     let root = Path::new(payload.get("cwd")?.as_str()?);
@@ -135,34 +93,61 @@ pub(in super::super) fn quiet(
         return None;
     }
     let global = global_state(runtime)?;
-    let target = local_script(root, relative)?;
-    if !isolated(root)? {
+    let scope = scope::Scope::inspect(command, root, &global)?;
+    if scope.kind == "read_only" || scope.projects.roots != [root] || !isolated(root)? {
         return None;
     }
     CallbackGuard::root(launcher, "python3")?;
+    record(root, &global, runtime, session, || {
+        if scope::Scope::inspect(command, root, &global)? != scope || !isolated(root)? {
+            return None;
+        }
+        Some(())
+    })
+}
+
+fn locked(root: &Path) -> Option<(fs::File, fs::File)> {
     let state = root.join(".moru");
     State::safe_path(root, &state.join(".state.lock"))?;
     State::safe_path(root, &state.join("run-registry.json"))?;
-    let _project = lock(&state.join(".state.lock.lock"))?;
-    let _registry = lock(&state.join(".run-registry.json.lock"))?;
-    // Like leader_project and the Edit path, an ancestor's HQ owner
-    // can govern only a session carrying the app's session identity.
-    if env::var_os("MORU_SESSION_ID").is_some() {
-        for dir in root.ancestors().take(12) {
-            absent(&dir.join(".moru/hq/owner.json"))?;
-        }
-    }
-    // Keep both locks through the last admission check and the two
-    // activity records. Bash never pays the file budget or Edit checkpoint.
-    let run_dir = run::admitted(root, runtime, session, false)?;
-    State::empty(&state.join("claims"))?;
-    let writes = Record::activity(root, &global, session, &target, false)?;
-    local_script(root, relative)?;
-    if !isolated(root)? || run::admitted(root, runtime, session, false)? != run_dir {
+    let project = lock(&state.join(".state.lock.lock"))?;
+    let registry = lock(&state.join(".run-registry.json.lock"))?;
+    Some((project, registry))
+}
+
+fn record(
+    root: &Path,
+    global: &Path,
+    runtime: &str,
+    session: &str,
+    recheck: impl FnOnce() -> Option<()>,
+) -> Option<()> {
+    let claims = root.join(".moru/claims");
+    let claim = {
+        let _locks = locked(root)?;
+        State::empty(&claims)?;
+        run::Admission::bash(root, runtime, session)?
+    };
+    // Between lookups a peer may complete, or this binding may be
+    // revoked. Re-evaluate paths without blocking registry writers.
+    recheck()?;
+    let _locks = locked(root)?;
+    if super::super::possible_leader(root) {
         return None;
     }
+    State::empty(&claims)?;
+    if run::Admission::bash(root, runtime, session)? != claim {
+        return None;
+    }
+    // Bash never pays the file budget or an Edit checkpoint. From the
+    // first best-effort write onward replay is no longer possible.
+    let writes = Record::activity(root, global, session, root, false)?;
     for write in writes {
         write.apply();
     }
     Some(())
 }
+
+#[cfg(test)]
+#[path = "pretool_bound_tests.rs"]
+mod tests;

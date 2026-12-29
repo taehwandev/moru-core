@@ -109,23 +109,27 @@ class ActiveBashTests(unittest.TestCase):
         gate.parity(b"{bad", warning=b"JSONDecodeError")
         for tail in (" && git push", " && killall demo", " && cargo build", " ; codex exec task"):
             gate.parity(bash(gate, COMMAND + tail), deny=True)
-        for cmd in (COMMAND + " --verbose", COMMAND + "\n", "python3 -m pytest", "python3 -c 'pass'",
-                    "python3 scripts/../report.py", "python3 scripts/$name.py", "python3 'scripts/report.py'",
-                    "python3 scripts/report.py > file", "python3 scripts/report.py\0", "python3 /tmp/report.py"):
+        for cmd in (COMMAND + " --verbose", COMMAND + "\n", "python3 -c 'pass'",
+                    "python3 scripts/../report.py", "python3 'scripts/report.py'",
+                    "python3 scripts/report.py > file", f"python3 {gate.base}/missing.py"):
+            gate.effects(bash(gate, cmd))
+        for cmd in ("python3 -m pytest", "python3 scripts/report.py\0",
+                    "python3 scripts/$name.py", "python3 scripts/kill.py"):
             gate.check_path(bash(gate, cmd))
-        for word in ("build", "secret", "worker", "kill", "rm", "HQ", "deploy", "agent", "publish"):
+        for word in ("build", "secret", "worker", "rm", "HQ", "deploy", "agent", "publish"):
             (gate.project / f"scripts/{word}.py").touch()
-            gate.check_path(bash(gate, f"python3 scripts/{word}.py"))
+            gate.effects(bash(gate, f"python3 scripts/{word}.py"))
 
     def test_unsupported_callers_and_redirected_paths_replay_once(self):
         gate = checkout(self, "codex")
-        for env in ({"MORU_SCOPE_FIREWALL": "1"}, {"MORU_CODEX_GATE_MAX_AGE_SECONDS": "0"},
+        gate.effects(bash(gate), MORU_SCOPE_FIREWALL="1")
+        for env in ({"MORU_CODEX_GATE_MAX_AGE_SECONDS": "0"},
                     {"MORU_WORKER_EVIDENCE": str(gate.evidence)}, {"MORU_SUB_RUN_EVIDENCE": "other"}):
             gate.check_path(bash(gate), **env)
         gate.check_path(bash(gate, agent_id="child"))
         gate.check_path(bash(gate, tool_input={"command": COMMAND, "run_in_background": True}))
         gate.check_path(bash(gate, tool_input={"command": COMMAND, "file_path": "extra"}))
-        gate.check_path(bash(gate, "python3 scripts/missing.py"))
+        gate.effects(bash(gate, "python3 scripts/missing.py"))
         script = gate.project / "scripts/report.py"
         script.rename(gate.base / "other.py")
         script.symlink_to(gate.base / "other.py")
@@ -137,6 +141,8 @@ class ActiveBashTests(unittest.TestCase):
         gate.check_path(bash(gate))
         (gate.project / "python3").rename(gate.base / "shadow")
         (gate.project / "scripts/.git").mkdir()
+        gate.effects(bash(gate))
+        (gate.project / "scripts/AGENTS.md").write_text("Moru\n")
         gate.check_path(bash(gate))
 
 

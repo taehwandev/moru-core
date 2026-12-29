@@ -93,7 +93,7 @@ pub(super) fn quiet(launcher: &OsStr, alias: &OsStr, payload: &Value) -> Option<
     let staged = global.join("skill-learning/staged");
     State::safe_path(Path::new("/"), &staged)?;
     State::empty(&staged)?;
-    let dir = run::admitted(root, runtime, session, patch)?;
+    let dir = run::Admission::edit(root, runtime, session, patch)?;
     if isolated(root)? != required {
         return None;
     }

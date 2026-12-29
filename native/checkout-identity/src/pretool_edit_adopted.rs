@@ -48,7 +48,7 @@ impl<'a> Claim<'a> {
 
     pub(super) fn confirm(&self) -> Option<()> {
         if !super::isolated(self.root)?
-            || super::run::admitted(self.root, "codex", self.session, true)? != self.dir
+            || super::run::Admission::edit(self.root, "codex", self.session, true)? != self.dir
         {
             return None;
         }

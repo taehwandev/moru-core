@@ -2,7 +2,7 @@
 //! forbidden imports: writes, transcript ingestion; callers/tests: pretool_edit, test_native_pretool_edits;
 //! verification: replay on stale, conflicting, read-only or ambiguous evidence.
 use super::{absent, State};
-use serde_json::Value;
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -14,23 +14,90 @@ fn digest(text: &str) -> String {
     format!("{:x}", Sha256::digest(text.as_bytes()))
 }
 
-// Both existing registry locks are held by the caller through the final path check.
-pub(super) fn admitted(root: &Path, runtime: &str, session: &str, patch: bool) -> Option<PathBuf> {
-    let generation = u64::from(
-        patch && runtime == "codex" && std::env::var_os("MORU_SUB_RUN_EVIDENCE").is_some(),
-    );
+// Compare the selected row and the exact evidence on re-entry. A peer's
+// terminal transition must not invalidate an unrelated live admission.
+#[derive(PartialEq)]
+pub(super) struct Admission {
+    directory: PathBuf,
+    claim: Value,
+    evidence: String,
+}
+
+impl Admission {
+    // Both existing registry locks are held by the caller through the final path check.
+    pub(super) fn edit(root: &Path, runtime: &str, session: &str, patch: bool) -> Option<PathBuf> {
+        let registry = registry(root)?;
+        let (run, history) = registry["runs"].as_array()?.split_last()?;
+        if history.iter().any(|r| {
+            !matches!(r["state"].as_str(), Some("completed" | "cancelled"))
+                || r["evidence_key"] == run["evidence_key"]
+        }) {
+            return None;
+        }
+        Some(validated(root, runtime, session, patch, run)?.directory)
+    }
+
+    // Use the same canonical evidence matcher as registered_session_matches.
+    // A duplicate key, ambiguous owner, or noncanonical active claim needs
+    // Python's compatibility walk. Neither lock is acquired by the matcher.
+    pub(super) fn bash(root: &Path, runtime: &str, session: &str) -> Option<Self> {
+        let registry = registry(root)?;
+        let mut keys = std::collections::HashSet::new();
+        let mut active = Vec::new();
+        let mut claims = Vec::new();
+        let mut generations = Vec::new();
+        for run in registry["runs"].as_array()? {
+            let key = run.get("evidence_key")?.as_str()?;
+            if !keys.insert(key) {
+                return None;
+            }
+            match run["state"].as_str()? {
+                "completed" | "cancelled" => continue,
+                "running" | "resuming" | "paused" => {}
+                _ => return None,
+            }
+            active.push(run);
+            claims.push(json!([key, run["run_id"], run["evidence_name"]]));
+            generations.push(run["resume_generation"].as_i64()?);
+        }
+        let payload = json!({"project":root,"runtime":runtime,"session":session,
+            "claims":claims,"generations":generations});
+        let matched =
+            crate::registry_read::RegistryRead::inspect("evidence-session-matches", &payload)?;
+        let [index] = matched.as_array()?.as_slice() else {
+            return None;
+        };
+        validated(
+            root,
+            runtime,
+            session,
+            false,
+            active.get(index.as_u64()? as usize)?,
+        )
+    }
+}
+
+fn registry(root: &Path) -> Option<Value> {
     let state = root.join(".moru");
     let registry: Value =
         serde_json::from_str(&State::read(&state.join("run-registry.json"), 1048576)?).ok()?;
-    let (run, history) = registry.get("runs")?.as_array()?.split_last()?;
+    (registry["schema_version"] == 1).then_some(registry)
+}
+
+fn validated(
+    root: &Path,
+    runtime: &str,
+    session: &str,
+    patch: bool,
+    run: &Value,
+) -> Option<Admission> {
+    let state = root.join(".moru");
+    let generation = u64::from(
+        patch && runtime == "codex" && std::env::var_os("MORU_SUB_RUN_EVIDENCE").is_some(),
+    );
     let id = run.get("run_id")?.as_str()?;
     let relative = format!(".moru/runs/{id}/preflight.json");
-    if registry["schema_version"] != 1
-        || run["state"] != "running"
-        || history.iter().any(|r| {
-            !matches!(r["state"].as_str(), Some("completed" | "cancelled"))
-                || r["evidence_key"] == run["evidence_key"]
-        })
+    if run["state"] != "running"
         || id.len() != 32
         || !id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
         || run["project_id"] != digest(root.to_str()?)
@@ -88,7 +155,11 @@ pub(super) fn admitted(root: &Path, runtime: &str, session: &str, patch: bool) -
     if patch {
         settled_patch(dir, id, &digest(&raw))?;
     }
-    Some(dir.to_owned())
+    Some(Admission {
+        directory: dir.to_owned(),
+        claim: run.clone(),
+        evidence: raw,
+    })
 }
 
 // Codex never opens a mutation bracket. Limit this path to the settled

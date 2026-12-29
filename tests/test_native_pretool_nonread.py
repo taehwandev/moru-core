@@ -77,7 +77,6 @@ class NonreadBash(unittest.TestCase):
                 with self.subTest(runtime=runtime, state=state):
                     g, flags = checkout(self, runtime, state)
                     event = bash(g, COMMAND + " --verbose")
-                    g.check_path(event, **flags)
                     before = g.snapshot()
                     self.assertEqual(edits.SILENT, g.call(event, backend="python", **flags))
                     expected = g.snapshot()
@@ -87,7 +86,9 @@ class NonreadBash(unittest.TestCase):
                     for marker in (g.edited, g.index):
                         marker.parent.rename(g.base / marker.parent.name)
                     self.assertEqual(before, g.snapshot())
-                    self.assertEqual(edits.SILENT, g.call(event, **flags))
+                    g.calls.write_bytes(b"")
+                    self.assertEqual(edits.SILENT, g.call(event, PATH=str(g.base), **flags))
+                    self.assertEqual(b"", g.calls.read_bytes())
                     self.assertEqual(expected, g.snapshot())
                     g.effects(bash(g), **flags)
                     for name in (".state.lock.lock", ".run-registry.json.lock"):
@@ -103,8 +104,7 @@ class NonreadBash(unittest.TestCase):
             with self.subTest(runtime=runtime):
                 g, flags = checkout(self, runtime, "linked")
                 event = bash(g, COMMAND + " --메모")
-                g.check_path(event, **flags)
-                # Interrupt the fallback between its two best-effort writes.
+                # Interrupt the reference between its two best-effort writes.
                 original = type(g.index).open
                 attempts = []
 
@@ -122,7 +122,7 @@ class NonreadBash(unittest.TestCase):
                 peer = "/동료/프로젝트\n"
                 g.index.parent.mkdir(parents=True, exist_ok=True)
                 g.index.write_text(peer)
-                g.effects(bash(g), **flags)
+                g.effects(event, **flags)
                 self.assertEqual(peer + str(g.project) + "\n", g.index.read_text())
                 # A torn UTF-8 sequence must reach Python before another write.
                 g.index.write_bytes(peer.encode()[:-2])
