@@ -42,7 +42,7 @@ impl Record {
     ) -> Option<Option<Self>> {
         let dir = root.join(".moru/claude-pretool-gate");
         if count
-            && !matches!(target.extension()?.to_str()?, "md" | "txt")
+            && !matches!(target.extension()?.to_str()?, "md" | "txt" | "shader")
             && !target.iter().any(|part| part == ".moru")
         {
             absent(&dir.join(format!("{session}.sprawl-ack")))?;

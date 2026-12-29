@@ -20,35 +20,45 @@ fn digest(text: &str) -> String {
 pub(super) struct Admission {
     pub(super) directory: PathBuf,
     claim: Value,
+    receipt: Option<String>,
     pub(super) evidence: String,
 }
 
 impl Admission {
     pub(super) fn opening(root: &Path, session: &str) -> Option<Self> {
         let registry = registry(root)?;
-        let row = super::adopted::identity::Identity::interactive(
-            root,
-            registry["runs"].as_array()?,
-            "claude",
-            session,
-        )?;
-        validated(
+        let rows = registry["runs"].as_array()?;
+        let (row, receipt) = if std::env::var_os("MORU_SUB_RUN_EVIDENCE").is_some() {
+            let (row, receipt) = crate::quiet_hook_process::Opening::worker(root, rows, session)?;
+            (row, Some(receipt))
+        } else {
+            (
+                super::adopted::identity::Identity::interactive(root, rows, "claude", session)?,
+                None,
+            )
+        };
+        let mut admission = validated(
             root,
             "claude",
             session,
             false,
             row,
             Some(row["resume_generation"].as_u64()?),
-        )
+        )?;
+        admission.receipt = receipt;
+        Some(admission)
     }
     // Both existing registry locks are held by the caller through the final path check.
     pub(super) fn edit(root: &Path, runtime: &str, session: &str, patch: bool) -> Option<Self> {
         let registry = registry(root)?;
         let rows = registry["runs"].as_array()?;
-        if patch && cfg!(target_os = "macos") && std::env::var_os("MORU_SUB_RUN_EVIDENCE").is_none()
-        {
-            let run =
-                super::adopted::identity::Identity::interactive(root, rows, runtime, session)?;
+        if patch && cfg!(target_os = "macos") {
+            use super::adopted::identity::Identity;
+            let run = if std::env::var_os("MORU_SUB_RUN_EVIDENCE").is_some() {
+                Identity::adopted_row(root, &std::env::var("MORU_CORE_RUN_ID").ok()?, rows)?
+            } else {
+                Identity::interactive(root, rows, runtime, session)?
+            };
             return validated(root, runtime, session, true, run, None);
         }
         let (run, history) = rows.split_last()?;
@@ -156,6 +166,13 @@ fn validated(
     let bound = &evidence["runtime_session"];
     let route = &evidence["route"];
     let intent = &route["request_classification"]["intent_envelope"];
+    if opening_generation.is_some()
+        && std::env::var_os("MORU_SUB_RUN_EVIDENCE").is_some()
+        && (evidence.get("sub_run_rebind").is_some()
+            || bound != &json!({"runtime":"claude","session_id":session,"resume_generation":1}))
+    {
+        return None;
+    }
     if evidence["project"] != root.to_str()?
         || evidence["agent_run_id"] != id
         || bound["runtime"] != runtime
@@ -194,6 +211,7 @@ fn validated(
     Some(Admission {
         directory: dir.to_owned(),
         claim: run.clone(),
+        receipt: None,
         evidence: raw,
     })
 }

@@ -51,6 +51,27 @@ fn directory_id(dir: &Path) -> Option<(u64, u64)> {
 }
 
 impl<'a> Opening<'a> {
+    // Use the close's exact claim and receipt. The registry need not end
+    // with this run. A missing receipt requires Python's one-time handoff.
+    pub(crate) fn worker(
+        root: &Path,
+        rows: &'a [Value],
+        session: &str,
+    ) -> Option<(&'a Value, String)> {
+        let evidence = env::var_os("MORU_SUB_RUN_EVIDENCE")?;
+        let dir = super::adopted_dir(root, session, &evidence)?;
+        if env::current_dir().ok()? != root || rows.len() > 512 {
+            return None;
+        }
+        State::safe_path(root, &dir.join("preflight.json"))?;
+        Identity::single(&root.join(".moru/run-registry.json"))?;
+        Identity::single(&dir.join("preflight.json"))?;
+        absent(&dir.join(".checkpoint-transaction"))?;
+        absent(&dir.join("sub-run-rebind.claim"))?;
+        let row = Identity::adopted_row(root, dir.file_name()?.to_str()?, rows)?;
+        Some((row, super::Claim::receipt(root, &dir, session)?))
+    }
+
     pub(crate) fn claim_locks(root: &Path, wait: bool) -> Option<[fs::File; 2]> {
         super::locks(root, wait)
     }

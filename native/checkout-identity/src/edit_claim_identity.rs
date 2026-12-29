@@ -14,6 +14,46 @@ pub(in super::super) struct Identity {
 }
 
 impl Identity {
+    pub(in super::super) fn adopted_row<'a>(
+        root: &Path,
+        id: &str,
+        rows: &'a [Value],
+    ) -> Option<&'a Value> {
+        use sha2::{Digest, Sha256};
+        let sha = |s: &str| format!("{:x}", Sha256::digest(s.as_bytes()));
+        let project = sha(root.to_str()?);
+        if rows.len() > 512 {
+            return None;
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut selected = None;
+        for row in rows {
+            let rid = row["run_id"].as_str()?;
+            if rid.len() != 32
+                || !rid.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                || !seen.insert(rid)
+                || row["project_id"] != project
+                || row["evidence_name"] != "preflight.json"
+                || row["evidence_key"] != sha(&format!(".moru/runs/{rid}/preflight.json"))
+            {
+                return None;
+            }
+            if rid == id {
+                selected = Some(row);
+            } else if !matches!(row["state"].as_str()?, "completed" | "cancelled" | "failed") {
+                return None;
+            }
+        }
+        let row = selected?;
+        if row["state"] != "running"
+            || row["resume_generation"] != 1
+            || row["owner"] != Self::owner()?
+        {
+            return None;
+        }
+        Some(row)
+    }
+
     // Caller holds project, then registry. Prove each live binding, but only
     // return the selected row. Peers may advance between observations.
     pub(in super::super) fn interactive<'a>(
@@ -125,11 +165,16 @@ impl Identity {
         marker: &Value,
         claim: &Value,
     ) -> Option<()> {
-        let at = claim["at"].as_str()?;
         (marker
             == &json!({"schema":1,"runtime":runtime,"placeholderSessionId":session,
-                            "workDir":root,"rebind":false})
-            && claim.as_object()?.len() == 2
+                            "workDir":root,"rebind":false}))
+            .then_some(())?;
+        Self::receipt(session, claim)
+    }
+
+    pub(super) fn receipt(session: &str, claim: &Value) -> Option<()> {
+        let at = claim["at"].as_str()?;
+        (claim.as_object()?.len() == 2
             && claim["sessionId"] == session
             && at.ends_with("+00:00")
             && OverheadStamp::parse(at)??.iso == at)

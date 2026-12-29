@@ -2,7 +2,7 @@
 //! forbidden imports: adoption, lifecycle and verdict output; callers/tests: pretool_edit, test_native_claude_open;
 //! verification: exact Python retry after each interruptible effect and silent launcher parity.
 use super::{
-    absent, core_profile, isolated, lock, ordinary, records::Record, run::Admission, CallbackGuard,
+    absent, checkout, core_profile, lock, ordinary, records::Record, run::Admission, CallbackGuard,
     Renderer, State,
 };
 use crate::quiet_hook_process::Opening;
@@ -30,7 +30,7 @@ fn no_overrides(root: &Path, global: &Path) -> Option<()> {
     State::safe_path(Path::new("/"), &staged)?;
     State::empty(&staged)?;
     State::empty(&root.join(".moru/claims"))?;
-    (isolated(root)? && !core_profile(root)?).then_some(())
+    (!core_profile(root)?).then_some(())
 }
 
 pub(super) fn admit(
@@ -66,6 +66,14 @@ pub(super) fn admit(
         Admission::opening(root, session)?
     };
     let dir = &admission.directory;
+    let worker = env::var_os("MORU_SUB_RUN_EVIDENCE").is_some();
+    // The project and registry locks have been released. Use the same
+    // owner-before-transaction order as the adopted post callback.
+    let _owner = if worker {
+        Some(lock(&dir.join(".sub-run-owner.claim.lock"))?)
+    } else {
+        None
+    };
     let marker = dir.join("required-docs-delivered.json");
     let delivery = dir.join("required-docs-delivered.json.lock");
     let transcript = Path::new(event["transcript_path"].as_str()?);
@@ -76,13 +84,21 @@ pub(super) fn admit(
         (stamp, admission.offset(event)?.0)
     };
     let policy = root.join(".agents/shared/worktree-policy.json");
-    let policy_stamp = stamp(&policy)?;
+    let observe_policy = || {
+        if worker && absent(&policy).is_some() {
+            Some(None)
+        } else {
+            Some(Some(stamp(&policy)?))
+        }
+    };
+    let policy_stamp = observe_policy()?;
     let create = ordinary(root, target, tool == "Write")?;
     let opening = Opening::new(root, dir, &admission.evidence, (id, tool, relative), create)?;
     let original = if create { None } else { Some(stamp(target)?) };
     let confirm = || {
         no_overrides(root, &global)?;
-        if policy_stamp != stamp(&policy)?
+        if !checkout(root, worker)?
+            || policy_stamp != observe_policy()?
             || delivered != delivery_stamp()?
             || create != ordinary(root, target, tool == "Write")?
             || (!create && original != Some(stamp(target)?))
@@ -114,7 +130,7 @@ pub(super) fn admit(
         // Python interruption. Release the delivery lock before the registry.
         // Read-only resolution, worktree policy and workflow entry.
         recheck(true)?;
-        isolated(root)?.then_some(())?;
+        checkout(root, worker)?.then_some(())?;
         recheck(true)?;
         if let Some(budget) = Record::budget(root, session, target, create)? {
             budget.try_apply()?;

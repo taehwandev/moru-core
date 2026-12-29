@@ -1,7 +1,7 @@
 //! owner: exact active Claude edit binding; allowed imports: local state, identity, JSON;
 //! forbidden imports: writes and adoption; callers/tests: active post, test_native_claude_active;
 //! verification: peer changes under project then registry locks.
-use super::{absent, hex, sha, Event, Identity, State};
+use super::{absent, hex, Event, Identity, State};
 use serde_json::{json, Value};
 use std::{
     env,
@@ -20,33 +20,16 @@ pub(super) struct Claim {
     pub(super) shared: Identity,
 }
 impl Claim {
-    fn adopted<'a>(root: &Path, id: &str, rows: &'a [Value]) -> Option<&'a Value> {
-        let mut seen = std::collections::HashSet::new();
-        let mut selected = None;
-        for row in rows {
-            let rid = row["run_id"].as_str()?;
-            if !hex(rid, 32)
-                || !seen.insert(rid)
-                || row["project_id"] != sha(root.to_str()?)
-                || row["evidence_name"] != "preflight.json"
-                || row["evidence_key"] != sha(&format!(".moru/runs/{rid}/preflight.json"))
-            {
-                return None;
-            }
-            if rid == id {
-                selected = Some(row);
-            } else if !matches!(row["state"].as_str()?, "completed" | "cancelled" | "failed") {
-                return None;
-            }
-        }
-        let row = selected?;
-        if row["state"] != "running"
-            || row["resume_generation"] != 1
-            || row["owner"] != Identity::owner()?
-        {
-            return None;
-        }
-        Some(row)
+    pub(super) fn receipt(root: &Path, dir: &Path, session: &str) -> Option<String> {
+        let marker = dir.join("sub-run-binding.json");
+        let owner = dir.join("sub-run-owner.claim");
+        Identity::single(&marker)?;
+        Identity::single(&owner)?;
+        let binding: Value = serde_json::from_str(&State::read(&marker, 4096)?).ok()?;
+        let receipt = State::read(&owner, 4096)?;
+        let stamp: Value = serde_json::from_str(&receipt).ok()?;
+        Identity::adopted(root, "claude", session, &binding, &stamp)?;
+        Some(receipt)
     }
 
     pub(super) fn read(root: &Path, dir: &Path, session: &str, event: &Event) -> Option<Self> {
@@ -69,7 +52,7 @@ impl Claim {
         }
         let adopted = env::var_os("MORU_SUB_RUN_EVIDENCE").is_some();
         let row = if adopted {
-            Self::adopted(root, id, rows)?
+            Identity::adopted_row(root, id, rows)?
         } else {
             Identity::interactive(root, rows, "claude", session)?
         };
@@ -102,14 +85,7 @@ impl Claim {
         absent(&dir.join("sub-run-rebind.claim"))?;
         let mut receipt = String::new();
         if adopted {
-            let marker = dir.join("sub-run-binding.json");
-            let owner = dir.join("sub-run-owner.claim");
-            Identity::single(&marker)?;
-            Identity::single(&owner)?;
-            let binding: Value = serde_json::from_str(&State::read(&marker, 4096)?).ok()?;
-            receipt = State::read(&owner, 4096)?;
-            let stamp: Value = serde_json::from_str(&receipt).ok()?;
-            Identity::adopted(root, "claude", session, &binding, &stamp)?;
+            receipt = Self::receipt(root, dir, session)?;
         }
         let head = Identity::branch(root)?;
         let shared = Identity::branch(&rules)?;

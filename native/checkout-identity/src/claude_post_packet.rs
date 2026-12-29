@@ -198,7 +198,8 @@ impl Close {
             || packet["schema_version"] != 1
             || packet["run_id"] != id
             || packet["storage_class"] != "project_local_never_sync"
-            || !(packet["phase"] == "acting" || opening && packet["phase"] == "scoped")
+            || !(packet["phase"] == "acting"
+                || opening && matches!(packet["phase"].as_str()?, "scoped" | "reviewing" | "done"))
             || cp.get("mutation_pending")?.is_null() != opening
             || packet["generation"].as_u64()? >= (1 << 53) - 1
             || packet["binding"]

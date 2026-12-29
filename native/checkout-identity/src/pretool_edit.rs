@@ -34,7 +34,8 @@ pub(super) fn quiet(launcher: &OsStr, alias: &OsStr, payload: &Value) -> Option<
     let event = payload.get("hook_event_name");
     let tool = payload.get("tool_name")?.as_str()?;
     let patch = matches!(tool, "apply_patch" | "ApplyPatch");
-    let subrun = patch && runtime == "codex" && env::var_os("MORU_SUB_RUN_EVIDENCE").is_some();
+    let subrun = env::var_os("MORU_SUB_RUN_EVIDENCE").is_some();
+    let worker = subrun && !patch && runtime == "claude";
     let firewall = Firewall::enabled();
     if root.canonicalize().ok()?.as_os_str() != root.as_os_str()
         || session.len() > 128
@@ -49,7 +50,7 @@ pub(super) fn quiet(launcher: &OsStr, alias: &OsStr, payload: &Value) -> Option<
                     key.as_ref(),
                     "MORU_SCOPE_FIREWALL" | "MORU_OWNED_SCOPE" | "MORU_FORBIDDEN_SCOPE"
                 );
-            let binding = subrun
+            let binding = (worker || (subrun && patch && runtime == "codex"))
                 && matches!(
                     key.as_ref(),
                     "MORU_SUB_RUN_EVIDENCE" | "MORU_SUB_RUN_SESSION_ID"
@@ -63,14 +64,17 @@ pub(super) fn quiet(launcher: &OsStr, alias: &OsStr, payload: &Value) -> Option<
         let parsed = patch::Targets::parse(payload)?;
         (parsed.names, parsed.added)
     } else {
-        (vec![edit_name(payload)?], None)
+        (vec![edit_name(payload)?], Vec::new())
     };
     // Reject unsupported checkouts before hashing sources. Recheck under lock.
-    let required = isolated(root)?;
+    let required = checkout(root, subrun)?;
     let open = required && runtime == "claude" && !patch && !firewall;
+    if worker && !open {
+        return None;
+    }
     let targets = names
         .into_iter()
-        .map(|name| target_path(root, name, open))
+        .map(|name| target_path(root, name, open, patch))
         .collect::<Option<Vec<_>>>()?;
     if open {
         return opening::admit(launcher, root, session, payload, targets.first()?);
@@ -99,12 +103,12 @@ pub(super) fn quiet(launcher: &OsStr, alias: &OsStr, payload: &Value) -> Option<
     State::empty(&staged)?;
     let admission = run::Admission::edit(root, runtime, session, patch)?;
     let dir = &admission.directory;
-    if isolated(root)? != required {
+    if checkout(root, subrun)? != required {
         return None;
     }
     let mut count = false;
     for (index, path) in targets.iter().enumerate() {
-        let add = added == Some(index);
+        let add = added.contains(&index);
         let missing = ordinary(root, path, add || tool == "Write")?;
         if add && !missing {
             return None;
@@ -132,7 +136,7 @@ pub(super) fn quiet(launcher: &OsStr, alias: &OsStr, payload: &Value) -> Option<
     // Last compatibility decision. Never replay after committing any record.
     let claim;
     if subrun || (patch && cfg!(target_os = "macos")) {
-        claim = adopted::Claim::hold(root, &admission, session, &targets, added)?;
+        claim = adopted::Claim::hold(root, &admission, session, &targets, &added)?;
         claim.deliver(dir, payload, core)?;
     } else {
         delivery::settled(dir, payload, core)?;
@@ -170,7 +174,7 @@ fn edit_name(payload: &Value) -> Option<&str> {
     input.get("file_path")?.as_str()
 }
 
-fn target_path(root: &Path, name: &str, opening: bool) -> Option<PathBuf> {
+fn target_path(root: &Path, name: &str, opening: bool, patch: bool) -> Option<PathBuf> {
     let target = root.join(name);
     let relative = target.strip_prefix(root).ok()?;
     let name = relative.to_str()?.to_ascii_lowercase();
@@ -178,9 +182,21 @@ fn target_path(root: &Path, name: &str, opening: bool) -> Option<PathBuf> {
         "rs", "py", "md", "txt", "ts", "tsx", "js", "jsx", "kt", "swift", "go",
     ];
     let sensitive = "secret credential token password private key template env sample example id_";
+    let ext = relative.extension()?.to_str()?;
     if target.components().collect::<PathBuf>().as_os_str() != target.as_os_str()
-        || !extensions.contains(&relative.extension()?.to_str()?)
-        || !name.split('/').all(|part| {
+        || !(extensions.contains(&ext)
+            || (opening || patch) && matches!(ext, "cs" | "shader")
+            || opening && ext == "mjs"
+            || patch && (ext == "rb" || name.ends_with(".shader.meta")))
+        || !name.rsplit('/').enumerate().all(|(index, part)| {
+            if opening && index == 0 && ext == "swift" {
+                if let Some((base, category)) = part
+                    .strip_suffix(".swift")
+                    .and_then(|stem| stem.split_once('+'))
+                {
+                    return identifier(base) && identifier(category);
+                }
+            }
             let plain = if opening && !matches!(part, ".git" | ".moru") {
                 part.strip_prefix('.').unwrap_or(part)
             } else {
@@ -230,8 +246,25 @@ struct Policy {
 }
 
 fn isolated(root: &Path) -> Option<bool> {
+    checkout(root, false)
+}
+
+fn checkout(root: &Path, worker: bool) -> Option<bool> {
     let policy = root.join(".agents/shared/worktree-policy.json");
     State::safe_path(root, &policy)?;
+    // No declaration earns no entry waiver. A linked worker on a topic
+    // branch satisfies even the routing default. Never infer this on main.
+    if worker && absent(&policy).is_some() {
+        return check_branch(
+            root,
+            Policy {
+                schema_version: 1,
+                require_linked_worktree: true,
+                protected_branches: vec!["develop".into(), "main".into()],
+                require_workflow_entry: true,
+            },
+        );
+    }
     // Serde also accepts positional structs. Python treats arrays as an
     // invalid declaration and falls back to protected checkout defaults.
     let text = State::read(&policy, 16384)?;
@@ -240,6 +273,10 @@ fn isolated(root: &Path) -> Option<bool> {
     if policy.schema_version != 1 || policy.protected_branches.is_empty() {
         return None;
     }
+    check_branch(root, policy)
+}
+
+fn check_branch(root: &Path, policy: Policy) -> Option<bool> {
     let marker = root.join(".git");
     let (git, common) = match fs::symlink_metadata(&marker).ok()? {
         meta if meta.is_dir() && !policy.require_linked_worktree => {

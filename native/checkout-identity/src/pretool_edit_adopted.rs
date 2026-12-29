@@ -18,7 +18,7 @@ pub(super) struct Claim<'a> {
     admission: &'a Admission,
     session: &'a str,
     targets: &'a [PathBuf],
-    added: Option<usize>,
+    added: &'a [usize],
     adopted: Option<((Value, Identity), [fs::File; 2])>,
 }
 impl<'a> Claim<'a> {
@@ -27,7 +27,7 @@ impl<'a> Claim<'a> {
         admission: &'a Admission,
         session: &'a str,
         targets: &'a [PathBuf],
-        added: Option<usize>,
+        added: &'a [usize],
     ) -> Option<Self> {
         let dir = &admission.directory;
         let adopted = if env::var_os("MORU_SUB_RUN_EVIDENCE").is_some() {
@@ -50,11 +50,11 @@ impl<'a> Claim<'a> {
     }
 
     pub(super) fn confirm(&self) -> Option<()> {
-        if !super::isolated(self.root)? {
+        if !super::checkout(self.root, self.adopted.is_some())? {
             return None;
         }
         for (i, target) in self.targets.iter().enumerate() {
-            let added = self.added == Some(i);
+            let added = self.added.contains(&i);
             if super::ordinary(self.root, target, added)? != added {
                 return None;
             }
@@ -76,23 +76,14 @@ fn proof(root: &Path, dir: &Path, session: &str) -> Option<(Value, Identity)> {
     if env::current_dir().ok()?.as_os_str() != root.as_os_str()
         || env::var_os("MORU_SUB_RUN_EVIDENCE")? != path.as_os_str()
         || env::var("MORU_CORE_RUN_ID").ok()? != id
-        || env::var("MORU_SUB_RUN_SESSION_ID").ok()? != session
     {
         return None;
     }
     let registry = root.join(".moru/run-registry.json");
     Identity::single(&registry)?;
     let rows: Value = serde_json::from_str(&State::read(&registry, 1048576)?).ok()?;
-    let (row, history) = rows["runs"].as_array()?.split_last()?;
-    if row["run_id"] != id
-        || row["owner"] != Identity::owner()?
-        || row["resume_generation"] != 1
-        || history.iter().any(|other| other["run_id"] == id)
-    {
-        return None;
-    }
+    let row = Identity::adopted_row(root, id, rows["runs"].as_array()?)?;
     absent(&dir.join(".checkpoint-transaction"))?;
-    absent(&dir.join("sub-run-rebind.claim"))?;
     let read = |name: &str| -> Option<Value> {
         let file = dir.join(name);
         Identity::single(&file)?;
@@ -101,12 +92,37 @@ fn proof(root: &Path, dir: &Path, session: &str) -> Option<(Value, Identity)> {
     let marker = read("sub-run-binding.json")?;
     let claim = read("sub-run-owner.claim")?;
     let preflight = read("preflight.json")?;
-    Identity::adopted(root, "codex", session, &marker, &claim)?;
-    if preflight.get("sub_run_rebind").is_some()
-        || preflight["runtime_session"]
-            != json!({"runtime":"codex","session_id":session,"resume_generation":1})
+    let placeholder = env::var("MORU_SUB_RUN_SESSION_ID").ok()?;
+    let rebind = if placeholder == session {
+        absent(&dir.join("sub-run-rebind.claim"))?;
+        Identity::adopted(root, "codex", session, &marker, &claim)?;
+        if preflight.get("sub_run_rebind").is_some() {
+            return None;
+        }
+        None
+    } else {
+        // A finished handoff has two receipts for the real session. A
+        // placeholder alone never authorizes a rebind or a record write.
+        if !super::identifier(&placeholder)
+            || marker
+                != json!({"schema":1,"runtime":"codex","placeholderSessionId":placeholder,
+                                 "workDir":root,"rebind":true})
+            || preflight["sub_run_rebind"] != json!({"from":placeholder,"to":session})
+        {
+            return None;
+        }
+        let second = read("sub-run-rebind.claim")?;
+        Identity::receipt(session, &claim)?;
+        Identity::receipt(session, &second)?;
+        Some(second)
+    };
+    if preflight["runtime_session"]
+        != json!({"runtime":"codex","session_id":session,"resume_generation":1})
     {
         return None;
     }
-    Some((json!([row, claim, preflight]), Identity::branch(root)?))
+    Some((
+        json!([row, claim, rebind, preflight]),
+        Identity::branch(root)?,
+    ))
 }

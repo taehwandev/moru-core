@@ -71,7 +71,8 @@ class OpeningRetry(Opening):
         helper.write_text(RETRY)
         (c.base / "python3").write_text(f'#!/bin/sh\nexec "{sys.executable}" -B "{helper}" "$@"\n')
         self.original = self.save()
-        self.python_env = dict(environment(c.base), MORU_AUTO_WORK_START="0", MORU_LAUNCHER_BACKEND="python")
+        self.python_env = dict(environment(c.base), MORU_AUTO_WORK_START="0", MORU_LAUNCHER_BACKEND="python",
+                               **self.worker_env)
         return c
 
     def native(self, **inject):
@@ -87,7 +88,7 @@ class OpeningRetry(Opening):
         self.assertEqual((-signal.SIGKILL, b"", b""), result(child))
 
     def retry(self):
-        return self.c.call(self.raw, backend="python", MORU_AUTO_WORK_START="0")
+        return self.c.call(self.raw, backend="python", MORU_AUTO_WORK_START="0", **self.worker_env)
 
     def compare_retry(self, layout, action):
         c = self.start(layout)

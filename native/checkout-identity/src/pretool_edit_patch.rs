@@ -6,7 +6,7 @@ use serde_json::Value;
 
 pub(super) struct Targets<'a> {
     pub(super) names: Vec<&'a str>,
-    pub(super) added: Option<usize>,
+    pub(super) added: Vec<usize>,
 }
 
 impl<'a> Targets<'a> {
@@ -38,18 +38,17 @@ impl<'a> Targets<'a> {
             .strip_prefix("*** Begin Patch\n*** ")?
             .strip_suffix("\n*** End Patch")?;
         let mut names: Vec<&str> = Vec::new();
-        let mut added = None;
+        let mut added = Vec::new();
         for section in sections.split("\n*** ") {
             let name = if let Some(add) = section.strip_prefix("Add File: ") {
                 let (name, lines) = add.split_once('\n')?;
-                if added.is_some()
-                    || name.starts_with('/')
+                if name.starts_with('/')
                     || lines.contains("*** ")
                     || !lines.split('\n').all(|line| line.starts_with('+'))
                 {
                     return None;
                 }
-                added = Some(names.len());
+                added.push(names.len());
                 name
             } else {
                 update_name(section.strip_prefix("Update File: ")?)?
@@ -59,8 +58,19 @@ impl<'a> Targets<'a> {
             }
             names.push(name);
         }
-        // The two-section add/update case keeps its existing replay contract.
-        if added.is_some() && names.len() == 2 {
+        // Keep absolute updates single-target so a relative sibling cannot
+        // refer to the same file. Both names in a new asset pair must be absent.
+        if names.len() > 1 && names.iter().any(|name| name.starts_with('/')) {
+            return None;
+        }
+        if added.len() > 1 {
+            if names.len() != 2
+                || !names[0].ends_with(".shader")
+                || names[1].strip_suffix(".meta") != Some(names[0])
+            {
+                return None;
+            }
+        } else if !added.is_empty() && names.len() == 2 {
             return None;
         }
         Some(Self { names, added })
@@ -69,21 +79,29 @@ impl<'a> Targets<'a> {
 
 fn update_name(update: &str) -> Option<&str> {
     let (name, hunks) = update.split_once('\n')?;
-    if name.starts_with('/') || hunks.contains("*** ") {
+    if hunks.contains("*** ") {
         return None;
     }
     let mut changed = false;
+    let mut context = false;
     for (index, line) in hunks.split('\n').enumerate() {
         if line == "@@" || line.starts_with("@@ ") {
-            if index != 0 && !changed {
+            // A context locator can precede a more specific hunk header.
+            // A trailing locator alone never establishes an update.
+            if index != 0 && !changed && !context {
                 return None;
             }
+            context = line
+                .strip_prefix("@@ ")
+                .is_some_and(|s| !s.trim().is_empty());
             changed = false;
         } else if index == 0 {
             return None;
         } else if line.starts_with(['+', '-']) {
             changed = true;
-        } else if !line.starts_with(' ') {
+        } else if let Some(text) = line.strip_prefix(' ') {
+            context |= !text.trim().is_empty();
+        } else {
             return None;
         }
     }

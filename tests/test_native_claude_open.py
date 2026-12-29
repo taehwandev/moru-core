@@ -56,6 +56,17 @@ class Opening(PatchFixture):
                                transcript_path=str(c.transcript))
         self.raw = b" \n" + encode(self.payload) + b"\t"
         self.env = dict(PATH=str(c.base) + os.pathsep + os.environ["PATH"], MORU_AUTO_WORK_START="0")
+        self.worker_env = {}
+        return c
+
+    def worker(self):
+        c = self.c
+        registry = json.loads(c.registry.read_bytes())
+        for row in registry["runs"][1:]:
+            row["state"] = "cancelled"
+        write(c.registry, registry)
+        self.worker_env = interactive.active.adopt(c, "claude")
+        self.env.update(self.worker_env)
         return c
 
     def save(self):
@@ -89,7 +100,7 @@ class Opening(PatchFixture):
     def compare(self):
         c = self.c
         reset = self.save()
-        expected = c.call(self.raw, backend="python")
+        expected = c.call(self.raw, backend="python", **self.worker_env)
         self.assertEqual(SILENT, expected)
         reference = state(c)
         reset()
@@ -226,7 +237,7 @@ class ClaudeOpening(Opening):
 
     def test_packet_ledger_and_transaction(self):
         c = self.prepare(layout=True, generation=14)
-        for change in (dict(schema_version=2), dict(phase="done"), dict(generation=2**53-1),
+        for change in (dict(schema_version=2), dict(phase="blocked"), dict(generation=2**53-1),
                        dict(run_id="b"*32), dict(storage_class="shared"), dict(extra=1)):
             self.changed(self.packet, lambda data: data.update(change))
         self.changed(self.packet, lambda p: p["binding"].update(file_sha256="0"*64))
@@ -257,8 +268,8 @@ class ClaudeOpening(Opening):
 
 @unittest.skipUnless(sys.platform == "darwin", "Darwin process birth token")
 class OpeningGit(Opening):
-    def begin(self, layout=False):
-        c = self.prepare(layout, 5)
+    def begin(self, layout=False, generation=5):
+        c = self.prepare(layout, generation)
         self.reset = self.save()
         wrapper = c.base / "git"
         wrapper.write_text(
@@ -311,6 +322,13 @@ class OpeningGit(Opening):
                 dict(registry["runs"][0], **change), *registry["runs"][1:]])))
         registry["runs"][-1]["state"] = "completed"
         self.race(11, c.registry, encode(registry), accepted=True)
+
+    def test_receipt_after_last_git(self):
+        self.begin(True, generation=1)
+        c = self.worker()
+        self.reset = self.save()
+        self.race(11, c.evidence.with_name("sub-run-owner.claim"),
+                  encode(dict(sessionId=SESSION, at="2026-12-02T12:00:00+00:00")))
 
     def test_generation_and_git_inputs_move(self):
         c = self.begin()

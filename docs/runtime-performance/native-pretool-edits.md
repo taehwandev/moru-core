@@ -9,7 +9,8 @@ type: ai-generated
 ## Ownership
 
 Rust can open a fresh checkpoint for ordinary Claude Edit and Write calls
-on an interactive session's own writable run. Python retains every denial,
+on an interactive session's own writable run or an already adopted Claude
+worker's run. Python retains every denial,
 question and note. A post observes an edit and can leave an interrupted
 close for recovery. Codex patch admission has no checkpoint transition and
 can reuse the edit gate when every target belongs to one proven checkout.
@@ -22,7 +23,7 @@ environment, cwd and stdin. `pretool_process.rs` buffers a single JSON event.
 module shadows, directory membership and current source bytes on each admission.
 An unsupported request returns the original bytes to Python once before output,
 file creation or truncation. The interruption rule below applies only to an
-admitted interactive Claude opening. A successful ordinary gate returns 0
+admitted Claude opening. A successful ordinary gate returns 0
 with both streams empty. The gate never applies a patch.
 
 * Use the exact PreToolUse alias, event, tool name, session, agent identity,
@@ -38,7 +39,7 @@ with both streams empty. The gate never applies a patch.
   writable route and execution mode, worktree policy, protected branches,
   ticket and staged skill exceptions, entry freshness, session rebinding,
   automatic start, file budget, claims and final evidence lookup. An error,
-  question, denial, advisory, delegated worker, missing lock, contested lock,
+  question, denial, advisory, unbound worker, missing lock, contested lock,
   unfamiliar profile or unproven path goes to Python, including its lesson
   recording and error handling. Never turn a Python refusal into silent exit.
 * `pretool_edit.rs` checks canonical checkout and target, Git metadata, branch,
@@ -51,12 +52,15 @@ with both streams empty. The gate never applies a patch.
 * For Codex `apply_patch` and `ApplyPatch`, `pretool_edit_patch.rs` requires
   PreToolUse and at most 512 KiB, LF only. Accept one to eight relative
   Update File sections, each with changed hunks, or a single Add File.
-  One add can accompany two to seven updates in any order. Keep the
-  two-section add/update case and multiple adds on the Python path.
+  A nonempty context locator or context line can precede the changed hunk. A single
+  update may use a canonical absolute path inside the checkout. One add
+  can accompany two to seven updates in any order. Two adds qualify only
+  for a shader followed by its matching metadata file. Mixed pairs and
+  all other multiple adds stay on the Python path.
   Require a relative add with one or more plus lines, no embedded headers,
   an existing safe parent and a positively absent leaf under lock. Reject duplicate
   names even with ASCII case changes. Validate every path before hashing
-  sources. Record the add's position and check all targets in input order
+  sources. Record each add's position and check all targets in input order
   under both registry locks. Check each existing regular file, its
   ancestors and link count before preparing one set of activity records.
   Even the last failure replays the entire input with no delivery or activity
@@ -71,8 +75,8 @@ with both streams empty. The gate never applies a patch.
    Delivery takes the run's `required-docs-delivered.json.lock` separately.
    First delivery, compaction, pending notes, marker upgrades and uncertain
    transcripts require Python. The core profile skips delivery.
-2. Rust holds existing project then registry locks exclusively through the
-   guarded edit, rechecks policy and prepares every activity descriptor without
+2. For Codex patches, Rust holds existing project then registry locks exclusively
+   through the gate, rechecks policy and prepares every activity descriptor without
    creation. `pretool_edit_delivery.rs` takes the existing delivery lock last
    for standard profiles. It admits only settled markers. A complete quiet
    transcript tail advances offset in ordered offset, boundaries, answered,
@@ -180,6 +184,16 @@ ordinary files, no sparse or nested checkout, no unresolved handoff and no
 foreign path claims. Check actual Git and state files again across the reads.
 Missing, busy or redirected locks and unsupported shapes replay the full event
 before output or writes. No handoff, registry update or denial is native here.
+The selected row need not be last. Verify unique ids and canonical keys
+for the same project. Only completed, cancelled or failed siblings qualify.
+With no worktree policy file, require a linked topic checkout and the full
+workflow entry checks. Never infer an entry waiver.
+
+* For a Claude opening, require a direct binding and owner receipt. Read
+  both under the project and registry locks, release the pair, then take
+  the existing owner lock before the transaction. Repeat the proof on
+  every admission check, including after the last Git command. Release
+  the owner lock before any retry. The interruption rule below applies.
 
 * `claude_post_active.rs` accepts a matching pending Edit or Write,
   including failure notifications. Resolve under project then registry locks.
@@ -207,9 +221,13 @@ before output or writes. No handoff, registry update or denial is native here.
   waiting in reverse order. With settled delivery, inspect up to 8 MiB of
   quiet transcript tail. An unanswered boundary is safe only with an empty
   before list. Recheck the claim and every target immediately before delivery
-  or activity effects. Codex has no paired post-edit hook.
+  or activity effects. A completed Codex rebind needs a placeholder
+  matching the marker, the same transition in the bound preflight and
+  two valid receipts naming the actual session. A direct binding must
+  have neither the transition nor the second receipt. Codex has no paired
+  post-edit hook.
 
-## Interruption rule for interactive Claude PreToolUse Edit and Write
+## Interruption rule for Claude PreToolUse Edit and Write
 
 Only this callback can return the original event to Python after a write.
 It must reach a state Python can itself leave when interrupted at that
@@ -219,18 +237,21 @@ No other pre-tool gate or post observer inherits this exception.
 
 1. `pretool_edit_open.rs` proves a single matching live session and owner
    under project then registry locks. Check all live bindings and compare
-   only this run on reentry. Decline adoption, ambiguous peers, unsupported
+   only this run on reentry. Decline pending adoption, ambiguous peers, unsupported
    policies, missing locks and any input requiring a message. Under the
    separate delivery lock, require a settled marker and a quiet transcript
    tail. Preview the offset without advancing it. Check the writable route,
    checkout, branch, workflow entry, budget, target and activity destinations.
 2. `claude_edit_checkpoint.rs` previews the transaction with no writes.
-   Require private storage, a canonical scoped or acting packet with the
+   Require private storage and a canonical packet in scoped, acting,
+   reviewing or done phase with the
    exact preflight binding, a known work schema, no pending edit or orphan
    baseline, valid counters and a matching gate ledger. Preview both ignore
    paths together. Independent project and rules previews may overlap.
    Each brackets its reads with status. Repeat the nested snapshots on
-   the write path and require identical observations.
+   the write path and require identical observations. Python resets the
+   packet phase to acting. A previous reviewing or done phase grants no
+   authority to reopen a terminal run.
 3. Release the transaction before delivery. Recheck the source and binding,
    then recompute the offset under the delivery lock and replace it only
    when it matches the preview. Release delivery, recheck read-only status,
@@ -253,6 +274,70 @@ No other pre-tool gate or post observer inherits this exception.
    Python can deliver a newly due note or deny on a changed rule.
 
 ## Measurement and interruption checks
+
+### Worker openings and patch targets after 6948cfc1
+
+On macOS ARM64, repeat the interactive selection below and the 83 HQ
+Claude inputs at the 2026-12-29 13:37:24 UTC cutoff. Use current surviving
+records for those runs. Relocate inputs into isolated homes, alternate
+interactive layouts and use linked worker checkouts. Restore the selected
+running owner, controlled target bytes and quiet transcript. Preserve
+missing policy, packet and delivery files. These copies cannot recover
+the precise historical checkout or competing writers.
+
+Alternate baseline and candidate releases at the same paths. Count native
+exits separately with a failing interpreter. Compare exit, stdout, stderr,
+file modes and bytes with Python after normalizing generated UTC stamps.
+All 154 openings and patches matched. All 28 declines left state unchanged
+and passed the exact input to Python. Medians include declines.
+
+| PreToolUse | Calls | Old native | New native | Old ms | New ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| HQ Claude | 83 | 0 | 65 | 401.88 | 259.24 |
+| Interactive Claude | 41 | 31 | 37 | 278.63 | 269.92 |
+| Interactive Codex | 13 | 3 | 7 | 239.85 | 22.57 |
+| Additional HQ Codex | 17 | 0 | 17 | 239.43 | 21.86 |
+
+The original 17 HQ Codex ids were unavailable. Keep their earlier 6/17
+result separate. Select 17 more literal patches from surviving owned
+sessions in the same 45-day interactive window, newest first, up to eight
+per checkout, with generation one and owner receipts. Thirteen had
+completed a rebind. Four were direct. One needed a context line before
+the changed hunk. No Codex post callback is registered.
+
+* HQ Claude previously declined on the sub-run environment. Ten targets
+  were outside the checkout, two in local state and six more had blocked
+  history outside the adopted claim proof.
+* Interactive Claude gained five reviewing or done predecessors and a
+  Swift filename with a single plus between identifiers. Keep three
+  missing delivery markers and one internal state target in Python.
+* Interactive Codex previously rejected six absolute targets, three
+  target suffixes and a paired add. Five of the six lacked a packet.
+  The remaining run had an unsupported effect. New target checks cover
+  C# and shader files, Ruby updates and paired shader metadata.
+* The 31 interactive Claude calls native on both sides took 275.20 and
+  269.81 ms median wall time. Five completed instrumented openings with
+  separate rules had 17 Git processes each. Median summed process times
+  were 142.34 ms for eight status calls, 40.87 ms for four diffs and
+  40.78 ms for five ignore checks. Preview work overlaps. The 32 flock
+  calls took 0.033 ms in total at the median. Retain all Git questions.
+  Each snapshot needs both ends of the status bracket. The live reads
+  follow a lock release and the delivery write. The four live ignore
+  checks span lock acquisition, owner checks and baseline publication.
+
+For post callbacks, open each bracket with Python when applicable.
+Both releases completed 40 of 41 interactive closes and 65 of 83 worker
+closes. All 124 candidate results matched Python. On the 261 recovered
+inputs, native completion rose from 139 to 214 (+28.74 percentage points).
+Even charging the baseline all 17 unavailable inputs and the candidate
+none gives a lower bound of +20.86 points over 278. Including the separate
+17 worker patches instead gives 139 to 231 of 278 (+33.09 points).
+
+`test_native_claude_worker_edits` repeats the interactive interruption
+matrix with the owner lock. `test_native_pretool_patch_extensions` changes
+receipts and targets during delivery and interrupts or reports errors
+after offset, activity and project index writes. Only the Claude opening
+can replay after a write. No installed runtime or Linux acceptance.
 
 ### Interactive Claude openings after 316dd4cf
 
