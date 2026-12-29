@@ -20,7 +20,8 @@ from support.statusline import color_enabled, render  # noqa: E402
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Render the Moru status line for Antigravity (AGY)."
+        prog="agy_statusline.py",
+        description="Render the Moru status line for Antigravity (AGY).",
     )
     parser.add_argument(
         "--chain",
