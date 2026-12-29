@@ -143,6 +143,7 @@ mod pending_publication_receipt;
 mod pending_publication_status;
 mod pending_publication_transition;
 mod pretool_files;
+mod pretool_firewall;
 mod pretool_guard;
 mod pretool_process;
 mod pretool_query;
@@ -356,6 +357,7 @@ fn dispatch_callback(launcher: &OsString, args: &[OsString]) {
         Some("muse-hook" | "grok-hook" | "claude-continuation-hook") => {
             quiet_hook_process::run(launcher, args)
         }
+        Some("claude-pretool-scope-firewall") => pretool_firewall::Firewall::run(launcher, args),
         Some("claude-pretool-gate" | "codex-pretool-gate") => {
             pretool_process::PretoolProcess::run(launcher, args)
         }

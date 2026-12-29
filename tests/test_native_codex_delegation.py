@@ -54,7 +54,7 @@ class CodexDelegation(unittest.TestCase):
         app = dict(MORU_SESSION_ID="app", MORU_ADE_BIN="/synthetic/ade")
         for name in ("spawn_agent", "followup_task"):
             raw = self.payload(name)
-            for env in ({}, {"MORU_SESSION_ID": "app"}, {"MORU_ADE_BIN": "/synthetic/ade"},
+            for env in ({}, {"MORU_SCOPE_FIREWALL": "1"}, {"MORU_SESSION_ID": "app"}, {"MORU_ADE_BIN": "/synthetic/ade"},
                         dict(app, MORU_ALLOW_BACKGROUND_AGENTS="1")):
                 with self.subTest(name=name, keys=tuple(env)):
                     before = self.snapshot()
@@ -71,7 +71,6 @@ class CodexDelegation(unittest.TestCase):
         raw = self.payload("spawn_agent")
         self.check(raw, False, alias="claude-pretool-gate")
         self.check(raw, False, MORU_HOME=str(self.project))
-        self.check(raw, False, MORU_SCOPE_FIREWALL="1")
         for data in (raw[:-4], raw + b"\xff", self.payload("resume_agent"),
                      self.payload("spawn_agent", hook_event_name="Stop"),
                      self.payload("followup_task", tool_input=[])):

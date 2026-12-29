@@ -3,6 +3,7 @@
 //! evaluation, writes or new policy. Tests: actual generated pretool callbacks.
 #[path = "pretool_edit.rs"]
 mod edit;
+use crate::pretool_firewall::Firewall;
 use crate::callback_replay::CallbackReplay;
 use serde_json::Value;
 use std::{
@@ -67,8 +68,7 @@ impl PretoolProcess {
         }
         // Keep whole-command guards ahead of splitting, including arguments
         // that Python can treat as worker scripts or worktree retirement.
-        if command.contains(".env") && env::var_os("MORU_SCOPE_FIREWALL").is_some_and(|v| v == "1")
-        {
+        if Firewall::enabled() && Firewall::secret_command(command) {
             return false;
         }
         // hq_lead_effect and unproven_worktree_retirement both require a
@@ -111,7 +111,6 @@ fn quiet_delegation(launcher: &OsString, payload: &Value) -> bool {
         || !payload["cwd"]
             .as_str()
             .is_some_and(|s| Path::new(s).is_absolute())
-        || env::var_os("MORU_SCOPE_FIREWALL").is_some_and(|v| v == "1")
     {
         return false;
     }

@@ -171,6 +171,13 @@ class NativePretoolEdits(unittest.TestCase):
             self.assertEqual(b"", self.calls.read_bytes())
             self.assertEqual(files, self.snapshot())
 
+    def test_explicit_firewall_root(self):
+        self.admit()
+        flags = dict(MORU_SCOPE_FIREWALL="1", MORU_PROJECT_ROOT=str(self.project),
+                     MORU_OWNED_SCOPE="docs,src/*")
+        self.parity(self.event(), native=True, **flags)
+        self.parity(self.event(), deny=True, MORU_FORBIDDEN_SCOPE="src/[a-z]*", **flags)
+
     def test_claude(self):
         self.admit()
         self.parity(self.event(), native=True)
@@ -231,6 +238,10 @@ class NativePretoolEdits(unittest.TestCase):
         self.data["execution_mode"]["read_only"] = True
         write(self.evidence, self.data)
         self.parity(self.event(), deny=True)
+        flags = dict(MORU_SCOPE_FIREWALL="1", MORU_PROJECT_ROOT=str(self.project),
+                     MORU_FORBIDDEN_SCOPE="src/*")
+        self.parity(self.event(), deny=True, **flags)
+        self.assertNotIn(b"forbidden_scope", self.call(self.event(), **flags)[1])
         self.data["execution_mode"]["read_only"] = False
         write(self.evidence, self.data)
         self.parity(self.event("Write", ".env"), deny=True, MORU_SCOPE_FIREWALL="1")

@@ -47,6 +47,7 @@ SCRIPT_ALIASES = {
     "path-claims": "path_claims.py",
     "workflow-dispatch": "workflow_dispatch.py",
     "workflow-dispatch-launch": "workflow_dispatch_launch.py",
+    "claude-pretool-scope-firewall": "claude_pretool_scope_firewall.py",
     "claude-pretool-gate": "claude_pretool_gate.py",
     "claude-statusline": "claude_statusline.py",
     "claude-continuation-hook": "claude_continuation_hook.py",

@@ -165,6 +165,8 @@ if __name__ == "__main__":
         name = "claude_pretool_scope_firewall.py"
         raw = (self.source / "scripts" / name).read_bytes()
         self.change(name, raw.replace(b"ScopeFirewall", b"scopeFirewall", 1))
+        self.assert_route("claude-pretool-scope-firewall", request(self.project),
+                          native=False, MORU_SCOPE_FIREWALL="1")
         for alias in ALIASES:
             self.assert_route(alias, request(self.project), native=False)
 
