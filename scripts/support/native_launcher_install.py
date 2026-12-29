@@ -81,7 +81,7 @@ case "${MORU_LAUNCHER_BACKEND:-auto}" in
         if [ "${MORU_LAUNCHER_BACKEND:-auto}" = auto ]; then
             case "${1-}" in
                 checkout-identity|claude-statusline|agy-statusline|grok-statusline|next|agent-os-status|agent-finish-status|agent-hq-report|project-discover|work-cards|agent-mailbox) ;;
-                check-android-skill-manifest|check-react-rn-skill-manifest|figma-validate|figma-handoff|figma-live-smoke|behavior-eval|experience-eval|overhead-report|pending-publication|runs-prune|mutation-check) ;;
+                check-android-skill-manifest|check-react-rn-skill-manifest|figma-validate|figma-handoff|figma-live-smoke|behavior-eval|experience-eval|overhead-report|skill-delivery|pending-publication|runs-prune|mutation-check) ;;
                 claude-pretool-gate|codex-pretool-gate|claude-prompt-hook|mailbox-hook|claude-stop-gate|codex-stop-gate) ;;
                 execution-capsule|lessons-compact|smoke-checks|microsoft-decision|codex-statusline-setup|context-budget|context-bundle) ;;
                 workflow)

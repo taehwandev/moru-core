@@ -131,7 +131,7 @@ def skill_maintenance_hook(args: Any) -> int:
     if success and maintenance.get("status") == "applied":
         details.append(
             "Verified locally. After integration, check delivery from the repository root with "
-            "python3 <MORU_ROOT>/scripts/agent_skill_delivery.py --branch <integration-branch>."
+            "<MORU_LAUNCHER> skill-delivery --branch <integration-branch>."
         )
     verification = maintenance.get("verification") or {}
     if verification:
