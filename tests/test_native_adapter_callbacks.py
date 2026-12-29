@@ -547,6 +547,8 @@ class AdapterCallbacks(unittest.TestCase):
                                         ("agy", "pre-tool", command),
                                         ("agy", "pre-tool", dict(agy, toolCall=dict(name="update_steps", args={})))]:
             with self.subTest(runtime=runtime, event=event):
+                # macOS may kill a rewritten executable: its signature stays cached per inode.
+                (self.base / runtime).unlink(missing_ok=True)
                 parent = shutil.copyfile(self.entry.with_name("moru-hook-native"), self.base / runtime)
                 parent.chmod(0o755)
                 request = self.base / "request"
