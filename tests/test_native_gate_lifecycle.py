@@ -196,6 +196,8 @@ class NativeGate(unittest.TestCase):
             self.declined(**{name: "fixture"})
 
     def test_hq_binding(self):
+        from native_session_profiles import APP, HQ
+        self.env.update(dict.fromkeys([*APP, *HQ], "fixture"))
         path = self.run_dir / "preflight.json"
         self.env.update(MORU_AI_TOOL="codex", MORU_SUB_RUN_EVIDENCE=str(path),
                         MORU_SUB_RUN_SESSION_ID=SESSION, MORU_CORE_RUN_ID=self.run_dir.name)
