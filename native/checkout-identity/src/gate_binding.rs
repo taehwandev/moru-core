@@ -3,6 +3,8 @@
 //! verification: stale session, route, evidence and lock controls.
 #[path = "capsule_worktree_signature.rs"]
 mod git;
+#[path = "gate_preview.rs"]
+mod preview;
 
 use crate::{
     callback_state::LocalState, overhead_clock::OverheadClock, overhead_stamp::OverheadStamp,
@@ -49,22 +51,10 @@ impl Binding {
         ))
     }
 
-    // Only prove an empty advisory. Source edits, custom rules and over-25-path
-    // notices need the full Python preview.
-    pub(super) fn prose_preview(project: &Path) -> Option<()> {
-        for name in [".agents/structure-rules.json", ".moru/structure-rules.json"] {
-            if !matches!(project.join(name).symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
-            {
-                return None;
-            }
-        }
-        let (rules, status) = Git::git(
-            project,
-            &["ls-tree", "HEAD", "--", ".agents/structure-rules.json"],
-            512,
-        )?;
-        if status != 0 || !rules.is_empty() {
-            return None;
+    pub(super) fn empty_preview(project: &Path, signature: &Value) -> Option<()> {
+        preview::empty_policy(project)?;
+        if signature == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" {
+            return Some(());
         }
         let (raw, status) = Git::git(
             project,

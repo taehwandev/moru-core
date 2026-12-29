@@ -53,6 +53,9 @@ impl Session {
             return Self::supported(identity);
         }
         // An unreadable ancestor chain cannot prove that the env ID wins.
+        if RuntimeIdentity::hook_process("muse")?.is_some() {
+            return None;
+        }
         if let Some(process) = RuntimeIdentity::hook_process("antigravity")? {
             if env::var_os("MUSE_SESSION_ID").is_some() {
                 return None;

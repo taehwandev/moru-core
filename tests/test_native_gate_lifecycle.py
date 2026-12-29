@@ -229,10 +229,10 @@ class NativeGate(unittest.TestCase):
         (self.run_dir / "sub-run-rebind.claim").write_text(json.dumps(dict(sessionId="foreign")))
         self.declined()
 
-    def test_agy_parent(self):
+    def named_parent(self, name):
         # Run the fixture under a real named process so both resolvers see the same birth token.
-        if "AGY_PARENT_FIXTURE" not in os.environ:
-            parent = self.project.parent / "agy"
+        if os.environ.get("GATE_PARENT_FIXTURE") != name:
+            parent = self.project.parent / name
             stub = """#include <unistd.h>
 #include <sys/wait.h>
 int main(int argc, char **argv) {
@@ -244,8 +244,19 @@ int main(int argc, char **argv) {
 """
             subprocess.run(["cc", "-x", "c", "-", "-o", parent], input=stub, text=True, check=True)
             subprocess.run([parent, sys.executable, __file__,
-                            "NativeGate.test_agy_parent"], check=True,
-                           env={**self.env, "AGY_PARENT_FIXTURE": "1", "MORU_TEST_NATIVE_LAUNCHER": str(BIN)})
+                            "NativeGate." + self._testMethodName], check=True,
+                           env={**self.env, "GATE_PARENT_FIXTURE": name, "MORU_TEST_NATIVE_LAUNCHER": str(BIN)})
+            return False
+        return True
+
+    def test_muse_parent(self):
+        if self.named_parent("muse"):
+            self.declined()
+            self.env["MORU_AI_TOOL"] = "codex"
+            self.compare(GATE)
+
+    def test_agy_parent(self):
+        if not self.named_parent("agy"):
             return
         sys.path.insert(0, str(ROOT / "scripts"))
         import agent_run_owner
@@ -263,6 +274,58 @@ int main(int argc, char **argv) {
         os.utime(marks / "foreign", (1, 1))
         (marks / "alias").symlink_to(marks / SESSION)
         self.compare(GATE)
+
+    def test_preview_rules(self):
+        def git(*args):
+            subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.org", *args],
+                           cwd=self.project, env=self.env, check=True, capture_output=True)
+
+        def check(case, warning=None):
+            for markdown in (False, True):
+                with self.subTest(case=case, markdown=markdown):
+                    self.restore()
+                    if case == "invalid-local":
+                        (self.state / "structure-rules.json").write_text("{")
+                    if markdown:
+                        (self.project / "guide.md").write_text("notes")
+                    if warning:
+                        self.declined()
+                        self.assertIn(warning, self.reference(GATE).stdout)
+                    else:
+                        self.compare(GATE)
+            (self.project / "guide.md").unlink(missing_ok=True)
+            self.restore()
+
+        git("branch", "-M", "main")
+        check("none")
+        check("invalid-local", "is not valid JSON")
+        rules = self.project / ".agents/structure-rules.json"
+        rules.parent.mkdir()
+        git("checkout", "-qb", "added")
+        rules.write_text('{"limits": {}}')
+        git("add", ".agents")
+        git("commit", "-qm", "add policy")
+        check("added", "changed relative to base")
+        git("branch", "-f", "main", "HEAD")
+        check("same")
+        git("checkout", "-q", "main")
+        check("fallback", "HEAD fallback")
+        git("checkout", "-q", "added")
+        rules.write_text('{"limits": {}, "exclude_paths": []}')
+        git("commit", "-qam", "change policy")
+        check("changed", "changed relative to base")
+        rules.unlink()
+        git("commit", "-qam", "delete policy")
+        check("deleted", "changed relative to base")
+        git("update-ref", "refs/remotes/origin/custom", "HEAD")
+        git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/custom")
+        check("remote default wins")
+        rules.parent.mkdir(exist_ok=True)
+        rules.write_text("{")
+        git("add", ".agents")
+        git("commit", "-qm", "invalid policy")
+        git("update-ref", "refs/remotes/origin/custom", "HEAD")
+        check("invalid-base", "is not valid JSON")
 
     def test_preview(self):
         (self.project / "guide.md").write_text("Notes")

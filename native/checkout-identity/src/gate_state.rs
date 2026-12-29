@@ -102,11 +102,8 @@ impl Transaction {
             return None;
         }
         let (output, next) = req.output(&b.route, &ledger)?;
-        if output.contains("review hook:")
-            && drift["project"]["worktree_signature"]
-                != "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-        {
-            Binding::prose_preview(project)?;
+        if output.contains("review hook:") {
+            Binding::empty_preview(project, &drift["project"]["worktree_signature"])?;
         }
         let mut states = json!({});
         for key in ["project", "rules"] {
