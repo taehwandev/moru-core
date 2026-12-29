@@ -4,7 +4,7 @@
 #[path = "pretool_active_bash.rs"]
 pub(super) mod active_bash;
 #[path = "pretool_edit_delivery.rs"]
-mod delivery;
+pub(super) mod delivery;
 #[path = "pretool_edit_patch.rs"]
 mod patch;
 #[path = "pretool_edit_records.rs"]

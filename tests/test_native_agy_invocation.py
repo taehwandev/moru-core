@@ -121,3 +121,100 @@ class AgyInvocationTests(unittest.TestCase):
             case.replay(*self.args[:2], dict(self.args[2], **change))
         case.transcript.write_text('{"type":"CHECKPOINT","content":"# Resuming from a compaction"}\n')
         case.replay(*self.args)
+
+    def delivered(self):
+        own = self.claim(self.case.project, "sid", "b")
+        self.register(own, self.peer)
+        self.assertIn(b"synthetic required guidance", self.case.invoke(*self.args, backend="python")[1])
+        return self.state / "runs" / own["run_id"]
+
+    def test_settled_offset_and_single_fact_replays(self):
+        case = self.case
+        folder = self.delivered()
+        words = folder / "compaction-user-words.json"
+        original = words.read_bytes()
+        case.transcript.write_text(case.transcript.read_text() + '{"type":"GENERIC","content":"한글"}\n')
+        harness = dict(MORU_CLI_LAUNCHED="1", MORU_HARNESS_MODE="injected", MORU_AGY_HARNESS_PROMPT="규칙")
+        case.replay(*self.args, **harness)
+        (case.agy / "sid.runtime_harness.digest").write_text(hashlib.sha256("규칙".encode()).hexdigest())
+        expected = case.invoke(*self.args, backend="python", **harness)
+        after = case.snapshot()
+        self.assertNotEqual(original, words.read_bytes())
+        words.write_bytes(original)
+        self.assertEqual(expected, case.invoke(*self.args, PATH=str(case.trap), **harness))
+        self.assertEqual(after, case.snapshot())
+        for lock in (self.state / ".state.lock.lock", self.state / ".run-registry.json.lock",
+                     folder / "required-docs-delivered.json.lock"):
+            with lock.open() as handle:
+                fcntl.flock(handle, fcntl.LOCK_EX)
+                case.replay(*self.args)
+        self.register(self.claim(case.project, "sid", "c"), *json.loads(self.registry.read_text())["runs"])
+        case.replay(*self.args)
+        self.register(*json.loads(self.registry.read_text())["runs"][1:])
+        case.transcript.write_text(case.transcript.read_text() + '{"type":"USER_INPUT","content":"새 입력"}\n')
+        case.replay(*self.args)
+
+    def test_seeded_repeated_steps(self):
+        import random
+
+        rng = random.Random(7245)
+        case = self.case
+        words = self.delivered() / "compaction-user-words.json"
+        for step in range(120):
+            with self.subTest(step=step):
+                rows = json.loads(self.registry.read_text())["runs"]
+                rng.shuffle(rows)
+                self.register(*rows)
+                with case.transcript.open("a") as file:
+                    for _ in range(rng.randrange(4)):
+                        file.write(json.dumps({"type": rng.choice(["GENERIC", "PLANNER_RESPONSE"]),
+                                               "content": "검증" * rng.randrange(128)}, ensure_ascii=False) + "\n")
+                before = words.read_bytes()
+                expected = case.invoke(*self.args, backend="python", ANTIGRAVITY_CONVERSATION_ID="peer")
+                after = case.snapshot()
+                words.write_bytes(before)
+                actual = case.invoke(*self.args, PATH=str(case.trap), ANTIGRAVITY_CONVERSATION_ID="peer")
+                self.assertEqual((expected, after), (actual, case.snapshot()))
+
+    def test_two_conversations_under_one_parent(self):
+        import shutil
+        import subprocess
+
+        case = self.case
+        folder = self.delivered()
+        parent = shutil.copyfile(case.entry.with_name("moru-hook-native"), case.base / "agy")
+        parent.chmod(0o755)
+        for sid in ("sid", "other"):
+            transcript = case.base / sid / "steps.jsonl"
+            transcript.parent.mkdir()
+            transcript.write_bytes(case.transcript.read_bytes())
+            (case.base / (sid + ".request")).write_bytes(callbacks.encode(dict(
+                self.args[2], conversationId=sid, transcriptPath=str(transcript))))
+        shutil.copyfile(case.agy / "sid.input.digest", case.agy / "other.input.digest")
+        driver = case.base / "python3"
+        driver.write_text("""#!/bin/sh
+            PATH="$ORIGINAL_PATH"
+            for sid in sid other; do
+                MORU_LAUNCHER_BACKEND=python "$@" < "$BASE/$sid.request" || exit 10
+            done
+            for sid in sid other sid; do
+                PATH="$TRAP" "$@" < "$BASE/$sid.request" || exit 11
+            done
+            for mark in "$RECORDS"/*/other; do
+                /usr/bin/touch -t 200001010000 "$mark"
+            done
+            PATH="$TRAP" "$@" < "$BASE/sid.request"
+            [ "$?" = 91 ] && [ -f "$mark" ] || exit 12
+        """)
+        driver.chmod(0o755)
+        records = case.agy / "process"
+        before = (folder / "compaction-user-words.json").read_bytes()
+        done = subprocess.run([parent, case.entry, *self.args[:2]], input=b"{broken",
+                              cwd=case.project, capture_output=True, timeout=20,
+                              env=dict(case.env, PATH=str(case.base), ORIGINAL_PATH=case.env["PATH"],
+                                       BASE=str(case.base), TRAP=str(case.trap), RECORDS=str(records)))
+        expected = b"{}\n" * 5 + (case.base / "sid.request").read_bytes()
+        self.assertEqual((0, expected, b""), callbacks.result(done))
+        process, = records.iterdir()
+        self.assertEqual({"sid", "other"}, {p.name for p in process.iterdir()})
+        self.assertEqual(before, (folder / "compaction-user-words.json").read_bytes())

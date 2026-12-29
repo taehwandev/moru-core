@@ -157,6 +157,30 @@ impl StopState {
         (peers == Checkouts::registered(root)?).then_some((locks, registry, claim))
     }
 
+    // Retain both locks while the adapter consumes the sole matching binding.
+    pub(crate) fn agy_delivery(root: &Path, sid: &str) -> Option<(Vec<fs::File>, PathBuf)> {
+        let (locks, _, true) =
+            Self::submission_history(root, sid, false, Some("antigravity"), None)?
+        else {
+            return None;
+        };
+        for row in registry_runs(root)? {
+            if row["state"] != "running" {
+                continue;
+            }
+            let path = claim_path(root, &row)?;
+            let evidence: Value = serde_json::from_str(&State::read(&path, 1048576)?).ok()?;
+            let binding = &evidence["runtime_session"];
+            if binding["session_id"] == sid
+                && binding["runtime"] == "antigravity"
+                && evidence["project"] == root.to_str()?
+            {
+                return Some((locks, path.parent()?.to_owned()));
+            }
+        }
+        None
+    }
+
     pub(crate) fn prompt_history(
         root: &Path,
         session: &str,

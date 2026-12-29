@@ -1,5 +1,5 @@
 //! owner: quiet AGY input and existing process mark;
-//! allowed imports: callback state, transcript, locked prompt history, identity, SHA-256 and std;
+//! allowed imports: callback state, transcript, locked prompt history, edit delivery, identity, SHA-256 and std;
 //! forbidden imports: guidance delivery, process creation, marker creation or cleanup;
 //! callers/tests: agy_hook_process, test_native_adapter_callbacks, test_native_agy_invocation;
 //! verification: exact input epoch, registry replay and existing process mark refresh.
@@ -38,19 +38,64 @@ pub(super) fn complete(
     let home = PathBuf::from(env::var_os("HOME")?);
     let state = home.join(".moru/agy-hook");
     LocalState::safe_path(&home, &state)?;
-    if invocation {
+    complete_in(payload, invocation, admit, &state, sid, transcript, || {
+        RuntimeIdentity::hook_process("antigravity")
+    })
+}
+
+fn complete_in(
+    payload: &Value,
+    invocation: bool,
+    admit: impl FnOnce() -> bool,
+    state: &Path,
+    sid: &str,
+    transcript: &Path,
+    process: impl FnOnce() -> Option<Option<String>>,
+) -> Option<()> {
+    let delivery = if invocation {
         if !state.join(format!("{sid}.input.digest")).is_file() {
             return None;
         }
-        repeated_input(payload, sid, transcript, &state, admit)?;
-    } else if !admit() {
-        return None;
+        repeated_input(payload, sid, transcript, state, admit)?
+    } else {
+        admit().then_some(())?;
+        None
+    };
+    // Finish every fallible admission check before either observable effect.
+    let mark = if transcript.iter().any(|part| part == sid) {
+        match process()? {
+            Some(id) => Some(existing_mark(state, &id, sid)?),
+            None => None,
+        }
+    } else {
+        None
+    };
+    if let Some((_locks, dir)) = delivery {
+        let input = serde_json::json!({"transcript_path": transcript.to_str()?});
+        crate::pretool_process::settled_delivery(&dir, &input, false)?;
     }
-    // A real hook refreshes this process's conversation even on a quiet step.
-    // Perform that one effect last. A new mark or any expiry belongs to Python.
-    if transcript.iter().any(|part| part == sid) {
-        if let Some(id) = RuntimeIdentity::hook_process("antigravity")? {
-            refresh_existing(&state, &id, sid)?;
+    if let Some(file) = mark {
+        // Python treats touch failures as best effort. Never replay after publication.
+        let now = SystemTime::now();
+        let _ = file.set_times(fs::FileTimes::new().set_accessed(now).set_modified(now));
+    }
+    Some(())
+}
+
+type Delivery = Option<(Vec<fs::File>, PathBuf)>;
+
+fn harness_seen(state: &Path, sid: &str) -> Option<()> {
+    let value = |key| env::var_os(key).unwrap_or_default().into_string().ok();
+    if value("MORU_CLI_LAUNCHED")?.trim_matches(PythonText::whitespace) == "1"
+        && value("MORU_HARNESS_MODE")?.trim_matches(PythonText::whitespace) == "injected"
+    {
+        let text = value("MORU_AGY_HARNESS_PROMPT")?;
+        let text = text.trim_matches(PythonText::whitespace);
+        if !text.is_empty() {
+            let expected = format!("{:x}", Sha256::digest(text.as_bytes()));
+            let seen =
+                LocalState::read(&state.join(format!("{sid}.runtime_harness.digest")), 4096)?;
+            seen.lines().any(|line| line == expected).then_some(())?;
         }
     }
     Some(())
@@ -62,7 +107,7 @@ fn repeated_input(
     transcript: &Path,
     state: &Path,
     admit: impl FnOnce() -> bool,
-) -> Option<()> {
+) -> Option<Delivery> {
     let prompt = payload.get("lastUserInput")?.as_str()?;
     if prompt.trim_matches(PythonText::whitespace).is_empty() {
         return None;
@@ -71,8 +116,7 @@ fn repeated_input(
         Some(paths) => paths.as_array()?.as_slice(),
         None => &[],
     };
-    // A matching active run needs Python on every model step. Reject it
-    // before hashing sources and scanning the transcript. This first look
+    // Reject unsupported histories before hashing sources. This first look
     // can never admit a callback: repeat it after both expensive checks.
     if workspaces.len() > 16 {
         return None;
@@ -103,18 +147,38 @@ fn repeated_input(
     if !seen.lines().any(|line| line == expected) {
         return None;
     }
+    harness_seen(state, sid)?;
     check_workspaces(workspaces, sid)
 }
 
-fn check_workspaces(workspaces: &[Value], sid: &str) -> Option<()> {
+fn check_workspaces(workspaces: &[Value], sid: &str) -> Option<Delivery> {
     for workspace in workspaces {
         let path = workspace.as_str()?;
         if path.contains(['\r', '\n', '\0']) || path.contains("***") {
             return None;
         }
-        no_required_docs(Path::new(path), sid)?;
+        let root = Path::new(path);
+        if no_required_docs(root, sid).is_none() {
+            if workspaces.len() != 1
+                || env::var_os("MORU_SUB_RUN_EVIDENCE").is_some()
+                || env::var_os("MORU_WORKER_EVIDENCE").is_some()
+                || root.canonicalize().ok()?.as_os_str() != root.as_os_str()
+                || DocTranscript::nearest_registry_project(root)?
+                    .as_array()?
+                    .first()?
+                    .as_str()?
+                    != path
+                || crate::workflow_core_profile::WorkflowCoreProfile::is_core_profile(
+                    None,
+                    Some(root),
+                )
+            {
+                return None;
+            }
+            return Some(Some(StopState::agy_delivery(root, sid)?));
+        }
     }
-    Some(())
+    Some(None)
 }
 
 fn no_required_docs(path: &Path, sid: &str) -> Option<()> {
@@ -146,7 +210,7 @@ fn no_required_docs(path: &Path, sid: &str) -> Option<()> {
     Some(())
 }
 
-fn refresh_existing(state: &Path, id: &str, sid: &str) -> Option<()> {
+fn existing_mark(state: &Path, id: &str, sid: &str) -> Option<fs::File> {
     let processes = state.join("process");
     let mark = processes.join(id).join(sid);
     LocalState::safe_path(state, &mark)?;
@@ -183,8 +247,8 @@ fn refresh_existing(state: &Path, id: &str, sid: &str) -> Option<()> {
     if oldest < now - Duration::from_secs(7 * 86400 - 60) {
         return None;
     }
-    file.set_times(fs::FileTimes::new().set_accessed(now).set_modified(now))
-        .ok()
+    let current = fs::symlink_metadata(mark).ok()?;
+    (current.dev() == meta.dev() && current.ino() == meta.ino()).then_some(file)
 }
 
 #[cfg(test)]
@@ -209,7 +273,7 @@ mod tests {
         let digest = Sha256::digest(format!("{}\0{}\0step", root.display(), 0));
         fs::write(state.join("sid.input.digest"), format!("{digest:x}")).unwrap();
         let check = |admit: &dyn Fn() -> bool| {
-            repeated_input(&payload, "sid", Path::new(""), &state, admit)
+            repeated_input(&payload, "sid", Path::new(""), &state, admit).map(|_| ())
         };
         fs::write(&registry, active).unwrap();
         assert_eq!(check(&|| panic!("hashed sources for active work")), None);
@@ -224,6 +288,53 @@ mod tests {
             None
         );
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn marks_are_checked_after_admission_in_the_current_process() {
+        let state = env::temp_dir().join(format!("agy-during-{}", std::process::id()));
+        let dir = state.join("process/current");
+        fs::create_dir_all(&dir).unwrap();
+        let payload = crate::python_json::PythonJson::parse("{}").unwrap();
+        let check = |change: &dyn Fn()| {
+            complete_in(
+                &payload,
+                false,
+                || {
+                    change();
+                    true
+                },
+                &state,
+                "sid",
+                Path::new("/sid/steps.jsonl"),
+                || Some(Some("current".into())),
+            )
+        };
+        let mark = dir.join("sid");
+        let other = dir.join("other");
+        let old = SystemTime::now() - Duration::from_secs(3600);
+        assert_eq!(
+            check(&|| {
+                fs::File::create(&mark).unwrap().set_modified(old).unwrap();
+                fs::File::create(&other).unwrap();
+            }),
+            Some(())
+        );
+        let touched = fs::metadata(&mark).unwrap().modified().unwrap();
+        assert!(touched > old);
+        assert_eq!(
+            check(&|| {
+                let expired = old - Duration::from_secs(7 * 86400);
+                fs::File::open(&other)
+                    .unwrap()
+                    .set_modified(expired)
+                    .unwrap();
+            }),
+            None
+        );
+        assert_eq!(fs::metadata(&mark).unwrap().modified().unwrap(), touched);
+        assert!(other.exists());
+        fs::remove_dir_all(state).unwrap();
     }
 
     #[test]
@@ -243,7 +354,10 @@ mod tests {
             .set_modified(earlier)
             .unwrap();
         let before = fs::metadata(&mark).unwrap().modified().unwrap();
-        assert_eq!(refresh_existing(&state, "active", "sid"), Some(()));
+        existing_mark(&state, "active", "sid")
+            .unwrap()
+            .set_modified(SystemTime::now())
+            .unwrap();
         let refreshed = fs::metadata(&mark).unwrap().modified().unwrap();
         assert!(refreshed > before);
 
@@ -251,7 +365,7 @@ mod tests {
         let expired = SystemTime::now() - Duration::from_secs(8 * 86400);
         let file = fs::File::create(&peer).unwrap();
         file.set_modified(expired).unwrap();
-        assert_eq!(refresh_existing(&state, "active", "sid"), None);
+        assert!(existing_mark(&state, "active", "sid").is_none());
         assert_eq!(fs::metadata(&mark).unwrap().modified().unwrap(), refreshed);
         assert!(peer.exists());
 
@@ -259,7 +373,7 @@ mod tests {
         for i in 0..255 {
             fs::File::create(active.join(i.to_string())).unwrap();
         }
-        assert_eq!(refresh_existing(&state, "active", "sid"), None);
+        assert!(existing_mark(&state, "active", "sid").is_none());
         assert_eq!(fs::metadata(&mark).unwrap().modified().unwrap(), refreshed);
         fs::remove_dir_all(state).unwrap();
     }

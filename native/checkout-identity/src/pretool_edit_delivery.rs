@@ -1,6 +1,6 @@
 //! owner: settled edit delivery and compaction offset;
 //! allowed imports: local guards, atomic_sibling, std, serde_json, libc;
-//! forbidden imports: note delivery, subprocesses; callers/tests: pretool_edit, test_native_pretool_edits;
+//! forbidden imports: note delivery, subprocesses; callers/tests: pretool_edit, agy_hook_session, test_native_pretool_edits;
 //! verification: locked marker parity and replay before any pending delivery.
 use super::{absent, records::Record, State};
 use crate::{atomic_sibling::AtomicSibling, python_json::PythonJson};
@@ -12,7 +12,7 @@ use std::{
     path::Path,
 };
 
-pub(super) fn settled(dir: &Path, payload: &Value, core: bool) -> Option<()> {
+pub(crate) fn settled(dir: &Path, payload: &Value, core: bool) -> Option<()> {
     let transcript = match payload.get("transcript_path") {
         Some(value) => {
             let path = Path::new(value.as_str()?);

@@ -3,6 +3,7 @@
 //! evaluation, writes or new policy. Tests: actual generated pretool callbacks.
 #[path = "pretool_edit.rs"]
 mod edit;
+pub(crate) use edit::delivery::settled as settled_delivery;
 use crate::pretool_firewall::Firewall;
 use crate::callback_replay::CallbackReplay;
 use serde_json::Value;
