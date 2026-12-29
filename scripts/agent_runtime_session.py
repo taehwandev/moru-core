@@ -647,7 +647,12 @@ def _session_runs_in(
     """This session's runs in ``states`` recorded in one checkout, with their evidence."""
 
     bindings = active_run_bindings(project, states)
-    candidates = _candidate_paths(project, bindings, prefer_native=states == {"completed"})
+    candidates = None
+    if states in (frozenset({"failed"}), SUPERSEDABLE_RUN_STATES,
+                  SUPERSEDABLE_RUN_STATES - ACTIVE_RUN_STATES, ACTIVE_RUN_STATES):
+        candidates = _start_evidence_paths(project, bindings)
+    if candidates is None:
+        candidates = _candidate_paths(project, bindings, prefer_native=states == {"completed"})
     found: list[tuple[Path, dict[str, Any]]] = []
     for candidate in candidates:
         run = bindings.get(evidence_binding_key(project, candidate))
@@ -656,6 +661,46 @@ def _session_runs_in(
         ):
             found.append((candidate, run))
     return found
+
+
+def _start_evidence_paths(project: Path, bindings: dict[str, dict]) -> tuple[Path, ...] | None:
+    """Account for every captured key, including failed starts without a file.
+
+    Compare actual directory entries even on case-insensitive volumes. A missing
+    preflight in a readable canonical directory cannot match elsewhere. Keep
+    the walk for custom evidence, redirects and any uncertain directory.
+    """
+    if not bindings:
+        return ()
+    state = project_state_dir_target(project)
+    runs = state / "runs"
+    try:
+        if state.resolve() != state or runs.is_symlink() or _is_nested_checkout(runs):
+            return None
+        if "runs" not in os.listdir(state):
+            return None
+        names = set(os.listdir(runs))
+        paths = []
+        for key, run in bindings.items():
+            run_id = run.get("run_id")
+            if (not isinstance(run_id, str) or len(run_id) != RUN_ID_LENGTH
+                    or any(c not in "0123456789abcdef" for c in run_id)
+                    or run_id not in names or run.get("evidence_name") != "preflight.json"):
+                return None
+            directory = runs / run_id
+            path = directory / "preflight.json"
+            if evidence_key_from_canonical_path(path.relative_to(project).as_posix()) != key:
+                return None
+            if directory.is_symlink() or _is_nested_checkout(directory):
+                return None
+            if path.name not in os.listdir(directory):
+                continue
+            if path.is_symlink() or not path.is_file() or path.resolve() != path:
+                return None
+            paths.append(path)
+        return tuple(sorted(paths))
+    except (OSError, RuntimeError, ValueError):
+        return None
 
 
 def _candidate_paths(
