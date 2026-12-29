@@ -11,7 +11,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from native_launcher_support import NATIVE
+from native_launcher_support import require_launcher_binary
 from native_pretool_support import PROJECT, encode, environment, result
 from support.stable_launcher import _launcher_script_text
 
@@ -31,7 +31,7 @@ class AdapterCallbacks(unittest.TestCase):
         (self.state / "moru-root").write_text(f"{PROJECT}\n")
         self.entry.write_text(_launcher_script_text(native=True))
         self.entry.chmod(0o755)
-        binary = Path(os.environ.get("MORU_TEST_NATIVE_LAUNCHER", NATIVE)).resolve(strict=True)
+        binary = require_launcher_binary("MORU_TEST_NATIVE_LAUNCHER")
         self.entry.with_name("moru-hook-native").symlink_to(binary)
         self.trap = self.base / "trap"
         self.trap.mkdir()
@@ -92,6 +92,43 @@ class AdapterCallbacks(unittest.TestCase):
                 self.assertEqual(expected, self.invoke(*case, PATH=str(self.trap)))
                 self.assertEqual(before, self.snapshot())
         self.assertFalse((self.base / "home/calls").exists())
+
+    def test_agy_ordinary_tools_without_interpreter(self):
+        empty = self.base / "empty"
+        empty.mkdir()
+        before = self.snapshot()
+        for name in ("update_steps", "send_message", "generate_image", "search_web",
+                     "manage_task", "schedule", "manage_subagents", "ask_question"):
+            with self.subTest(name=name):
+                call = dict(name=name, args={"toolSummary": "한글"})
+                args = ("agy-hook", "pre-tool", dict(self.step, hookEventName="PreToolUse", toolCall=call))
+                expected = self.invoke(*args, backend="python")
+                self.assertEqual((0, b'{"decision": "allow"}\n', b""), expected)
+                self.assertEqual(before, self.snapshot())
+                self.assertEqual(expected, self.invoke(*args, PATH=str(empty)))
+                self.assertEqual(before, self.snapshot())
+
+    def test_agy_tool_policy_uncertainty_replays_once(self):
+        payload = dict(self.step, toolCall=dict(name="update_steps", args={}))
+        for name in ("run_subagent", "invoke_subagent", "edit_file", "write_file", "update_steps_v2"):
+            self.replay("agy-hook", "pre-tool", dict(payload, toolCall=dict(name=name, args={})))
+        for change in (dict(conversationId=""), dict(hookEventName="Stop"),
+                       dict(toolCall=dict(name="update_steps", args=[]))):
+            self.replay("agy-hook", "pre-tool", dict(payload, **change))
+        self.replay("agy-hook", "pre-tool", payload, PYTHONWARNINGS="default")
+
+    def test_agy_failed_output_is_terminal(self):
+        read, write = os.pipe()
+        os.close(read)
+        before = self.snapshot()
+        with os.fdopen(write, "wb") as sink:
+            done = subprocess.run(
+                [self.entry, "agy-hook", "pre-tool"], cwd=self.project,
+                input=encode(dict(self.step, toolCall=dict(name="update_steps", args={}))),
+                env=dict(self.env, PATH=str(self.trap)), stdout=sink, stderr=subprocess.PIPE, timeout=15)
+        self.assertEqual(1, done.returncode)
+        self.assertFalse((self.base / "home/calls").exists())
+        self.assertEqual(before, self.snapshot())
 
     def test_guidance_and_ambiguous_steps_replay(self):
         self.replay("agy-hook", "pre-invocation", {**self.step, "lastUserInput": "different"})
@@ -470,7 +507,8 @@ class AdapterCallbacks(unittest.TestCase):
         agy = {**self.step, "transcriptPath": str(transcript)}
         command = {**self.command("pwd"), "transcriptPath": str(transcript)}
         for runtime, event, payload in [("agy", "pre-invocation", agy), ("grok", "pre-tool", self.read),
-                                        ("agy", "pre-tool", command)]:
+                                        ("agy", "pre-tool", command),
+                                        ("agy", "pre-tool", dict(agy, toolCall=dict(name="update_steps", args={})))]:
             with self.subTest(runtime=runtime, event=event):
                 parent = shutil.copyfile(self.entry.with_name("moru-hook-native"), self.base / runtime)
                 parent.chmod(0o755)
@@ -508,11 +546,11 @@ class AdapterCallbacks(unittest.TestCase):
                 )
                 allow = b'{"decision": "allow"}\n'
                 output = encode(payload) + b"{}\n{}\n"
-                if payload is command:
+                if runtime == "agy" and event == "pre-tool":
                     output = encode(payload) + allow * 2 + encode(payload) + allow
                 self.assertEqual((0, output, b""), result(done))
                 mark, = [p for p in records.rglob("*") if p.is_file()]
                 self.assertEqual("" if runtime == "agy" else "sid", mark.read_text())
                 if runtime == "agy":
                     self.assertGreaterEqual(mark.stat().st_mtime_ns, stamp.stat().st_mtime_ns)
-                    records.rename(self.base / f"records-{event}")
+                    records.rename(self.base / f"records-{event}-{payload.get('toolCall', {}).get('name')}")

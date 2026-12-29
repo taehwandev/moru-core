@@ -80,13 +80,7 @@ fn verdict(
     let text = std::str::from_utf8(raw).ok()?;
     let payload = PythonJson::parse_with_diagnostic(text, Some(640), None).ok()??;
     let (expected, output) = match event {
-        "pre-tool" => {
-            let name = payload.get("toolCall")?.get("name")?.as_str()?;
-            if !matches!(name, "read_file" | "view_file") && !quiet_tool(&payload)? {
-                return None;
-            }
-            ("PreToolUse", ALLOW)
-        }
+        "pre-tool" => ("PreToolUse", ALLOW),
         "pre-invocation" => ("PreInvocation", EMPTY),
         _ => return None,
     };
@@ -95,6 +89,12 @@ fn verdict(
             .get(key)
             .is_some_and(|v| v.as_str() != Some(expected))
         {
+            return None;
+        }
+    }
+    if event == "pre-tool" {
+        let name = payload.get("toolCall")?.get("name")?.as_str()?;
+        if !matches!(name, "read_file" | "view_file") && !quiet_tool(&payload)? {
             return None;
         }
     }
@@ -111,6 +111,14 @@ fn quiet_tool(payload: &Value) -> Option<bool> {
     match call.get("name")?.as_str()? {
         "run_command" => command::quiet(payload, call.get("args")?),
         "list_dir" | "grep_search" | "find_by_name" => Some(true),
+        // Recorded tools that reach _tool_verdict's unconditional allow.
+        // Keep this list closed: unknown names and subagent launches must
+        // replay. The source guard binds both adapter and worker policy.
+        "update_steps" | "send_message" | "generate_image" | "search_web" | "manage_task"
+        | "schedule" | "manage_subagents" | "ask_question" => {
+            payload.get("conversationId")?.as_str()?;
+            matches!(call.get("args")?, Value::Object(_)).then_some(true)
+        }
         name @ ("read_file" | "view_file") => {
             let args = call.get("args")?;
             let path = ["Path", "AbsolutePath"]

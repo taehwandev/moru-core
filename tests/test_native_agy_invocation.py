@@ -65,6 +65,20 @@ class AgyInvocationTests(unittest.TestCase):
                 self.register(self.claim(case.project, "peer", "a"), self.claim(case.project, "sid", "b"))
         self.assertEqual(*results)
 
+    def test_own_run_changed_document_and_partial_marker_replay(self):
+        case = self.case
+        own = self.claim(case.project, "sid", "b")
+        self.register(own)
+        (case.project / "guide.md").write_text("changed required guidance\n")
+        case.replay(*self.args)
+        self.assertIn(b"changed required guidance", case.invoke(*self.args, backend="python")[1])
+        marker = self.state / "runs" / own["run_id"] / "required-docs-delivered.json"
+        self.assertTrue(marker.is_file())
+        marker.write_bytes(b'{"delivered":[')
+        case.replay(*self.args)
+        self.register(dict(own, resume_generation=2))
+        case.replay(*self.args)
+
     def test_ambiguous_claims_missing_evidence_and_locks_replay(self):
         case = self.case
         for change in (dict(state="claiming"), dict(state="unknown"), dict(resume_generation=2),

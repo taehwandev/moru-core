@@ -216,7 +216,7 @@ records whole-command measurements, slower paths and rejected candidates.
 | 28 | `scripts/workflow.py` | workflow | Python candidate | Behavior, failure/recovery and rollback; reuse existing performance evidence |
 | 29 | `scripts/workflow_dispatch.py` | workflow-dispatch | Partial native | Behavior, failure/recovery and rollback; reuse existing performance evidence |
 | 30 | `scripts/workflow_dispatch_launch.py` | workflow-dispatch-launch | Partial native admitted worker guardian | Existing spooler/result and authority flow; native lifetime/receipt execution; CLI/orchestration remain Python |
-| 31 | `scripts/agy_hook_adapter.py` | agy-hook | Partial native shared doc transcript scans | Both adapter boundaries, PreInvocation read/render/evidence/marker flow and gate/Stop/verifier state |
+| 31 | `scripts/agy_hook_adapter.py` | agy-hook | Partial native guarded reads, eight ordinary tool allows, quiet repeated input and background waits | Own-run PreInvocation delivery, gated tools, final Stop, verifier state and uncertain callbacks |
 | 67 | `scripts/grok_hook_adapter.py` | grok-hook | Partial native | Translate Grok events and shared gate results, preserving enforced-by-default verdicts and the advisory opt-out (`adapter_gate_policy.py`). |
 | 68 | `scripts/grok_statusline.py` | grok-statusline | Partial native | Ordinary payload-only model, location, context, cost and token rendering runs in Rust. File-backed session usage, plan usage, rate-limit markers and refresh remain in Python. |
 
