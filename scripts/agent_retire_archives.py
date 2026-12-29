@@ -17,7 +17,7 @@ from pathlib import Path
 
 from agent_checkout_archive import _RUNTIME_ENTRIES, PROVENANCE
 from agent_checkout_judgment import (_read_git, _request_names_target, default_integration_ref,
-                                     integration_evidence)
+                                     integration_evidence, is_ancestor)
 from agent_checkout_retirement import record_removal_attempt
 from support.native_probe_transport import NativeProbe
 
@@ -27,6 +27,7 @@ _PROVEN_REASONS = {"HQ landed checkout", "verified delivery retirement",
                    "verified default push closeout",
                    "HQ stopped checkout with published replacement"}
 _SETTLED = {"completed", "cancelled"}
+DRAFT_RETENTION = 14 * 86400
 
 
 def _git(root, *args):
@@ -57,6 +58,16 @@ def _last_reason(root, source):
         if Path(row["path"]).name == source:
             reason = row["reason"]
     return reason
+
+
+def _draft_proof(root, item, base):
+    """A superseded draft expires once its checkout is gone and the reviewed result is still integrated."""
+    record = json.loads((item / "inventory.json").read_text("utf-8"))
+    checkout, landed = record["checkout"], record["main"]
+    if (not item.name.startswith(f"draft-{checkout}-") or not re.fullmatch("[0-9a-f]{40}|[0-9a-f]{64}", landed)
+            or os.path.lexists(root / ".moru/worktrees" / checkout) or not is_ancestor(root, landed, base)):
+        return ""
+    return f"draft expired after {DRAFT_RETENTION // 86400} days; reviewed result on {base}"
 
 
 def _runtime_proof(root, item, base):
@@ -172,6 +183,11 @@ def _judge(root, item, base, minimum_age, discard, *, discard_all=False, owner_a
         return "", "no owner message names this item"
     if time.time() - item.lstat().st_mtime < minimum_age:
         return "", "recent"
+    if item.name.startswith("draft-"):
+        if time.time() - item.lstat().st_mtime < DRAFT_RETENTION:
+            return "", "draft retained for 14 days"
+        proof = _draft_proof(root, item, base)
+        return (proof, "") if proof else ("", "draft result not proven")
     if not base or not base.startswith("refs/remotes/origin/"):
         return "", "no origin default branch"
     known = _RUNTIME_ENTRIES | {".vibeguard", PROVENANCE}

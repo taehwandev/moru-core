@@ -143,7 +143,8 @@ saves `draft-<checkout>-*` here: patches, untracked files and check files up to 
 Larger files and build output are only listed. The next pass removes the checkout.
 Open or draft-only requests, keep reasons, unmerged commits, live processes and
 private ignored files keep the checkout.
-Draft archives stay until an owner discards them.
+Draft archives expire after 14 days if the checkout is gone and the recorded result is
+still on the default branch. Other drafts stay until an owner discards them.
 
 ## Registered Task Worktrees
 

@@ -3,6 +3,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -101,6 +102,50 @@ class CarrierTests(Repo):
         self.assertTrue(retirement_evidence(self.root, tip, BASE, TASK))
         subprocess.run(["git", "-C", str(self.origin), "branch", "-qD", CARRIER], check=True)
         self.assertIsNone(retirement_evidence(self.root, tip, BASE, TASK))
+
+
+class DraftExpiryTests(Repo):
+    def draft(self, *, days=15, **change):
+        item = self.root / ".moru/cleanup-archives/draft-hq-subreq-9-abcd1234"
+        item.mkdir(parents=True, exist_ok=True)
+        (item / "work.patch").write_text("superseded draft\n")
+        record = {"checkout": "hq-subreq-9", "main": self.git("rev-parse", "HEAD"), **change}
+        (item / "inventory.json").write_text(json.dumps(record))
+        stamp = time.time() - days * 86400
+        os.utime(item, (stamp, stamp))
+        return item
+
+    def assert_draft_kept(self, item, **options):
+        row, = retire_archives(self.root, **options)
+        self.assertFalse(row["removed"], row)
+        self.assertTrue(item.exists())
+
+    def test_expired_draft_is_retired_with_and_without_an_origin(self):
+        for origin in (True, False):
+            with self.subTest(origin=origin):
+                if not origin:
+                    self.git("remote", "remove", "origin")
+                item = self.draft()
+                self.assert_draft_kept(item, dry_run=True)
+                row, = retire_archives(self.root)
+                self.assertTrue(row["removed"], row)
+                self.assertFalse(item.exists())
+
+    def test_young_draft_is_kept_even_with_a_shorter_minimum_age(self):
+        self.assert_draft_kept(self.draft(days=13), minimum_age=0)
+
+    def test_unproven_draft_is_kept(self):
+        self.git("switch", "-qc", "side")
+        unpublished = self.commit("side.txt", "side")
+        for change in ({"main": unpublished}, {"main": "--all"}, {"main": None}, {"checkout": "other"}):
+            with self.subTest(change):
+                self.assert_draft_kept(self.draft(**change))
+        item = self.draft(main=self.git("rev-parse", "main"))
+        (self.root / ".moru/worktrees/hq-subreq-9").mkdir(parents=True)
+        self.assert_draft_kept(item)
+        (item / "inventory.json").unlink()
+        os.utime(item, (0, 0))
+        self.assert_draft_kept(item)
 
 
 class ArchiveInventoryTests(unittest.TestCase):
