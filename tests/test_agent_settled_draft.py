@@ -175,7 +175,7 @@ class SettledDraftTests(unittest.TestCase):
     def test_followup_chain_tail_delivery_and_terminal_draft_states_retire(self):
         # 1. Chain predecessor retires when .done.json deliveries only records the chain tail.
         (self.hq / "sub-requests/subreq-9b.processed.json").write_text(json.dumps({
-            "reqId": "subreq-9b", "runId": "hqrun-9b", "followupOf": "hqrun-9",
+            "reqId": "subreq-9b", "runId": "hqrun-9b", "previousRunId": "hqrun-9",
             "inboxId": "leadreq-a", "workDir": str(self.work), "branch": self.branch,
         }))
         (self.hq / "runs/hqrun-9b").mkdir(parents=True, exist_ok=True)

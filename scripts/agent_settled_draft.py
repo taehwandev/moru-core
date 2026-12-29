@@ -46,7 +46,7 @@ def _chain_members(project: Path, item: str, seeds: set[str]) -> set[str]:
         except (OSError, ValueError):
             continue
         if isinstance(row, dict) and row.get("inboxId") == item:
-            parent, child = row.get("followupOf"), row.get("runId")
+            parent, child = row.get("previousRunId"), row.get("runId")
             if isinstance(parent, str) and isinstance(child, str) and parent and child:
                 links.append((parent, child))
     changed = True
