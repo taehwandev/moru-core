@@ -20,20 +20,19 @@ original Claude project transcript, Codex interactive rollout, AGY transcript
 including repository and session identity. For HQ workers it can follow the
 recorded parent session in HQ run status. Ticket and inbox copies carry no
 approval.
-If a pasted or quoted passage is the source of the target, or the intent is
-ambiguous, get a direct owner message before opening the destructive run.
-Some runtimes record plain pasted text in the same form as typed text. Apply
-the same intent check to that text before submitting the quote.
+If the target comes from a pasted or quoted passage, or the intent is ambiguous,
+get a direct owner message first.
+Some runtimes record pasted text like typed text; apply the same intent check
+to it first.
 
 ## Default After Integration
 
 ### Approved Push To The Remote Default
 
-This closeout applies in every Moru-managed project, including existing
-projects and Moru Control. Prefer a fast-forward that preserves the original
-commits. If it cannot fast-forward, rebase the task commits on the current
-default and push fast-forward. Do not squash or otherwise rewrite the delivery
-as the merge strategy.
+This closeout applies in every Moru-managed project, including Moru Control.
+Prefer a fast-forward that preserves the original commits; otherwise rebase the
+task commits on the current default and push fast-forward. Never squash or
+otherwise rewrite the delivery as the merge strategy.
 
 Declare the exact remote and default branch in the commit run's
 `publication.push/<remote>/<branch>` checkpoint. After finish, push and settle
@@ -47,15 +46,14 @@ SHAs and require identical trees or an exact tree delta for non-ancestry
 deletion. The deletion compares the original ref against its proven tip.
 
 Keep a dirty, locked, still-used or unproven pair. Record the reason with
-`--keep-reason "<concrete reason>"` and include the retained branch and reason
-in the report. Stop blocks while a confirmed default push has no retirement
+`--keep-reason "<concrete reason>"` and report the
+retained branch and reason. Stop blocks while a confirmed default push has no retirement
 or preservation record. The approval applies only to the run's local pair.
 
 ### Other Integrated Deliveries
 
-After a delivery is integrated and settled, clean up that delivery's own local
-worktree and branch by default without asking again. Apply the checks below
-before removing anything. Confirm integration against the authoritative target,
+After a delivery is integrated and settled, clean up its own local worktree and
+branch by default without asking again, after the checks below. Confirm integration against the authoritative target,
 record the branch tip, and run plain `git worktree remove` from the primary
 checkout followed by `git branch -d`. Verify that both entries are gone. Keep
 anything Git refuses, anything needed by active or unfinished work, and any
@@ -63,13 +61,12 @@ ignored evidence needed for handoff or recovery. A request to keep a checkout
 takes precedence. Repository-wide cleanup remains scoped to the user's request.
 
 When the authorized delivery ends at local integration, retire that task's own
-pair by default without a separate cleanup request. Use the named local
-integration branch (for example `main` or `develop`) for that task alone.
+pair the same way. Use the named local
+integration branch (such as `main`) for that task alone.
 Verify the reviewed tip is its ancestor, the checkout is
 clean, and all runs have settled. Record both tips and preserve recovery
-evidence before normal removal. Check both the worktree list and local refs
-after each delivery, before opening its replacement. Never push just to clean up.
-Keep the other ownership, protected branch and PR checks below.
+evidence before normal removal. Verify that both
+are gone before opening its replacement. Never push just to clean up.
 
 For one owned GitHub task, run from the primary checkout after settlement:
 `python3 <MORU_ROOT>/scripts/agent_retire_delivery.py <branch> <full-reviewed-tip>`.
@@ -78,9 +75,9 @@ matching checkout at that tip. For a remote-only follow-up after local
 removal, supply the former worktree path before the branch to verify absence.
 This checks origin integration and removes the local pair. For authorized
 fast-forward integration with immediate local cleanup and no outstanding
-delivery checkpoints, run the command with
-`--integrate-local` before merging. It verifies the reviewed tip on the
-integration branch and retires the local pair in one invocation. Use `--local-only`
+delivery checkpoints, add
+`--integrate-local` before merging to verify the reviewed tip on the integration
+branch and retire the local pair. Use `--local-only`
 after a separate, settled local-only integration. For this mode, unrelated edits
 in the primary checkout may stay in place when the integration tip is stable,
 the reviewed tip is its ancestor, the primary index has no conflicts and it
@@ -103,7 +100,7 @@ beside tracked `ProjectSettings/ProjectVersion.txt`, SwiftPM `.build/` and
 `.gradle/`, or `.kotlin/` beside a tracked `build.gradle` or
 `build.gradle.kts` (a tracked `settings.gradle` or `settings.gradle.kts` also
 identifies root `.gradle/` and `.kotlin/` caches). Store evidence
-outside these generated directories, in run-owned paths that can be archived.
+in archivable run-owned paths outside these directories.
 
 ## Uncommitted Copies And Stale Index Locks
 
@@ -137,14 +134,13 @@ when their checkout commit or every file is on the origin default branch.
 `--discard <name>` needs the same owner message evidence as a named discard.
 Deletion receipts and unproven items stay. HQ closeout and ticks run it.
 
-HQ also retires a checkout holding a superseded draft or check files once its request
-is done and the receipt shows work for that repository on the default branch. It first
-saves `draft-<checkout>-*` here: patches, untracked files and check files up to 8 MB.
-Larger files and build output are only listed. The next pass removes the checkout.
-Open or draft-only requests, keep reasons, unmerged commits, live processes and
-private ignored files keep the checkout.
+HQ also retires a checkout with a superseded draft or check files once its request is
+done and the receipt shows that repository's work on the default branch. It first saves
+patches, untracked and check files up to 8 MB as `draft-<checkout>-*` here and lists
+larger files and build output; the next pass removes the checkout. Open or draft-only
+requests, keep reasons, unmerged commits, live processes and private ignored files keep it.
 Draft archives expire after 14 days if the checkout is gone and the recorded result is
-still on the default branch. Other drafts stay until an owner discards them.
+still on the default branch. Others stay until an owner discards them.
 
 ## Registered Task Worktrees
 
@@ -156,8 +152,7 @@ owners and active builds. Only an explicitly scoped discard removes a dirty one.
 
 1. Repo-local policy for integration and protected branches. Resolve the work
    owner's hosting account ID via `common/skills/branch-strategy/SKILL.md`
-   (`<account-id>/<work-unit>/<description>`, first segment = owner) across
-   personal, shared, and company repos.
+   (`<account-id>/<work-unit>/<description>`, first segment = owner) in every repo.
 2. `git fetch --prune`, then `git worktree list` and `git branch -vv`.
 3. For a multi-item request, inventory every in-scope branch, worktree and
    stash before declaring the investigation complete. Classify each as
@@ -188,11 +183,10 @@ requests deletion of that named branch. Check live remotes for the same branch
 name and prove the exact local tip is an ancestor of the live origin default.
 An unavailable remote, unresolved proof, dirty or active checkout, or moved tip
 blocks removal. Remove the checked worktree normally and use `git branch -d`.
-This exception applies only to the local branch and its linked worktree. Tags
-and remote refs are outside its scope.
+This covers only the local branch and its linked worktree, not tags or remote refs.
 
-New HQ worktrees use owner-qualified task branch names outside the reserved
-`release/*` and integration branch names. HQ preflight refuses reserved names.
+New HQ worktrees use owner-qualified task branches. HQ preflight refuses the
+reserved `release/*` and integration branch names.
 
 ### Merge Judgment
 
@@ -234,21 +228,20 @@ Use the cheapest authoritative evidence and stop once it decides the branch:
 
 ### Worktree State
 
-Uncommitted changes in a branch's worktree mean in-progress work. Preserve both
-the worktree and the branch even when the branch tip is merged.
+Uncommitted changes mean in-progress work: preserve both the worktree and its
+branch even when the branch tip is merged.
 
 ## Process
 
 Keep one before/after snapshot. Batch independent reads; keep removals and
 branch deletions sequential. Reuse fresh lookup evidence when state is
-unchanged; after interruption, refresh preconditions once.
+unchanged; after interruption, refresh preconditions and merge state once.
 
 1. `git fetch --prune`; classify each worktree as clean, dirty, or gone-directory.
 2. `git worktree prune -v` to drop registrations whose directory is gone.
 3. Remove clean worktrees whose branch passed all gates with
    `git worktree remove <path>` before deleting the branch (keep worktrees
    whose requested push or other delivery is still pending).
-   Allow time for large build dirs. After an interruption, re-confirm merge state before retrying normal removal.
 4. Re-fetch only if slow worktree removal occurred after classification.
 5. Remote deletion (explicit request only): show the classification table, then
    batch the approved deletes into one push bound with
@@ -273,8 +266,7 @@ locally, or re-push the recorded SHA remotely).
 
 ## Report
 
-Report before/after counts (worktrees, local/remote branches), logged SHAs of
-deleted branches, any cleanup incidents, and coverage of all requested item
-types (including uninvestigated items and every preserved item's concrete
-reason). A successful cleanup gate or a partial deletion is not proof the entire
+Report before/after counts (worktrees, local/remote branches), SHAs of deleted
+branches, cleanup incidents, and coverage of all requested item types (including
+uninvestigated items and each preserved item's concrete reason). A successful cleanup gate or a partial deletion is not proof the entire
 request is done.
