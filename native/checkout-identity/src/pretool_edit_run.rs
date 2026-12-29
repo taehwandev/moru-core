@@ -16,6 +16,9 @@ fn digest(text: &str) -> String {
 
 // Both existing registry locks are held by the caller through the final path check.
 pub(super) fn admitted(root: &Path, runtime: &str, session: &str, patch: bool) -> Option<PathBuf> {
+    let generation = u64::from(
+        patch && runtime == "codex" && std::env::var_os("MORU_SUB_RUN_EVIDENCE").is_some(),
+    );
     let state = root.join(".moru");
     let registry: Value =
         serde_json::from_str(&State::read(&state.join("run-registry.json"), 1048576)?).ok()?;
@@ -33,7 +36,7 @@ pub(super) fn admitted(root: &Path, runtime: &str, session: &str, patch: bool) -
         || run["project_id"] != digest(root.to_str()?)
         || run["evidence_name"] != "preflight.json"
         || run["evidence_key"] != digest(&relative)
-        || run["resume_generation"] != 0
+        || run["resume_generation"] != generation
     {
         return None;
     }
@@ -54,7 +57,9 @@ pub(super) fn admitted(root: &Path, runtime: &str, session: &str, patch: bool) -
         || evidence["agent_run_id"] != id
         || bound["runtime"] != runtime
         || bound["session_id"] != session
-        || bound.get("resume_generation").is_some_and(|v| v != 0)
+        || bound
+            .get("resume_generation")
+            .map_or(generation != 0, |v| v != generation)
         || evidence["execution_mode"]["read_only"] != false
         || route["command"] != run["command"]
         || !matches!(

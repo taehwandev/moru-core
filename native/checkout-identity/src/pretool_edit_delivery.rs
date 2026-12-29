@@ -13,6 +13,22 @@ use std::{
 };
 
 pub(crate) fn settled(dir: &Path, payload: &Value, core: bool) -> Option<()> {
+    checked(dir, payload, core, None)
+}
+
+impl super::adopted::Claim<'_> {
+    pub(super) fn deliver(&self, dir: &Path, payload: &Value, core: bool) -> Option<()> {
+        checked(dir, payload, core, Some(self))
+    }
+}
+
+fn checked(
+    dir: &Path,
+    payload: &Value,
+    core: bool,
+    claim: Option<&super::adopted::Claim<'_>>,
+) -> Option<()> {
+    let confirm = || claim.map_or(Some(()), |c| c.confirm());
     let transcript = match payload.get("transcript_path") {
         Some(value) => {
             let path = Path::new(value.as_str()?);
@@ -22,7 +38,7 @@ pub(crate) fn settled(dir: &Path, payload: &Value, core: bool) -> Option<()> {
         None => None,
     };
     if core {
-        return Some(());
+        return confirm();
     }
     let _lock = super::lock(&dir.join("required-docs-delivered.json.lock"))?;
     let file = dir.join("required-docs-delivered.json");
@@ -34,7 +50,8 @@ pub(crate) fn settled(dir: &Path, payload: &Value, core: bool) -> Option<()> {
         return None;
     }
     let Some(path) = transcript else {
-        return (docs == 0).then_some(());
+        (docs == 0).then_some(())?;
+        return confirm();
     };
     let directory = Record::writable_directory(dir)?;
     absent(&dir.join("compaction-user-words.json.tmp"))?;
@@ -46,17 +63,26 @@ pub(crate) fn settled(dir: &Path, payload: &Value, core: bool) -> Option<()> {
     };
     let mut state: Value = serde_json::from_str(&text).ok()?;
     let offset = state["offset"].as_u64()?;
+    let answered = state["answered"].as_u64()?;
+    let boundaries = state["boundaries"].as_u64()?;
     let keys = ["offset", "boundaries", "answered", "words", "before"];
     if !state.as_object()?.keys().eq(keys)
-        || state["answered"].as_u64()? != state["boundaries"].as_u64()?
+        || answered > boundaries
+        || (answered < boundaries && (claim.is_none() || !state["before"].as_array()?.is_empty()))
         || !state["words"].as_array()?.iter().all(Value::is_string)
         || !state["before"].as_array()?.iter().all(Value::is_string)
         || PythonJson::render(&state.clone().into(), false, false)? != text
     {
         return None;
     }
-    state["offset"] = scan(path, docs, offset)?.into();
+    let limit = if claim.is_some() {
+        8 * 1024 * 1024
+    } else {
+        512 * 1024
+    };
+    state["offset"] = scan(path, docs, offset, limit)?.into();
     let bytes = PythonJson::render(&state.into(), false, false)?;
+    confirm()?;
     // Like user_words_note, an OS error during replacement is best effort.
     let _ = AtomicSibling::InheritUmask.replace(
         &directory,
@@ -67,8 +93,7 @@ pub(crate) fn settled(dir: &Path, payload: &Value, core: bool) -> Option<()> {
     Some(())
 }
 
-fn scan(path: &Path, docs: u64, offset: u64) -> Option<u64> {
-    const MAX_TAIL: u64 = 512 * 1024;
+fn scan(path: &Path, docs: u64, offset: u64, limit: u64) -> Option<u64> {
     let mut file = fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -77,12 +102,12 @@ fn scan(path: &Path, docs: u64, offset: u64) -> Option<u64> {
     let meta = file.metadata().ok()?;
     let start = docs.min(offset);
     let size = meta.len();
-    if !meta.is_file() || size < docs.max(offset) || size - start > MAX_TAIL {
+    if !meta.is_file() || size < docs.max(offset) || size - start > limit {
         return None;
     }
     file.seek(SeekFrom::Start(start)).ok()?;
     let mut tail = String::new();
-    file.take(MAX_TAIL + 1).read_to_string(&mut tail).ok()?;
+    file.take(limit + 1).read_to_string(&mut tail).ok()?;
     if tail.len() as u64 != size - start
         || (!tail.is_empty() && !tail.ends_with('\n'))
         || [r#""compacted""#, r#""compact_boundary""#, r#""CHECKPOINT""#]
