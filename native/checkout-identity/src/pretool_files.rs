@@ -131,6 +131,7 @@ impl FileQuery {
                 continue;
             }
             if !Self::literal_path(word)
+                && !(values[0] == "sed" && plus_path(word))
                 && !directory_pattern(word)
                 && !SiblingPath::parse(word).is_some_and(|p| p.input(values[0]))
             {
@@ -203,6 +204,18 @@ impl FileQuery {
             .all(|p| resolvable_prefix(&cwd.join(p)))
             && self.paths.iter().all(|index| {
                 let word = &self.tokens[*index];
+                if word.contains('+') {
+                    // Do not expand the sibling, absolute or symlink contract.
+                    let mut path = cwd.to_owned();
+                    for part in word.split('/') {
+                        path.push(part);
+                        match path.symlink_metadata() {
+                            Ok(meta) if !meta.is_symlink() => {}
+                            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+                            _ => return false,
+                        }
+                    }
+                }
                 if word.starts_with("../") {
                     return SiblingPath::parse(word)
                         .and_then(|p| p.existing(cwd))
@@ -524,7 +537,30 @@ fn find_tests(mut args: &[&str]) -> bool {
     true
 }
 
+// Only sed print and rg input operands. A leading '+' can be an option
+// in other readers. Keep the shared Git and glob grammars unchanged.
+fn plus_path(word: &str) -> bool {
+    word.contains('+')
+        && !word.starts_with(['+', '/'])
+        && FileQuery::literal_path(&word.replace('+', "_"))
+}
+
 fn rg_paths(tokens: &[&str]) -> Option<Vec<usize>> {
+    // Hidden listings require explicit glob filters and no path operands.
+    // LiteralArgs rejects shell expansion in these non-path slots.
+    if let ["rg", "--files", "--hidden", filters @ ..] = tokens {
+        return (!filters.is_empty()
+            && filters.chunks(2).all(|pair| {
+                let ["-g", pattern] = pair else { return false };
+                let glob = pattern.strip_prefix('!').unwrap_or(pattern);
+                !glob.starts_with(['-', '/'])
+                    && glob.split('/').all(|part| !matches!(part, "" | "." | ".."))
+                    && glob
+                        .chars()
+                        .all(|c| c.is_alphanumeric() || "*._/-".contains(c))
+            }))
+        .then(Vec::new);
+    }
     let files = *tokens.get(1)? == "--files";
     let (mut index, mut pattern, mut literal) = (if files { 2 } else { 1 }, files, false);
     let mut paths = Vec::new();
@@ -615,6 +651,7 @@ fn rg_paths(tokens: &[&str]) -> Option<Vec<usize>> {
             pattern = true;
         } else {
             if !FileQuery::literal_path(word)
+                && (!plus_path(word) || files)
                 && !directory_pattern(word)
                 && !SiblingPath::parse(word).is_some_and(|p| p.input("rg"))
             {

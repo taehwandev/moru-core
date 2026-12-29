@@ -26,6 +26,57 @@ class NativePretoolFileTests(unittest.TestCase):
                       request(self.project, command, **fields),
                       **({"PATH": str(self.empty)} if native_only else {}))
 
+    def test_filtered_hidden_listings_and_plus_inputs(self):
+        (self.project / "src/a+b.txt").write_text("synthetic\n")
+        (self.project / ".env").touch()
+        outside = self.base / "outside"
+        outside.mkdir()
+        (outside / "a+b.txt").touch()
+        (self.project / "escape").symlink_to(outside)
+        reads = ("sed -n '1,3p' src/a+b.txt", "rg -n TODO src/a+b.txt notes.txt",
+                 "rg --files --hidden -g '*.txt' -g '!vendor/**'")
+
+        def snapshot():
+            return {p: p.read_bytes() for p in self.base.rglob("*") if p.is_file() and not p.is_symlink()}
+
+        for alias in ("claude-pretool-gate", "codex-pretool-gate"):
+            for command in reads:
+                for suffix in ("", "; cat .env"):
+                    with self.subTest(alias=alias, command=command, suffix=suffix):
+                        args = self.launcher, self.base, self.project, alias, request(self.project, command + suffix)
+                        flags = {"MORU_SCOPE_FIREWALL": "1"}
+                        before = snapshot()
+                        reference = result(invoke(*args, backend="python", **flags))
+                        self.assertEqual(before, snapshot())
+                        native = invoke(*args, PATH=str(self.empty), **flags)
+                        if suffix:
+                            self.assertEqual((0, b"", b""), result(invoke(*args, PATH=str(self.empty))))
+                            self.assertEqual(127, native.returncode)
+                            self.assertEqual("deny", json.loads(reference[1])["hookSpecificOutput"]["permissionDecision"])
+                            self.assertEqual(reference, result(invoke(*args, **flags)))
+                        else:
+                            self.assertEqual((0, b"", b""), reference)
+                            self.assertEqual(reference, result(native))
+                        self.assertEqual(before, snapshot())
+
+            refused = [
+                "sed -i '1p' src/a+b.txt", "sed -n '1w out' src/a+b.txt", "sed -n 1p ../a+b.txt",
+                "sed -n 1p escape/a+b.txt", "sed --qui 1p src/a+b.txt", "sed -n 1p 'src/a'+b.txt",
+                "rg --pre=tool TODO src/a+b.txt", "rg --pr tool TODO src/a+b.txt",
+                "rg -n TODO ../a+b.txt", "rg -n TODO /tmp/a+b.txt", "rg -n TODO src/'a+b.txt'",
+                "rg --files --hid -g '*.txt'", "rg --files --hidden -g '../*'",
+                "rg --files --hidden -g '!../*'", "rg --files --hidden -g 'src/../*'",
+                "rg --files --hidden -g '/tmp/*'", "rg --files --hidden -g",
+                "rg --files --hidden -g '*.txt' --pre=tool", "rg --files --hidden -g *.txt",
+                "rg --files --hidden -g '*.txt'word", "rg --files --hidden -g '*.txt' ../",
+            ]
+            for command in reads:
+                refused.extend(command + suffix for suffix in
+                               (" > out", " $(touch out)", " && git clean -f", " --output=out"))
+            for command in refused:
+                with self.subTest(alias=alias, command=command):
+                    self.assertEqual(127, self.run_query(alias, command, native_only=True).returncode)
+
     def test_scope_firewall_replays_raw_env_mentions_before_query_reduction(self):
         for name in (".env", "src/.env.local", ".env.example"):
             (self.project / name).touch()
