@@ -1,8 +1,10 @@
 //! owner: Claude post-tool callbacks without a matching run;
-//! allowed imports: local post observer, locked prompt history, Python JSON and std;
+//! allowed imports: local post observer, locked prompt and failed run history, Python JSON and std;
 //! forbidden imports: checkpoint or test writers, tool execution and authorization;
 //! callers/tests: claude_post_tool, test_native_claude_post;
 //! verification: locked session parity, refusal before effects and failed interpreter.
+#[path = "claude_post_failed.rs"]
+mod failed;
 use super::{bound_run, project_root};
 use crate::{callback_state::LocalState, python_json::Value, stop_state::StopState};
 use std::{fs, path::Path};
@@ -32,19 +34,13 @@ pub(super) fn unbound(
     };
     let edit = payload.get("tool_name")?.as_str()? != "Bash";
     let root = project_root(cwd)?;
-    if marked {
-        let state = root.join(".moru");
-        LocalState::safe_path(&root, &state.join(".state.lock"))?;
-        let _project = LocalState::lock(&state.join(".state.lock.lock"))?;
-        let _registry = LocalState::lock(&state.join(".run-registry.json.lock"))?;
-        marker_history(&state, payload)?;
-    }
     if edit {
         direct_edit(payload, cwd, &root)?;
     }
+    let inactive = marked && locked_marker(&root, payload)?;
     // Reject a live or uncertain binding before the source scan. Release
     // both locks for hashing, then repeat the full proof before returning.
-    if StopState::prompt_history(&root, session, false)?.is_empty() || !current() {
+    if (!inactive && StopState::prompt_history(&root, session, false)?.is_empty()) || !current() {
         return None;
     }
     if project_root(cwd)? != root {
@@ -56,9 +52,14 @@ pub(super) fn unbound(
     if bound_run(&root, session)?.is_some() {
         return None;
     }
+    if inactive {
+        return locked_marker(&root, payload)?.then_some(true);
+    }
     let locks = StopState::prompt_history(&root, session, false)?;
     if marked {
-        marker_history(&root.join(".moru"), payload)?;
+        if marker_history(&root.join(".moru"), payload)? {
+            return None;
+        }
         if edit {
             direct_edit(payload, cwd, &root)?;
         }
@@ -66,9 +67,17 @@ pub(super) fn unbound(
     (!locks.is_empty()).then_some(true)
 }
 
-// Caller holds project then registry lock. The shared history reader still
-// validates paths and keys. A marker never establishes session ownership.
-fn marker_history(state: &Path, payload: &Value) -> Option<()> {
+fn locked_marker(root: &Path, payload: &Value) -> Option<bool> {
+    let state = root.join(".moru");
+    LocalState::safe_path(root, &state.join(".state.lock"))?;
+    let _project = LocalState::lock(&state.join(".state.lock.lock"))?;
+    let _registry = LocalState::lock(&state.join(".run-registry.json.lock"))?;
+    marker_history(&state, payload)
+}
+
+// True only when the edit-specific check proved every unfinished binding
+// under both locks. Other markers still require the shared prompt history.
+fn marker_history(state: &Path, payload: &Value) -> Option<bool> {
     let raw = LocalState::read(&state.join("run-registry.json"), 1048576)?;
     let registry: serde_json::Value = serde_json::from_str(&raw).ok()?;
     let runs = registry.get("runs")?.as_array()?;
@@ -87,12 +96,9 @@ fn marker_history(state: &Path, payload: &Value) -> Option<()> {
         }
     }
     if !live && !failed {
-        return Some(());
+        return Some(false);
     }
-    // Only the edit observer can skip a stale marker with peer activity.
-    // Both locked history reads must exclude this session, even on failed
-    // rows. The independent binding lookup checks the active generation.
-    if !terminal || !live || !matches!(payload["tool_name"].as_str()?, "Edit" | "Write") {
+    if !matches!(payload["tool_name"].as_str()?, "Edit" | "Write") {
         return None;
     }
     LocalState::empty(&state.join("claims"))?;
@@ -104,14 +110,25 @@ fn marker_history(state: &Path, payload: &Value) -> Option<()> {
         || sensitive
             .split_whitespace()
             .any(|term| relative.contains(term))
-        || !matches!(
-            path.extension()?.to_str()?,
-            "rs" | "py" | "ts" | "tsx" | "js" | "jsx" | "swift" | "kt" | "go" | "md" | "txt"
-        )
     {
         return None;
     }
-    LocalState::safe_path(root, path)
+    LocalState::safe_path(root, path)?;
+    if failed
+        && (terminal || live)
+        && registry["schema_version"] == 1
+        && failed::inactive(root, payload["session_id"].as_str()?, path, runs).is_some()
+    {
+        direct_edit(payload, root, root)?;
+        return Some(true);
+    }
+    (terminal
+        && live
+        && matches!(
+            path.extension()?.to_str()?,
+            "rs" | "py" | "ts" | "tsx" | "js" | "jsx" | "swift" | "kt" | "go" | "md" | "txt"
+        ))
+    .then_some(false)
 }
 
 // The lexical and resolved target must both select the cwd checkout.

@@ -147,13 +147,13 @@ streams empty. The gate never applies a patch.
 
 ## Measurement and interruption checks
 
-### Unbound Claude observations with a surviving edit marker
+### Earlier unbound observations with a surviving edit marker
 
 After a completed or cancelled run, a marker can coexist with another
 session's running claim. For ordinary direct Edit and Write targets, repeat
 the locked history and path checks across source validation. Require the
-independent active binding lookup to find no match. A conflicting session
-on a failed row also forces replay. This path has no checkpoint, registry
+independent active binding lookup to find no match. At `f269c2d0` a matching
+session on a failed row also forced replay. This path has no checkpoint, registry
 or marker write. The source-scan test changes ownership, finishes a peer,
 introduces a path claim and swaps a symlink at that boundary. The launcher
 test compares Python output and state with seed 192024.
@@ -176,6 +176,138 @@ All six additional observations had peer activity. Active checkpoint
 transitions still require Python. A separate diagnostic changing only
 matched generation-one bindings to generation zero and refreshing their
 packet digests left all 20 Codex calls in replay. Keep the existing gate.
+
+### Linked edits with failed history
+
+A failed run may retain a pending edit. Python selects only running, paused
+or resuming bindings on post-tool lookup. The failed packet cannot receive
+a close, even if its session and operation match. Keep pre-tool admission
+and recovery in Python. For a marked Edit or Write, `claude_post_failed.rs`
+checks every unfinished binding under the existing project then registry
+lock, releases both for source validation, requires the independent active
+lookup to find no match, then repeats the locked proof. It accepts an
+ordinary linked checkout with one other running session and a matching
+failed row, or failed and terminal history with no live row. Retired
+preflights may be absent. Their keys and paths still have to match. Leave
+claims, uncertain bindings and unsupported layouts to Python. There are
+no writes, Git commands, marker updates or decisions to allow an edit.
+
+#### Git process trace
+
+Compare fresh Python callbacks at `6847a0db` on macOS ARM64 in a linked
+checkout P with separate rules checkout R. Nine interleaved trials in
+shuffled situation order. Each cell gives median elapsed / child user
+plus system CPU milliseconds, from process creation through wait. The
+operands C and B are absolute paths to `continuation.json` and
+`.mutation-baseline.json` in the registered run directory.
+
+| Code | Exact Git arguments |
+| --- | --- |
+| I | `check-ignore -q C` or `check-ignore -q B` |
+| J | `check-ignore --stdin -z` with C or C then B, each NUL terminated |
+| S | `status --porcelain=v2 -z --untracked-files=all --branch --no-ahead-behind` |
+| D | `diff <opening-oid> --binary --no-renames --diff-filter=a --no-ext-diff --no-textconv --` |
+| U | `status --porcelain=v2 -z --untracked-files=all` |
+| T | `rev-parse --show-toplevel` |
+
+Read down each column for one callback. The first check precedes the
+transaction lock. X means the checkpoint transaction.
+L means project state then registry.
+
+| Git call | Locks | Own pre | Own post | Fact and consumer |
+| --- | --- | ---: | ---: | --- |
+| P I C | none | 21.11 / 10.92 | 20.91 / 11.21 | Refuse non-local storage before creating a lock |
+| P J | X | 16.03 / 10.82 | 24.31 / 12.34 | After waiting and reading owner, verify predecessor C and post baseline B |
+| P S | X | 21.82 / 13.37 | 23.69 / 12.32 | Root via Trace2, HEAD and dirty records for fingerprint and post scope |
+| P D | X | 23.54 / 12.89 | 20.62 / 12.31 | Hash tracked changes against the observed object |
+| R S | X | 22.70 / 14.52 | 23.02 / 13.29 | Independent rules root, HEAD and dirty records |
+| R D | X | 19.49 / 11.82 | 24.79 / 12.11 | Bind rules contents to their own object |
+| R S | X | 21.43 / 13.43 | 22.16 / 14.19 | Retry if rules HEAD or signature moved during diff |
+| P S | X | 25.73 / 13.96 | 26.93 / 13.20 | Retry across both roots, use closing records for pending baseline |
+| P I B | X | – | 17.31 / 11.08 | Reopen baseline after drift and ledger reads for scope validation |
+| P U | X | – | 17.74 / 11.85 | Reject newly undeclared changes against the reread baseline |
+| P J | X L | 17.21 / 10.91 | 18.96 / 10.12 | After relocking and checking ownership, verify C and any new B |
+| P J C | X L | 21.36 / 11.17 | 17.11 / 10.18 | Recheck after baseline publication and private directory open |
+
+The 10 pre and 12 post calls took 226.33 / 128.14 and 262.57 / 144.27
+in aggregate medians. The two statuses bracket intervening reads and
+possible changes. Post scope needs a fresh observation even after a clean
+closing status. Sharing a long-lived `check-ignore --stdin -z` child across
+reads returned a stale positive after force-staging a previously ignored
+file. A fresh process rejected it. The unchanged Python already batches
+same-window ignores and uses one status for root, HEAD and file records.
+
+Empty history and completed history with a failed peer took zero Git
+processes on both callbacks. With another session running and this
+session's failed run, post also took zero. The pre fixture refused resume
+of a stopped v1 run. Its ten reads took 197.89 / 128.91 in aggregate.
+The first nine run outside the registry locks. P I C (19.83 / 12.37)
+checks the candidate. P T (18.41 / 11.61) and R T (18.20 / 10.65) select
+the capture roots and determine if one snapshot can serve both. P S, D, S
+(20.65 / 12.10, 17.74 / 12.19, 20.94 / 13.06) and R S, D, S
+(20.69 / 12.65, 16.50 / 11.83, 20.14 / 12.44) independently bracket the
+two drift fingerprints. P I C (17.76 / 11.62) checks the packet again
+under project then registry lock before reserving the run. A successful
+resume can involve further reads and writes.
+
+#### Recorded post-tool replay
+
+Sample the latest 200 local Claude session files, deduplicate tool IDs
+and cap at 40 edits per surviving checkout, 120 total. Replay copied
+events through both release launchers with a trapping interpreter.
+Mirror marker, lock, registry, preflight, continuation, sidecar and
+target presence, relocating absolute paths and refreshing corresponding
+project and binding hashes. Retain linked metadata and the current loose
+branch. Keep external targets outside. Compare every newly silent result
+against forced Python from the original tree, including both streams,
+exit status, file modes and bytes. These are present-day bindings.
+The 16 native events in the earlier sample came from a different snapshot.
+
+| Snapshot on 2026-12-29, 8 checkouts | Events | Native at 6847a0db | Native after | Differences on new admissions |
+| --- | ---: | ---: | ---: | ---: |
+| Matching running session | 39 | 0 | 0 | – |
+| No running session | 26 | 0 | 16 | 0 |
+| Another session running | 55 | 0 | 43 | 0 |
+| Total | 120 | 0 | 59 | 0 |
+
+#### End-to-end timings and adversarial checks
+
+Measure 24 interleaved release pairs per row after warmup, alternating
+order, shuffling situations with seed 6847. Use fresh stable launcher
+processes in auto mode including Python fallback. Times are median ms
+on the shared Mac. A ten-pair pilot showed the same two post gains
+and noisy results elsewhere. The empty case has no registry rows.
+No running session means a completed row and a failed peer.
+
+| Situation | Callback | Wall before | Wall after | CPU before | CPU after |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Own running | Pre | 548.77 | 602.06 | 325.90 | 310.92 |
+| Own running | Post | 622.76 | 592.64 | 328.57 | 327.77 |
+| Empty | Pre | 163.04 | 196.97 | 124.04 | 128.98 |
+| Empty | Post | 153.94 | 162.27 | 109.25 | 112.55 |
+| No running session | Pre | 220.72 | 190.78 | 128.98 | 126.40 |
+| No running session | Post | 162.40 | 42.22 | 113.65 | 27.30 |
+| Running peer and own failure | Pre | 513.93 | 547.62 | 304.55 | 297.53 |
+| Running peer and own failure | Post | 159.15 | 37.77 | 109.50 | 26.79 |
+
+The two new post paths saved 74% and 76% wall time. No speedup is
+established for an active checkpoint, empty history or pre-tool admission.
+
+For the separate local comparison, freeze the Python clock and UUID
+sequence, compare the release launcher to forced Python from an archive
+of `6847a0db`, and restore the same file bytes and modes at the same
+paths between runs. Exercise a Korean target and combined staged,
+unstaged, renamed, deleted and untracked changes. At each of 9 pre and
+11 post Git process gaps inject a same-file edit, ref advance, branch
+switch, generation change, finish or unrelated registry append. Defer
+registry changes inside the final critical section until unlock. Compare
+both streams, status and filesystem after each callback. Exit immediately
+before and after each baseline and packet replacement and baseline unlink,
+then compare recovery including leftover siblings. All 120 changes and
+eight exit points matched. The committed launcher cases in
+`test_native_claude_failed_edits` use seeds 19421 and 19422. The Rust
+source-scan test changes live ownership, registration and checkout state
+while the initial locks are released. Installed and Linux checks remain open.
 
 ### Earlier patch measurements
 
