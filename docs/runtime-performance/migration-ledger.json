@@ -375,8 +375,8 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "claude-continuation-hook",
-      "remaining": "Rust completes PostToolUse and PostToolUseFailure callbacks for Bash commands in which no known test runner can appear, every compact SessionStart, and edit or possible test callbacks of a session proven under lock to have no bound run. In an isolated 7-day replay, 89 percent of successful and 83 percent of failed Bash callbacks finished natively. Other session starts, checkpoints, claims, brief delivery, edits and uncertain state replay the original request once to Python, which then runs edit callbacks without nested native probes. Verify installed callback parity.",
-      "verification": {"doc_transcript": "Actual shared delivery-marker/budget and source/native file parity in native-doc-transcript.md; all mutation and continuation authority remains with the original owner."}
+      "remaining": "Rust handles compact SessionStart, proven non-test Bash observations (including simple reader chains), and unbound edits or possible tests, including stale edit markers with only completed or cancelled registry rows. Python retains active edit checkpoints, possible test attestations on bound runs, other starts, claims, brief delivery and uncertain inputs. Verify installed callback parity and Linux x86_64.",
+      "verification": {"doc_transcript": "Actual shared delivery-marker/budget and source/native file parity in native-doc-transcript.md; all mutation and continuation authority remains with the original owner.", "post_tool": "Local macOS ARM64 test_native_claude_post compares Python and native output, exit status, modes and bytes, including locked history, ambiguous bindings and interrupted observer writes."}
     },
     {
       "id": "scripts/claude_pretool_gate.py",
@@ -388,6 +388,7 @@
       "verification": {
         "diff_queries": "PASS:34 Python pretool/query cases,4 Rust grammar tests and199 transported macOS ARM64 checks. Plain/cached/literal-path diff classification matches Python without Python/Git on PATH; unsafe syntax, shadows and exceptional contexts retain replay. One bounded follow-up only; see native-pretool-diff.md. Full pretool migration remains open.",
         "staged_diff_queries": "Python pretool/query cases and Rust grammar tests cover --staged and cache/display selector reordering; the original Python policy is matched without Python/Git on PATH. Duplicate/conflicting selectors, unsafe options, shadows and invalid Codex transcript binding retain replay. Unit20 stays partial and no installed/Linux/performance claim is made. See native-pretool-diff.md.",
+        "bash_file_queries": "macOS ARM64 release replay in isolated temporary homes, 750 calls per alias. Claude rose from 97 to 101 native calls. Across both aliases 392 to 405 of 761 reads finished natively, with zero of 162 mutations admitted. Empty PATH and Python reference tests cover sed and rg relative inputs containing plus signs, filtered hidden rg listings and secret .env replay.",
         "workdir_scope": "43 distinct Python tests,2 Rust property tests and8 relocated empty-PATH callbacks cover shared scope/shadows and Claude isolation from Codex workdir selection. Writes retain raw replay and project-specific policy; unit20 remains partial. See native-pretool.md."
       },
       "supporting_sources": [
@@ -409,7 +410,7 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "claude-stop-gate",
-      "remaining": "Rust completes quiet and settled Stop callbacks, including retained history of other sessions and scans of up to 96 linked checkouts, and interrupts one matching run that has reconciled scope, no remaining work or blockers and unchanged Git state. Port active-run continuation, checkpoint updates, close markers and mailbox acknowledgement.",
+      "remaining": "Rust completes quiet and settled Stop callbacks, including retired completed run directories, retained history of other sessions and scans of up to 96 linked checkouts, and interrupts one matching run that has reconciled scope, no remaining work or blockers and unchanged Git state. Port active-run continuation, checkpoint updates, close markers and mailbox acknowledgement.",
       "verification": {}
     },
     {
@@ -436,6 +437,7 @@
       "verification": {
         "diff_queries": "Same shared classifier and34/4/199 checks as unit20; new ordinary diff forms preserve Codex transcript binding and exact Python replay. See native-pretool-diff.md. Full pretool and cross-host acceptance remain open.",
         "staged_diff_queries": "Same shared staged/reordered diff classifier as unit20, including Codex transcript and both-runtime shadow refusal checks. Unit24 stays partial; see native-pretool-diff.md.",
+        "bash_file_queries": "Same isolated sample as unit 20. Codex rose from 295 to 304 native calls out of 750. In ten alternating release pairs with the firewall enabled, median Codex filtered hidden listing callback time fell from 540.56 to 28.20 ms. No installed or Linux acceptance.",
         "workdir_scope": "Exact newest-call workdir now seeds the whole native query scope before filesystem and shadow checks; classic/code-mode workdir-only files avoid Python.43 Python tests,2 Rust tests and8 relocated callbacks include cross-project same-session read-only denial, duplicates/latest/cd/Unicode/control-character refusal and exact raw replay. Unsupported normalization and full policy remain open; unit24 stays partial. See native-pretool.md."
       }
     },
@@ -445,7 +447,7 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "codex-stop-gate",
-      "remaining": "Rust completes quiet and settled Stop callbacks and the quiet active interruption through the shared unit 22 owner. Port active continuation, task acknowledgement and Codex Stop decisions.",
+      "remaining": "Rust completes quiet and settled Stop callbacks, including retired completed run directories, and the quiet active interruption through the shared unit 22 owner. Port active continuation, task acknowledgement and Codex Stop decisions.",
       "verification": {}
     },
     {
@@ -1165,6 +1167,7 @@
     "scripts/agent_published_checkout.py",
     "scripts/agent_retire_archives.py",
     "scripts/agent_retire_delivery.py",
+    "scripts/agent_hq_local_delivery.py",
     "scripts/agent_settled_draft.py",
     "scripts/agent_sub_run_recovery.py",
     "scripts/claude_hq_lead_command.py",

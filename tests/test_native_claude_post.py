@@ -21,6 +21,8 @@ class NativeClaudePostTests(unittest.TestCase):
     def setUp(self):
         target = os.environ.get("CARGO_TARGET_DIR")
         binary = Path(target) / "debug/moru-native-launcher" if target else NATIVE
+        if target and not binary.is_file():
+            binary = Path(target) / "release/moru-native-launcher"
         if not target and not binary.is_file():
             self.skipTest("native launcher unavailable")
         self.assertTrue(binary.is_file())
@@ -326,3 +328,65 @@ class NativeClaudePostTests(unittest.TestCase):
         self.replay(data, MORU_HOME=str(self.project))
         for source in ("resume", "startup", "fork", None):
             self.replay(dict(data, source=source))
+
+    def test_settled_marker_requires_locked_history_and_direct_target(self):
+        marker = self.state / "claude-pretool-gate/peer.edited"
+        marker.parent.mkdir()
+        marker.touch()
+        for payload in list(self.unbound_inputs())[:3]:
+            self.register(dict(self.claim, state="completed"))
+            before = self.snapshot()
+            self.assertEqual((0, b"", b""), self.invoke(payload, backend="python"))
+            self.assertEqual(before, self.snapshot())
+            self.assertEqual((0, b"", b""), self.invoke(payload, PATH=str(self.base / "empty")))
+            self.assertEqual(before, self.snapshot())
+            for lock in self.locks:
+                with lock.open() as stream:
+                    fcntl.flock(stream, fcntl.LOCK_EX)
+                    self.replay(payload)
+            self.register(self.claim)
+            self.replay(payload)
+            self.replay(dict(payload, session_id=self.payload["session_id"]))
+        self.register(dict(self.claim, state="cancelled"))
+        outside = self.base / "outside"
+        outside.touch()
+        self.replay(dict(next(self.unbound_inputs()), tool_input={"file_path": str(outside)}))
+
+    def test_reader_chain_records_exact_history_and_declines_uncertain_state(self):
+        initial = json.dumps({"schema_version": 2, "entries": [
+            {"command": "pytest", "is_test_command": True, "exit_code": 7},
+            {"is_test_command": False}]}).encode()
+        for event in ("PostToolUse", "PostToolUseFailure"):
+            for cmd in ("cd src && rg 'pytest' | head", "rg cargo; echo test"):
+                payload = request(self.project, cmd, hook_event_name=event)
+                self.parity(payload, initial=initial)
+                expected = self.snapshot()
+                self.observed.write_bytes(initial)
+                self.assertEqual((0, b"", b""), self.invoke(payload, PATH=str(self.base / "empty")))
+                self.assertEqual(expected, self.snapshot())
+        for cmd in ("rg cargo; cargo test", "rg x && env pytest", "echo '&&' pytest",
+                    "echo x # comment\npytest", "git diff '--check' | tail"):
+            self.replay(dict(payload, tool_input={"command": cmd}))
+        self.register(self.claim, self.bind("b"))
+        self.replay(payload)
+        self.register(self.claim)
+        self.observed.with_name("preflight.json").write_bytes(b"{")
+        self.replay(payload)
+
+    def test_short_observer_write_never_replays_or_replaces_history(self):
+        import resource
+        import signal
+
+        def short_write():
+            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+            resource.setrlimit(resource.RLIMIT_FSIZE, (16, 16))
+
+        self.observed.write_bytes(b'{"schema_version":2,"entries":[]}')
+        before = self.snapshot()
+        payload = request(self.project, "cd src && rg pytest", hook_event_name="PostToolUse")
+        done = subprocess.run([self.entry, "claude-continuation-hook"], cwd=self.project,
+                              env={**self.env, **self.trap}, input=encode(payload),
+                              capture_output=True, timeout=15, preexec_fn=short_write)
+        self.assertEqual((0, b"", b""), result(done))
+        self.assertFalse(self.calls.exists())
+        self.assertEqual(before, self.snapshot())

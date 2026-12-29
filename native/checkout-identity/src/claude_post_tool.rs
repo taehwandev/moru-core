@@ -60,7 +60,10 @@ pub(super) fn observe(raw: &[u8], sources_current: impl FnOnce() -> bool) -> Opt
         return None;
     }
     let command = input.get("command")?.as_str()?;
-    if !non_test(command) && !crate::observed_test_runners::excludes_tests(command) {
+    if !non_test(command)
+        && !crate::observed_test_runners::excludes_tests(command)
+        && !non_runner_chain(command)
+    {
         return idle::unbound(&payload, session, sources_current);
     }
     sources_current().then_some(())?;
@@ -90,6 +93,36 @@ fn non_test(command: &str) -> bool {
         },
         _ => false,
     }
+}
+
+// A runner name in a reader's arguments or words from separate segments
+// can trip the whole-command filter. Only split at unambiguous boundaries.
+fn non_runner_chain(command: &str) -> bool {
+    if command.contains(['\\', '#', '\r', '\0', '>']) {
+        return false;
+    }
+    let mut seen = false;
+    for segment in command.split([';', '&', '|', '\n']) {
+        let part = segment.trim_matches([' ', '\t']);
+        if part.is_empty() {
+            continue;
+        }
+        let mut quote = None;
+        for ch in part.chars().filter(|c| matches!(c, '\'' | '"')) {
+            match quote {
+                None => quote = Some(ch),
+                Some(open) if open == ch => quote = None,
+                _ => {}
+            }
+        }
+        if quote.is_some()
+            || !(non_test(part) || crate::observed_test_runners::excludes_tests(part))
+        {
+            return false;
+        }
+        seen = true;
+    }
+    seen
 }
 
 fn project_root(cwd: &Path) -> Option<PathBuf> {
