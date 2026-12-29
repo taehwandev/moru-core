@@ -17,12 +17,12 @@ use sha2::{Digest, Sha256};
 use std::{ffi::CString, fs::File, io::Read, path::Path};
 
 // Like agent_run_interruption._matches, never revive a superseded claim.
-fn unique_run(registry: &Value) -> Option<usize> {
+fn unique_run(registry: &Value, selected: &Value) -> Option<usize> {
     let rows = registry["runs"].as_array()?;
     let mut active = rows
         .iter()
         .enumerate()
-        .filter(|(_, r)| r["state"] == "running");
+        .filter(|(_, r)| r["state"] == "running" && r["run_id"] == *selected);
     let (index, run) = active.next()?;
     if active.next().is_some() || run["evidence_name"] != "preflight.json" {
         return None;
@@ -96,7 +96,7 @@ pub(super) fn interrupt(
     mut registry: Value,
     claim: Claim,
 ) -> Option<()> {
-    let index = unique_run(&registry)?;
+    let index = unique_run(&registry, &claim.packet["run_id"])?;
     let run = &registry["runs"][index];
     let id = run["run_id"].as_str()?;
     let local = project.join(".moru");
@@ -121,7 +121,7 @@ pub(super) fn interrupt(
     }
     // Checkpoint writers take this lock first, so never wait for it here.
     let _transaction = State::lock(&directory.join(".checkpoint-transaction.lock"))?;
-    // The only running claim was parsed and hash-bound under the registry
+    // The matching running claim was parsed and hash-bound under the registry
     // lock. Reuse it only if both files are still byte-identical here.
     let Claim {
         raw,
@@ -207,12 +207,12 @@ mod tests {
     fn stop_never_interrupts_an_ambiguous_or_superseded_run() {
         let run = json!({"state":"running", "evidence_name":"preflight.json", "run_id":"a",
                          "evidence_key":"key", "resume_generation":0});
-        assert_eq!(unique_run(&json!({"runs":[run]})), Some(0));
+        assert_eq!(unique_run(&json!({"runs":[run]}), &run["run_id"]), Some(0));
         for state in ["completed", "cancelled", "running"] {
             let mut other = run.clone();
             other["state"] = Value::from(state);
             other["run_id"] = Value::from("b");
-            assert!(unique_run(&json!({"runs":[run, other]})).is_none());
+            assert!(unique_run(&json!({"runs":[run, other]}), &run["run_id"]).is_none());
         }
     }
 }
