@@ -103,6 +103,68 @@ class ActiveStopTests(unittest.TestCase):
         self.assertEqual(after, self.registry.read_bytes())
         self.registry.write_bytes(original)
 
+    def add_retired_run(self):
+        registry = json.loads(self.registry.read_bytes())
+        ident = "f" * 32
+        relative = f".moru/runs/{ident}/preflight.json"
+        row = dict(registry["runs"][-1], state="completed", run_id=ident,
+                   evidence_key=hashlib.sha256(relative.encode()).hexdigest())
+        registry["runs"].insert(0, row)
+        self.registry.write_text(json.dumps(registry, indent=2, sort_keys=True) + "\n")
+        return self.project / relative
+
+    def test_retired_history_does_not_hide_the_active_claim(self):
+        for runtime in RUNTIMES:
+            self.start_run(runtime)
+            old = self.add_retired_run()
+            self.assert_interrupted()
+            self.assert_replays(dict(self.payload, session_id="other"))
+            old.parent.symlink_to("absent")
+            self.assert_replays()
+            old.parent.unlink()
+            old.parent.mkdir()
+            self.assert_replays()
+            old.write_bytes(b"{")
+            self.assert_replays()
+
+    def test_short_registry_write_never_replays(self):
+        # Limit only the child. The temporary sibling accepts a prefix before
+        # EFBIG. Neither implementation may publish it or retry the callback.
+        limit = ("import os,resource,signal,sys; "
+                 "signal.signal(signal.SIGXFSZ, signal.SIG_IGN); "
+                 "resource.setrlimit(resource.RLIMIT_FSIZE, (256, 256)); "
+                 "os.execv(sys.argv[1], sys.argv[1:])")
+        for runtime in RUNTIMES:
+            self.start_run(runtime)
+            self.add_retired_run()
+            self.assertGreater(self.registry.stat().st_size, 256)
+            before = snapshot(self.base, self.project)
+            self.calls.write_text("")
+            for backend in ("python", "auto"):
+                env = dict(environment(self.base), MORU_LAUNCHER_BACKEND=backend)
+                if backend == "auto":
+                    env["PATH"] = str(self.trap)
+                done = subprocess.run([sys.executable, "-c", limit, self.launcher, runtime + "-stop-gate"],
+                                      input=encode(self.payload), capture_output=True, cwd=self.project,
+                                      env=env, timeout=30)
+                self.assertEqual(SILENT, result(done))
+                self.assertEqual(before, snapshot(self.base, self.project))
+                self.assertEqual("", self.calls.read_text())
+
+    def test_retired_history_without_python_or_registry_writes(self):
+        (self.trap / "python3").unlink()
+        for runtime in RUNTIMES:
+            self.start_run(runtime)
+            self.add_retired_run()
+            registry = json.loads(self.registry.read_bytes())
+            registry["runs"].pop()
+            self.registry.write_text(json.dumps(registry))
+            before = snapshot(self.base, self.project)
+            self.assertEqual(SILENT, self.call("python"))
+            self.assertEqual(before, snapshot(self.base, self.project))
+            self.assertEqual(SILENT, self.call(trapped=True))
+            self.assertEqual(before, snapshot(self.base, self.project))
+
     def test_single_running_claim_stops_without_python(self):
         for runtime in RUNTIMES:
             for phase in ("scoped", "acting", "verifying", "reviewing"):
