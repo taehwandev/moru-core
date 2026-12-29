@@ -151,11 +151,12 @@ impl MailboxProcess {
             Vec::new()
         };
         let mut mailboxes = Mailboxes::quiet(project, runtime)?;
+        if let Some(submission) = submission {
+            let guidance = mailboxes.submit_guidance(&root, runtime, session)?;
+            return submission.finish(&root, guidance);
+        }
         if action != "ack" {
             mailboxes.prompt_ready(&root, runtime, session)?;
-        }
-        if let Some(submission) = submission {
-            return submission.finish(&root);
         }
         Some(0)
     }

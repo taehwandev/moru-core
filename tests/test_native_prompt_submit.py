@@ -209,7 +209,10 @@ class PromptSubmit(PromptFixture):
 
     def test_first_prompt_confirmations_limits_and_malformed_input(self):
         for runtime in ARGS:
-            self.compare(runtime, self.raw(), native=False)
+            # Claude creates the store and the later invalid callbacks warm
+            # its lock. Codex then needs only its own guidance receipt.
+            first = self.compare(runtime, self.raw(), native=runtime == "codex", stdout=None)
+            self.assertIn(b"Current shared continuation guidance", first[1])
             previous = self.request.read_bytes()
             for raw in (self.raw("y"), self.raw("응"), self.raw(prompt=False),
                         b" {bad\r\n", b"[]", b""):

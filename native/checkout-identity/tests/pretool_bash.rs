@@ -16,6 +16,7 @@ fn pretool_bash_completes_or_replays_original_bytes_once() {
         .unwrap();
     let home = env::temp_dir().join(format!("moru-bash-{}", std::process::id()));
     fs::create_dir(&home).unwrap();
+    let home = home.canonicalize().unwrap();
     let bin = home.join(".moru/bin");
     fs::create_dir_all(&bin).unwrap();
     fs::write(
@@ -44,7 +45,10 @@ fn pretool_bash_completes_or_replays_original_bytes_once() {
             ("cat orchard/fruit | head -2 || true", true),
             ("cat orchard/fruit || touch marker", false),
             ("cat orchard/fruit notes/child", false),
-            ("cat orchard", false),
+            ("cat orchard", true),
+            ("cat orchard >written", false),
+            ("git -C ../absent-orchard status -sb", true),
+            ("git -C ../absent-orchard diff --output=written", false),
             ("python3 -m unittest suite", false),
             ("\tpwd;ls|wc", true),
             ("# note\nLC_ALL=C cat notes", true),

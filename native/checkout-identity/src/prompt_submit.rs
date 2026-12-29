@@ -164,15 +164,29 @@ fn prompt_index(state: &Path, session: &str) -> Option<Vec<PathBuf>> {
     Some(roots)
 }
 
-fn histories(project: &Path, state: &Path, session: &str, followup: bool) -> Option<Vec<fs::File>> {
+fn histories(
+    project: &Path,
+    state: &Path,
+    session: &str,
+    claude: bool,
+    followup: bool,
+) -> Option<Vec<fs::File>> {
     let roots = prompt_index(state, session)?;
-    let mut locks = StopState::prompt_history(project, session, followup)?;
+    let runtime = Some(if claude { "claude" } else { "codex" });
+    let sub_run = env::var_os("MORU_SUB_RUN_EVIDENCE").map(PathBuf::from);
+    let (mut locks, mut completed, mut suppressed) =
+        StopState::submission_history(project, session, followup, runtime, sub_run.as_deref())?;
     if followup {
-        if roots.len() > 16 {
+        if roots.len() > 32 {
             return None;
         }
         let mut missing = Vec::new();
         for root in roots.iter().filter(|root| *root != project) {
+            // Python returns immediately on a blocking binding, even when
+            // an earlier project had a completed run.
+            if suppressed {
+                break;
+            }
             State::safe_path(Path::new("/"), root)?;
             if absent(root) {
                 missing.push(root);
@@ -180,10 +194,17 @@ fn histories(project: &Path, state: &Path, session: &str, followup: bool) -> Opt
                 if root.canonicalize().ok()? != *root || !root.is_dir() {
                     return None;
                 }
-                locks.extend(StopState::prompt_history(root, session, true)?);
+                let (held, done, blocked) =
+                    StopState::submission_history(root, session, true, runtime, None)?;
+                locks.extend(held);
+                completed |= done;
+                suppressed |= blocked;
             }
         }
-        if missing.iter().any(|root| !absent(root)) || prompt_index(state, session)? != roots {
+        if (completed && !suppressed)
+            || missing.iter().any(|root| !absent(root))
+            || prompt_index(state, session)? != roots
+        {
             return None;
         }
     }
@@ -272,7 +293,6 @@ impl<'a> Submission<'a> {
                 .iter()
                 .any(|(k, v)| !v.is_string() || !fields.contains(&k.as_str()))
             || [
-                "MORU_SUB_RUN_EVIDENCE",
                 "MORU_WORKER_EVIDENCE",
                 "GIT_DIR",
                 "GIT_WORK_TREE",
@@ -309,7 +329,13 @@ impl<'a> Submission<'a> {
             // Finish still checks all claims under lock after source verification.
             let registry = project.join(".moru/run-registry.json");
             if fs::symlink_metadata(registry).is_ok_and(|m| m.is_file() && m.len() <= 4096) {
-                drop(StopState::prompt_history(project, session, !answer)?);
+                drop(StopState::submission_history(
+                    project,
+                    session,
+                    !answer,
+                    Some("claude"),
+                    None,
+                )?);
             }
         }
         Some(Submission {
@@ -323,12 +349,22 @@ impl<'a> Submission<'a> {
         })
     }
 
-    pub(super) fn finish(self, core: &Path) -> Option<i32> {
+    pub(super) fn finish(
+        self,
+        core: &Path,
+        guidance: Option<(PathBuf, String, String)>,
+    ) -> Option<i32> {
         let project = self.project;
         let session = self.session;
         let prompt = self.prompt;
         let state = state_root()?;
-        let _locks = histories(project, &state, session, self.claude && !self.answer)?;
+        let _locks = histories(
+            project,
+            &state,
+            session,
+            self.claude,
+            self.claude && !self.answer,
+        )?;
         let mut delivery = None;
         let mut notice = None;
         if self.claude {
@@ -348,6 +384,17 @@ impl<'a> Submission<'a> {
                 notice = Some(format!("{}\n", Renderer::strip(&text)));
             }
         }
+        if let Some((_, _, context)) = &guidance {
+            notice = Some(if self.claude {
+                match notice {
+                    Some(line) => format!("{line}\n{context}\n"),
+                    None => format!("{context}\n"),
+                }
+            } else {
+                let quoted = serde_json::to_string(context).ok()?;
+                format!("{{\"hookSpecificOutput\": {{\"hookEventName\": \"UserPromptSubmit\", \"additionalContext\": {quoted}}}}}\n")
+            });
+        }
         if !prompt.is_empty() && !self.preserve {
             self.record_prompt(&state)?;
         }
@@ -364,6 +411,9 @@ impl<'a> Submission<'a> {
             }
             if let Some(content) = delivery {
                 let _ = save_receipt(&project.join(ROUTE), &content);
+            }
+            if let Some((path, digest, _)) = guidance {
+                let _ = save_guidance(&path, &digest);
             }
         }
         Some(0)
@@ -395,4 +445,24 @@ impl<'a> Submission<'a> {
         }
         Some(())
     }
+}
+
+// atomic_write_json is unlocked and best effort, after stdout flush.
+fn save_guidance(path: &Path, digest: &str) -> io::Result<()> {
+    let temp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&temp)?;
+    let result = (|| {
+        writeln!(file, "{{\n  \"sha256\": \"{digest}\"\n}}")?;
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        drop(file);
+        fs::rename(&temp, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(temp);
+    }
+    result
 }

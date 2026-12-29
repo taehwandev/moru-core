@@ -1,6 +1,7 @@
 //! Prove quiet history under lock before any single-project turn boundary.
 mod active;
 mod checkouts;
+pub(crate) mod linked;
 mod foreign;
 use checkouts::Checkouts;
 use foreign::RetainedPacket;
@@ -157,22 +158,62 @@ impl StopState {
         (peers == Checkouts::registered(root)?).then_some((locks, registry, claim))
     }
 
+    // Retain both locks while the adapter consumes the sole matching binding.
+    pub(crate) fn agy_delivery(root: &Path, sid: &str) -> Option<(Vec<fs::File>, PathBuf)> {
+        let (locks, _, true) =
+            Self::submission_history(root, sid, false, Some("antigravity"), None)?
+        else {
+            return None;
+        };
+        for row in registry_runs(root)? {
+            if row["state"] != "running" {
+                continue;
+            }
+            let path = claim_path(root, &row)?;
+            let evidence: Value = serde_json::from_str(&State::read(&path, 1048576)?).ok()?;
+            let binding = &evidence["runtime_session"];
+            if binding["session_id"] == sid
+                && binding["runtime"] == "antigravity"
+                && evidence["project"] == root.to_str()?
+            {
+                return Some((locks, path.parent()?.to_owned()));
+            }
+        }
+        None
+    }
+
     pub(crate) fn prompt_history(
         root: &Path,
         session: &str,
         followup: bool,
     ) -> Option<Vec<fs::File>> {
+        Self::submission_history(root, session, followup, None, None).map(|v| v.0)
+    }
+
+    // Only UserPromptSubmit can consume a matching binding. Stop, post-tool
+    // and adapter probes retain their existing conservative admission.
+    pub(crate) fn submission_history(
+        root: &Path,
+        session: &str,
+        followup: bool,
+        runtime: Option<&str>,
+        sub_run: Option<&Path>,
+    ) -> Option<(Vec<fs::File>, bool, bool)> {
+        let mut completed = false;
+        let mut suppressed = false;
+        let mut matched = sub_run.is_none();
         let local = root.join(".moru");
         State::safe_path(root, &local)?;
         // Codex and answer_first skip the follow-up lookup. Preserve the
         // empty checkout case where neither Python lock has been created yet.
         if !followup
+            && matched
             && missing(&local.join("run-registry.json"))?
             && missing(&local.join(".state.lock.lock"))?
             && missing(&local.join(".run-registry.json.lock"))?
         {
             empty_history(&local)?;
-            return Some(Vec::new());
+            return Some((Vec::new(), false, false));
         }
         let locks = history_locks(root)?;
         let rows = registry_runs(root)?;
@@ -234,7 +275,6 @@ impl StopState {
             let bound = serde_json::from_str::<Binding>(&raw).ok()?.runtime_session;
             let owner = bound["session_id"].as_str()?;
             if owner.is_empty()
-                || owner == session
                 || bound["runtime"].as_str()?.is_empty()
                 // Failed runs never supply a hint. Even on a failed resume,
                 // only the session in the bound preflight can be its owner.
@@ -242,8 +282,30 @@ impl StopState {
             {
                 return None;
             }
+            if owner == session {
+                if bound["runtime"] != runtime?
+                    || path.parent()?.file_name()? != row["run_id"].as_str()?
+                    || path.file_name()? != "preflight.json"
+                {
+                    return None;
+                }
+                if status == "running" && sub_run == Some(path.as_path()) {
+                    matched = true;
+                }
+                // resolve_followup_evidence suppresses the hint for a single
+                // active or interrupted binding. Multiple active owners need
+                // Python's process_owner resolution.
+                match status {
+                    "completed" => completed = true,
+                    "running" | "interrupted" | "blocked" if !suppressed => suppressed = true,
+                    _ => return None,
+                }
+            }
         }
-        Some(Vec::from(locks))
+        if suppressed && followup {
+            suppressed = complete_hint_lookup(root, &rows);
+        }
+        matched.then_some((Vec::from(locks), completed, suppressed))
     }
 
     pub(crate) fn quiet(
@@ -319,6 +381,27 @@ impl StopState {
         }
         Some(())
     }
+}
+
+// An incomplete Python discovery can discard all matches. Never use one
+// to hide a completed hint here or in another indexed checkout.
+fn complete_hint_lookup(root: &Path, rows: &[Value]) -> bool {
+    let local = root.join(".moru");
+    let runs = local.join("runs");
+    let readable =
+        |dir: &Path| fs::read_dir(dir).is_ok() && missing(&dir.join(".git")) == Some(true);
+    readable(&local)
+        && readable(&runs)
+        && rows.iter().all(|row| {
+            matches!(
+                row["state"].as_str(),
+                Some("cancelled" | "failed" | "reconcile_required")
+            ) || claim_path(root, row).is_some_and(|path| {
+                path.parent()
+                    .is_some_and(|dir| dir.parent() == Some(runs.as_path()) && readable(dir))
+                    && path.is_file()
+            })
+        })
 }
 
 fn registry_text(root: &Path) -> Option<Option<String>> {

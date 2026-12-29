@@ -126,7 +126,7 @@ class NativeQueryTests(unittest.TestCase):
             "ls; cat notes.txt > written", "echo ready && ls 2>>written | wc",
             "ls; echo $(pwd)", "ls; echo `pwd`", "ls; echo \"$HOME\"", "ls; cat <(pwd)",
             "ls; cat <<EOF\nsample\nEOF", "ls & pwd", "ls && unknown | wc",
-            "ls; grep --help notes.txt", "ls; git diff --out=written", "ls; cat missing",
+            "ls; grep --help notes.txt", "ls; git diff --out=written", "ls; cat missing >out",
             "ls || touch written", "ls;;pwd", "ls &&\npwd", "ls | | wc", "ls; ", "ls; echo 'open",
             "ls; echo '|' touch written", "ls; echo '>' written", "ls | grep '&&' | wc",
             "ls; rg -n '|' notes.txt", "ls; sed -n '1w written' notes.txt", "ls; cd src && pwd",

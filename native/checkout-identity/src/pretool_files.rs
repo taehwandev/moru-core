@@ -18,6 +18,32 @@ pub(crate) struct FileQuery {
 }
 
 impl FileQuery {
+    // A missing absolute subtree cannot select a checkout or shadow an
+    // executable. Keep its spelling for operand checks. A dangling link,
+    // a single missing leaf, or a non-directory prefix still needs Python.
+    pub(crate) fn query_directory(path: PathBuf) -> Option<PathBuf> {
+        match path.canonicalize() {
+            Ok(dir) => dir.is_dir().then_some(dir),
+            Err(e)
+                if e.kind() == std::io::ErrorKind::NotFound
+                    && path.is_absolute()
+                    && Self::literal_path(path.to_str()?)
+                    && resolvable_prefix(&path)
+                    && read_operand(&path) =>
+            {
+                Some(path)
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn home_directory(suffix: &str) -> Option<PathBuf> {
+        if suffix.is_empty() || !Self::literal_path(suffix) {
+            return None;
+        }
+        Self::query_directory(PathBuf::from(home_operand(suffix)?))
+    }
+
     pub(crate) fn literal_path(word: &str) -> bool {
         !word.is_empty()
             && !word.starts_with('-')
@@ -29,7 +55,7 @@ impl FileQuery {
                 .any(|c| c == Component::ParentDir)
     }
 
-    pub(crate) fn command(command: &str) -> Option<Self> {
+    pub(crate) fn command(command: &str, literal_inputs: bool) -> Option<Self> {
         if let Some(tokens) = separator_label(command) {
             return Some(Self {
                 tokens,
@@ -40,9 +66,14 @@ impl FileQuery {
         for &index in &patterns {
             if let Some(suffix) = tokens[index].strip_prefix("~/") {
                 tokens[index] = home_operand(suffix)?;
+                // Expansion must not inherit the missing-leaf exception
+                // reserved for explicitly qualified literal inputs.
+                if !tokens[index].contains('*') && !read_operand(Path::new(&tokens[index])) {
+                    return None;
+                }
             }
         }
-        let query = Self::parse(tokens, false)?;
+        let query = Self::parse(tokens, false, literal_inputs)?;
         let reader = query.tokens[0].as_str();
         const MULTI_INPUT: &[&str] = &[
             "grep", "rg", "cat", "ls", "head", "tail", "wc", "sed", "jq", "du", "file", "nl",
@@ -73,11 +104,11 @@ impl FileQuery {
             | "jq" | "awk" | "nl" => {}
             _ => return None,
         }
-        let query = Self::parse(tokens, true)?;
+        let query = Self::parse(tokens, true, false)?;
         query.paths.is_empty().then_some(query)
     }
 
-    fn parse(tokens: Vec<String>, stdin: bool) -> Option<Self> {
+    fn parse(tokens: Vec<String>, stdin: bool, literal_inputs: bool) -> Option<Self> {
         if tokens.len() > 20 {
             return None;
         }
@@ -87,7 +118,13 @@ impl FileQuery {
             return Some(Self { tokens, paths });
         }
         let operands = match values.as_slice() {
-            ["echo", args @ ..] if args.iter().all(|s| !s.starts_with(['-', '='])) => values.len(),
+            ["echo", args @ ..]
+                if args.iter().all(|s| {
+                    !s.starts_with(['-', '=']) || s.starts_with("---") || s.starts_with("===")
+                }) =>
+            {
+                values.len()
+            }
             ["grep", ..] => grep_operands(&values)?,
             ["cat", "-n", _, ..] => 2,
             ["cat", _, ..] => 1,
@@ -95,33 +132,72 @@ impl FileQuery {
             ["head" | "tail", arg, ..] if arg.strip_prefix('-').is_some_and(context_count) => 2,
             ["head" | "tail", "-c", count] if stdin && context_count(count) => 3,
             ["head" | "tail", "-c", count, path]
-                if !stdin && context_count(count) && Path::new(path).is_absolute() =>
+                if !stdin
+                    && context_count(count)
+                    && (literal_inputs || Path::new(path).is_absolute()) =>
             {
                 3
             }
             ["head" | "tail", "-n", count, ..] if context_count(count) => 3,
+            ["tail", "-n", count]
+                if stdin && count.strip_prefix('+').is_some_and(context_count) =>
+            {
+                3
+            }
             ["head" | "tail", ..] => 1,
             ["wc", "-l" | "-w" | "-c" | "-m", ..] => 2,
             ["wc", ..] => 1,
             ["sed", "-n", script, ..] if script.split(';').all(print_range) => 3,
-            ["ls", "-l" | "-a" | "-la" | "-al" | "-lh" | "-lah" | "-alh", ..] => 2,
-            ["ls", "-1" | "-A" | "-d" | "-ld" | "-t" | "-lt" | "-lat" | "-alt", ..] => 2,
-            ["ls", "-laT" | "-lad" | "-ltr" | "-lht" | "-lth" | "-latr" | "-1t", ..] => 2,
+            ["ls", option, ..]
+                if option.strip_prefix('-').is_some_and(|letters| {
+                    !letters.is_empty() && letters.chars().all(|c| "latrh1AdTSF".contains(c))
+                }) =>
+            {
+                2
+            }
             ["ls", ..] => 1,
-            ["find", root, args @ ..] if Self::literal_path(root) && find_tests(args) => {
+            ["find", args @ ..] => {
+                let roots = args.iter().take_while(|s| Self::literal_path(s)).count();
+                if roots == 0 || !find_tests(&args[roots..]) {
+                    return None;
+                }
                 return Some(Self {
                     tokens,
-                    paths: vec![1],
+                    paths: (1..=roots).collect(),
                 });
             }
-            _ => reader_operands(&values)?,
+            [program, ..] => match OPTIONS.iter().find(|row| row.program == *program) {
+                Some(row) => row.operands(&values, stdin)?,
+                None => reader_operands(&values)?,
+            },
+            [] => return None,
         };
         const OPTIONAL: &[&str] = &[
             "ls", "echo", "date", "df", "du", "printf", "true", "test", "which", "basename",
-            "dirname", "ps", "sleep",
+            "dirname", "lsof", "ps", "sleep", "pgrep", "uname",
         ];
         if !stdin && operands == values.len() && !OPTIONAL.contains(&values[0]) {
             return None;
+        }
+        if matches!(values[0], "md5" | "cmp") && !literal_inputs {
+            return None;
+        }
+        match values[0] {
+            "uname" if operands != values.len() => return None,
+            "cmp" if values.len() != operands + 2 => return None,
+            "pgrep" => {
+                let [pattern] = &values[operands..] else {
+                    return None;
+                };
+                if pattern.is_empty() || pattern.starts_with(['-', '=']) {
+                    return None;
+                }
+                return Some(Self {
+                    tokens,
+                    paths: vec![],
+                });
+            }
+            _ => {}
         }
         let mut paths = Vec::new();
         let mut index = operands;
@@ -131,7 +207,7 @@ impl FileQuery {
                 continue;
             }
             if !Self::literal_path(word)
-                && !(values[0] == "sed" && plus_path(word))
+                && !((values[0] == "sed" || literal_inputs) && plus_path(word))
                 && !directory_pattern(word)
                 && !SiblingPath::parse(word).is_some_and(|p| p.input(values[0]))
             {
@@ -175,7 +251,12 @@ impl FileQuery {
         "true",
         "printf",
         "nl",
+        "lsof",
         "ps",
+        "pgrep",
+        "uname",
+        "md5",
+        "cmp",
         "sleep",
         "/usr/bin/grep",
         "/usr/bin/sed",
@@ -192,18 +273,27 @@ impl FileQuery {
             .expect("validated reader")
     }
 
-    pub(crate) fn ready(&self, cwd: &Path) -> bool {
+    pub(crate) fn ready(&self, cwd: &Path, literal_inputs: bool) -> bool {
         if (self.tokens[0] == "rg" && std::env::var_os("RIPGREP_CONFIG_PATH").is_some())
             || (self.tokens[0] == "grep" && std::env::var_os("GREP_OPTIONS").is_some())
+            || (self.tokens[0] == "lsof" && std::env::var_os("LSOFDEVCACHE").is_some())
         {
             return false;
         }
         self.tokens
             .iter()
-            .filter(|p| !p.starts_with('-'))
-            .all(|p| resolvable_prefix(&cwd.join(p)))
+            .enumerate()
+            .filter(|(_, p)| !p.starts_with('-'))
+            .all(|(index, p)| {
+                // Literal operands get the stronger component walk below.
+                (literal_inputs && self.paths.contains(&index) && !p.contains(['*', '{']))
+                    || resolvable_prefix(&cwd.join(p))
+            })
             && self.paths.iter().all(|index| {
                 let word = &self.tokens[*index];
+                if literal_inputs && !word.contains(['*', '{']) {
+                    return Self::input(cwd, word, false).is_some();
+                }
                 if word.contains('+') {
                     // Do not expand the sibling, absolute or symlink contract.
                     let mut path = cwd.to_owned();
@@ -217,6 +307,15 @@ impl FileQuery {
                     }
                 }
                 if word.starts_with("../") {
+                    // Search and print operands cannot become output paths. A missing
+                    // sibling subtree is safe when no component was a link.
+                    if matches!(
+                        self.tokens[0].as_str(),
+                        "rg" | "sed" | "grep" | "jq" | "nl" | "head" | "wc"
+                    ) && SiblingPath::parse(word).is_some_and(|p| p.absent(cwd))
+                    {
+                        return true;
+                    }
                     return SiblingPath::parse(word)
                         .and_then(|p| p.existing(cwd))
                         .is_some();
@@ -231,7 +330,21 @@ impl FileQuery {
                 }
                 // Python checks the unexpanded token. Its resolvable prefix
                 // above suffices for a reader with zero or more matches.
-                word.contains('*') || read_operand(&cwd.join(word))
+                // A qualified literal with a missing leaf remains an input.
+                // Keep bare names, links and indeterminate errors on replay.
+                let path = cwd.join(word);
+                word.contains('*')
+                    || read_operand(&path)
+                    || (((self.tokens[0] == "cat" && Path::new(word).is_absolute())
+                        || (matches!(
+                            self.tokens[0].as_str(),
+                            "ls" | "sed" | "rg" | "du" | "find" | "grep" | "nl" | "jq" | "wc"
+                        ) && word.contains('/')))
+                        && Self::literal_path(word)
+                        && path
+                            .symlink_metadata()
+                            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+                        && path.parent().is_some_and(Path::is_dir))
             })
     }
 }
@@ -370,7 +483,19 @@ fn read_operand(path: &Path) -> bool {
 }
 
 fn grep_operands(words: &[&str]) -> Option<usize> {
-    let index = grep_options(words, 1)?;
+    let end = words.iter().position(|s| *s == "-e").unwrap_or(words.len());
+    let index = grep_options(&words[..end], 1)?;
+    if words.get(index) == Some(&"-e") {
+        let mut i = index;
+        while words.get(i) == Some(&"-e") {
+            let pattern = words.get(i + 1)?;
+            if pattern.is_empty() || pattern.starts_with(['-', '=']) {
+                return None;
+            }
+            i += 2;
+        }
+        return Some(i);
+    }
     let pattern = words.get(index)?;
     (!pattern.is_empty() && !pattern.starts_with('=')).then_some(index + 1)
 }
@@ -399,6 +524,166 @@ fn grep_options(words: &[&str], mut index: usize) -> Option<usize> {
     Some(index)
 }
 
+// Only leading options. The caller validates every remaining operand as
+// an input path, including after --. Do not pass option-looking filenames.
+#[derive(Clone, Copy)]
+struct Options {
+    program: &'static str,
+    flags: &'static str,
+    numbers: &'static str,
+    needs_input: bool,
+}
+
+const OPTIONS: &[Options] = &[
+    Options {
+        program: "pgrep",
+        flags: "flxia",
+        numbers: "",
+        needs_input: true,
+    },
+    Options {
+        program: "uname",
+        flags: "amnprsv",
+        numbers: "",
+        needs_input: false,
+    },
+    Options {
+        program: "md5",
+        flags: "qr",
+        numbers: "",
+        needs_input: true,
+    },
+    Options {
+        program: "cmp",
+        flags: "sl",
+        numbers: "",
+        needs_input: true,
+    },
+    Options {
+        program: "du",
+        flags: "ahkmscHx",
+        numbers: "dt",
+        needs_input: false,
+    },
+    Options {
+        program: "df",
+        flags: "ahikmHP",
+        numbers: "",
+        needs_input: false,
+    },
+    Options {
+        program: "lsof",
+        flags: "nPla",
+        numbers: "p",
+        needs_input: false,
+    },
+    Options {
+        program: "sort",
+        flags: "nruhfVbg",
+        numbers: "",
+        needs_input: true,
+    },
+];
+
+impl Options {
+    fn operands(self, words: &[&str], stdin: bool) -> Option<usize> {
+        let mut i = 1;
+        while let Some(option) = words.get(i).and_then(|w| w.strip_prefix('-')) {
+            i += 1;
+            if self.program == "lsof" {
+                match option {
+                    "d" if words.get(i) == Some(&"cwd") => {
+                        i += 1;
+                        continue;
+                    }
+                    "iTCP" | "sTCP:LISTEN" => continue,
+                    value
+                        if value.strip_prefix("iTCP:").is_some_and(|port| {
+                            context_count(port) && port.parse::<u16>().is_ok()
+                        }) =>
+                    {
+                        continue
+                    }
+                    _ => {}
+                }
+            }
+            if option == "-" {
+                break;
+            }
+            if option.is_empty() {
+                return None;
+            }
+            for (offset, ch) in option.char_indices() {
+                if self.flags.contains(ch) {
+                    continue;
+                }
+                if !self.numbers.contains(ch) {
+                    return None;
+                }
+                let suffix = &option[offset + 1..];
+                let value = if suffix.is_empty() {
+                    i += 1;
+                    *words.get(i - 1)?
+                } else {
+                    suffix
+                };
+                let number = if ch == 't' {
+                    value.strip_suffix(['k', 'M', 'G']).unwrap_or(value)
+                } else {
+                    value
+                };
+                if !context_count(number) {
+                    return None;
+                }
+                break;
+            }
+        }
+        (stdin || !self.needs_input || i < words.len()).then_some(i)
+    }
+}
+
+// Python permits unknown switches for some readers. Pin argv consumption
+// independently so a missing value flag cannot silently pass that oracle.
+#[test]
+fn option_mutations() {
+    let cases = [
+        ("pgrep", "-fl", "seed", 2),
+        ("uname", "-sm", "notes", 2),
+        ("md5", "-q", "notes", 2),
+        ("cmp", "-s", "notes", 2),
+        ("du", "-hd", "2", 3),
+        ("du", "-t", "3G", 3),
+        ("df", "-hi", "notes", 2),
+        ("lsof", "-nPp", "42", 3),
+        ("sort", "-nr", "notes", 2),
+    ];
+    for &row in OPTIONS {
+        let matches = |copy: Options| {
+            cases.iter().any(|&(name, _, _, _)| name == copy.program)
+                && cases.iter().filter(|c| c.0 == copy.program).all(
+                    |&(name, flags, value, first)| {
+                        copy.operands(&[name, flags, value, "notes"], false) == Some(first)
+                            && copy.operands(&[name], false).is_some()
+                                == !matches!(name, "sort" | "pgrep" | "md5" | "cmp")
+                    },
+                )
+        };
+        assert!(matches(row));
+        let mut mutant = row;
+        mutant.needs_input = !row.needs_input;
+        assert!(!matches(mutant));
+        for flag in row.numbers.chars() {
+            let mut mutant = row;
+            mutant.numbers = match flag {
+                'd' => "t",
+                't' => "d",
+                _ => "",
+            };
+            assert!(!matches(mutant));
+        }
+    }
+}
+
 // Return the first file operand. Options with output paths or executable
 // arguments never match, including abbreviations and combined short flags.
 fn reader_operands(words: &[&str]) -> Option<usize> {
@@ -414,7 +699,7 @@ fn reader_operands(words: &[&str]) -> Option<usize> {
         {
             Some(end)
         }
-        ["ps", "-axo" | "-eo" | "-o", columns]
+        ["ps", "-axo" | "-eo" | "-o" | "-Ao", columns]
         | ["ps", "-ax", "-o", columns]
         | ["ps", "-axo", columns, "-r" | "-m"]
         | ["ps", "-ww", "-axo", columns]
@@ -438,19 +723,8 @@ fn reader_operands(words: &[&str]) -> Option<usize> {
             Some(end)
         }
         ["stat", "-f" | "-c", format, ..] if format.starts_with('%') => Some(3),
-        ["du" | "df", "-h" | "-k", ..]
-        | ["du", "-sh" | "-hs" | "-s", ..]
-        | ["file", "-b" | "-I", ..] => Some(2),
-        ["stat" | "du" | "df" | "file", ..] => Some(1),
-        ["sort", args @ ..] => Some(
-            1 + args
-                .iter()
-                .take_while(|s| {
-                    s.strip_prefix('-')
-                        .is_some_and(|v| !v.is_empty() && v.chars().all(|c| "nruhfV".contains(c)))
-                })
-                .count(),
-        ),
+        ["file", "-b" | "-I", ..] => Some(2),
+        ["stat" | "file", ..] => Some(1),
         // A second uniq operand is its output file.
         ["uniq", args @ ..] => {
             let flags = args
@@ -530,6 +804,14 @@ fn find_tests(mut args: &[&str]) -> bool {
                 tail
             }
             ("-maxdepth" | "-mindepth" | "-mtime", [n, tail @ ..]) if context_count(n) => tail,
+            ("-size", [size, tail @ ..])
+                if context_count({
+                    let n = size.strip_prefix('+').unwrap_or(size);
+                    n.strip_suffix(['k', 'M', 'G', 'c']).unwrap_or(n)
+                }) =>
+            {
+                tail
+            }
             ("-not" | "-o" | "-or" | "-a" | "-print" | "-print0" | "-prune" | "-empty", _) => rest,
             _ => return false,
         };
@@ -537,12 +819,25 @@ fn find_tests(mut args: &[&str]) -> bool {
     true
 }
 
-// Only sed print and rg input operands. A leading '+' can be an option
-// in other readers. Keep the shared Git and glob grammars unchanged.
+// Never let a leading '+' introduce an option or expand the glob grammar.
 fn plus_path(word: &str) -> bool {
     word.contains('+')
         && !word.starts_with(['+', '/'])
         && FileQuery::literal_path(&word.replace('+', "_"))
+}
+
+fn attached_count(word: &str) -> Option<&str> {
+    [
+        "-A",
+        "-m",
+        "-B",
+        "-C",
+        "--after-context=",
+        "--before-context=",
+        "--context=",
+    ]
+    .iter()
+    .find_map(|prefix| word.strip_prefix(prefix))
 }
 
 fn rg_paths(tokens: &[&str]) -> Option<Vec<usize>> {
@@ -595,32 +890,8 @@ fn rg_paths(tokens: &[&str]) -> Option<Vec<usize>> {
             if !context_count(tokens.get(index)?) {
                 return None;
             }
-        } else if !literal
-            && !files
-            && [
-                "-A",
-                "-B",
-                "-C",
-                "--after-context=",
-                "--before-context=",
-                "--context=",
-            ]
-            .iter()
-            .any(|prefix| word.starts_with(prefix))
-        {
-            let value = [
-                "-A",
-                "-B",
-                "-C",
-                "--after-context=",
-                "--before-context=",
-                "--context=",
-            ]
-            .iter()
-            .find_map(|prefix| word.strip_prefix(prefix))?;
-            if !context_count(value) {
-                return None;
-            }
+        } else if !literal && !files && attached_count(word).is_some() {
+            context_count(attached_count(word)?).then_some(())?;
         } else if !literal && word == "--" {
             literal = true;
         } else if !literal && !pattern && matches!(word, "-t" | "--type") {
@@ -637,11 +908,17 @@ fn rg_paths(tokens: &[&str]) -> Option<Vec<usize>> {
                     | "--no-ignore"
                     | "--no-filename"
                     | "--no-messages"
+                    | "--no-heading"
+                    | "--ignore-case"
+                    | "--smart-case"
+                    | "--files-with-matches"
+                    | "--only-matching"
                     | "--count"
                     | "--line-number"
                     | "--fixed-strings"
             );
-            if !switch && (flags.is_empty() || !flags.chars().all(|c| "nisSFowlvcaq".contains(c))) {
+            if !switch && (flags.is_empty() || !flags.chars().all(|c| "NnisSFowlvcaq".contains(c)))
+            {
                 return None;
             }
         } else if !pattern {

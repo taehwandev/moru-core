@@ -7,7 +7,15 @@
 // argument with known data operations. FileQuery checks options and input paths.
 pub(super) fn projection(filter: &str) -> bool {
     let mut cursor = Cursor(filter);
-    !filter.starts_with('-') && cursor.expression(0) && cursor.0.trim_matches(' ').is_empty()
+    if filter.starts_with('-') || !cursor.expression(0) {
+        return false;
+    }
+    while cursor.take(",") {
+        if !cursor.expression(0) {
+            return false;
+        }
+    }
+    cursor.0.is_empty()
 }
 
 struct Cursor<'a>(&'a str);
@@ -46,7 +54,10 @@ impl<'a> Cursor<'a> {
     }
 
     fn atom(&mut self, depth: usize) -> bool {
-        if self.take(".") {
+        if self.take("..") {
+            // Recursive descent yields data, never an import or a filename.
+            return true;
+        } else if self.take(".") {
             self.name();
         } else if self.take("(") {
             if !self.expression(depth) || !self.take(")") {
@@ -90,13 +101,15 @@ impl<'a> Cursor<'a> {
             self.0 = self.0.trim_start_matches(|c: char| c.is_ascii_digit());
         } else {
             match self.name() {
-                "select" | "map" | "sort_by" | "group_by" | "test" | "contains" | "join" => {
+                "select" | "map" | "sort_by" | "group_by" | "test" | "contains" | "join"
+                | "startswith" | "endswith" | "split" => {
                     if !self.take("(") || !self.expression(depth) || !self.take(")") {
                         return false;
                     }
                 }
                 "true" | "false" | "null" | "empty" | "keys" | "length" | "values" | "type"
-                | "reverse" | "sort" | "unique" | "first" | "last" | "tostring" => {}
+                | "reverse" | "sort" | "unique" | "first" | "last" | "tostring" | "strings"
+                | "objects" | "arrays" | "numbers" | "to_entries" => {}
                 _ => return false,
             }
         }

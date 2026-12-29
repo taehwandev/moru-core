@@ -18,8 +18,14 @@ pub(crate) fn read_sequence(command: &str, cwd: &Path) -> Option<&'static str> {
     {
         return None;
     }
+    // Keep the previous operand policy for loops, expansions and cwd changes.
+    let literal_inputs = !command.contains(['\n', '$'])
+        && !command.contains("cd ")
+        && !command.contains("cd\t")
+        && !command.contains("for ");
     let mut directory = cwd.to_owned();
     let mut check_origin = false;
+    let mut fallback = false;
     let mut first = None;
     let mut previous = "";
     let mut rest = command;
@@ -32,9 +38,11 @@ pub(crate) fn read_sequence(command: &str, cwd: &Path) -> Option<&'static str> {
             rest = tail;
             continue;
         }
+        // A failed leading cd can skip the whole && pipeline, then
+        // resume at an alternative or the next independent command.
+        fallback |= first == Some("cd") && matches!(previous, ";" | "||" | "\n" | "#");
         if part.trim_start_matches([' ', '\t']).starts_with("for ") {
-            if first.is_none() || check_origin || previous == "|" || separator != ";" || index > 27
-            {
+            if first.is_none() || fallback || previous == "|" || separator != ";" || index > 27 {
                 return None;
             }
             reader_loop(part, tail, &directory)?;
@@ -54,10 +62,9 @@ pub(crate) fn read_sequence(command: &str, cwd: &Path) -> Option<&'static str> {
             }
         }
         let program = if first.is_none() && part.split_ascii_whitespace().next() == Some("cd") {
-            // Only && normalizes Python's cwd. After a bare absolute cd
-            // followed by ; the shell may still be in the original cwd.
-            check_origin =
-                separator == ";" && part.trim_start_matches([' ', '\t']).starts_with("cd /");
+            // Only && normalizes Python's cwd. A failed cd followed by ;
+            // leaves the shell at the origin. Keep this form literal.
+            check_origin = separator == ";" && !part.contains(['\'', '"']);
             if (!check_origin && !matches!(separator, "&&" | "")) || !unshadowed(cwd, "cd") {
                 return None;
             }
@@ -65,9 +72,21 @@ pub(crate) fn read_sequence(command: &str, cwd: &Path) -> Option<&'static str> {
             "cd"
         } else {
             if check_origin {
-                read_stage(part, cwd, previous == "|", separator == "#")?;
+                read_stage(part, cwd, previous == "|", separator == "#", literal_inputs)?;
             }
-            read_stage(part, &directory, previous == "|", separator == "#")?
+            let reader = read_stage(
+                part,
+                &directory,
+                previous == "|",
+                separator == "#",
+                literal_inputs,
+            )?;
+            // Python resolves operands after leading cd && at the target.
+            // A missing copy at the origin is harmless, a shadow is not.
+            if fallback && !check_origin && !unshadowed(cwd, reader) {
+                return None;
+            }
+            reader
         };
         first.get_or_insert(program);
         if separator.is_empty() || (separator == "#" && tail.is_empty()) {
@@ -94,9 +113,11 @@ fn reader_loop(header: &str, tail: &str, cwd: &Path) -> Option<()> {
     if !matches!(name.as_str(), "f" | "file" | "p" | "d" | "i")
         || keyword != "in"
         || !(1..=8).contains(&items.len())
-        || !items
-            .iter()
-            .all(|v| FileQuery::literal_path(v) && !v.contains(' '))
+        || !items.iter().all(|v| {
+            FileQuery::literal_path(v)
+                && !v.contains(' ')
+                && !crate::pretool_firewall::Firewall::secret_command(v)
+        })
     {
         return None;
     }
@@ -131,10 +152,10 @@ fn reader_loop(header: &str, tail: &str, cwd: &Path) -> Option<()> {
             }
             for item in items {
                 let expanded = stage.replace(&variable, &format!("\"{item}\""));
-                read_stage(&expanded, cwd, piped, false)?;
+                read_stage(&expanded, cwd, piped, false, false)?;
             }
         } else {
-            read_stage(stage, cwd, piped, false)?;
+            read_stage(stage, cwd, piped, false, false)?;
         }
         piped = separator == "|";
         if !piped && rest.trim_matches([' ', '\t']) == "done" {
@@ -158,6 +179,13 @@ fn removal_arguments(command: &str) -> bool {
 }
 
 fn cd_target(part: &str, cwd: &Path) -> Option<PathBuf> {
+    // Only an unquoted leading ~/ expands, never a username or a glob.
+    if let Some(suffix) = part.trim_matches([' ', '\t']).strip_prefix("cd ~/") {
+        if suffix.contains(char::is_whitespace) {
+            return None;
+        }
+        return FileQuery::home_directory(suffix);
+    }
     let words = LiteralArgs::parse(part)?;
     let [_, target] = words.as_slice() else {
         return None;
@@ -170,11 +198,20 @@ fn cd_target(part: &str, cwd: &Path) -> Option<PathBuf> {
     {
         return None;
     }
+    if path.is_absolute() {
+        return FileQuery::query_directory(path.to_owned());
+    }
     let path = cwd.join(path).canonicalize().ok()?;
     path.is_dir().then_some(path)
 }
 
-fn read_stage(part: &str, cwd: &Path, piped: bool, comment: bool) -> Option<&'static str> {
+fn read_stage(
+    part: &str,
+    cwd: &Path,
+    piped: bool,
+    comment: bool,
+    literal_inputs: bool,
+) -> Option<&'static str> {
     let mut part = part.trim_matches([' ', '\t']);
     while let Some((prefix, rest)) = part.split_once([' ', '\t']) {
         let Some((name, value)) = prefix.split_once('=') else {
@@ -252,10 +289,12 @@ fn read_stage(part: &str, cwd: &Path, piped: bool, comment: bool) -> Option<&'st
     }
     let program = if piped {
         let filter = FileQuery::stdin_filter(part)?;
-        filter.ready(cwd).then(|| filter.executable())?
+        filter.ready(cwd, false).then(|| filter.executable())?
     } else {
-        let name = crate::pretool_query::executable(part, cwd)?;
-        if !matches!(name, "git" | "pwd") && !FileQuery::command(part)?.ready(cwd) {
+        let name = crate::pretool_query::executable(part, cwd, literal_inputs)?;
+        if !matches!(name, "git" | "pwd")
+            && !FileQuery::command(part, literal_inputs)?.ready(cwd, literal_inputs)
+        {
             return None;
         }
         name
@@ -292,7 +331,8 @@ fn split_stage(command: &str) -> Option<(&str, &str, &str)> {
         let tail = &command[index..];
         let separator = match ch {
             '\'' | '"' => {
-                let (end, _) = chars.find(|&(_, c)| c == ch)?;
+                let end = index + 1 + LiteralArgs::quote_end(&tail[1..], ch)?;
+                chars.find(|&(i, _)| i == end)?;
                 // Python's shlex strips quotes before its policy splits tokens.
                 // A standalone quoted operator can introduce another command.
                 let value = &command[index + 1..end];
@@ -329,4 +369,62 @@ fn split_stage(command: &str) -> Option<(&str, &str, &str)> {
         return Some((&command[..index], separator, rest));
     }
     Some((command, "", ""))
+}
+
+// Only positive proofs need the oracle. Every other input goes to that
+// same Python gate in production.
+#[test]
+#[ignore = "explicit seeded Python differential"]
+fn seeded_compound_implication() {
+    differential(100_000, &[]);
+}
+
+#[test]
+#[ignore = "explicit option and operand differential"]
+fn reader_option_implication() {
+    differential(200_000, &["--options"]);
+}
+
+#[test]
+#[ignore = "explicit reader and Git inspection differential"]
+fn inspection_implication() {
+    differential(200_000, &["--inspections"]);
+}
+
+#[test]
+#[ignore = "explicit input-path differential"]
+fn reader_input_implication() {
+    differential(200_000, &["--inputs"]);
+}
+
+#[cfg(test)]
+fn differential(count: usize, args: &[&str]) {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Command, Stdio};
+    let script =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/native_pretool_compounds.py");
+    let mut child = Command::new("python3")
+        .args(["-B", "-I"])
+        .arg(script)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let cwd = PathBuf::from(lines.next().unwrap().unwrap());
+    let mut admitted = Vec::new();
+    for i in 0..count {
+        let command: String = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+        // The reference fixture enables the same whole-command firewall
+        // that PretoolProcess applies before any directory normalization.
+        if !crate::pretool_firewall::Firewall::secret_command(&command)
+            && read_sequence(&command, &cwd).is_some()
+        {
+            admitted.push(i);
+        }
+    }
+    writeln!(child.stdin.take().unwrap(), "{admitted:?}").unwrap();
+    assert!(child.wait().unwrap().success());
+    assert!(admitted.len() > 500);
 }

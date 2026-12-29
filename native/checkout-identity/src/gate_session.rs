@@ -22,6 +22,22 @@ impl Session {
                 | "MORU_SUB_RUN_EVIDENCE"
                 | "MORU_SUB_RUN_SESSION_ID"
                 | "MORU_CORE_RUN_ID" => (),
+                // Gate snapshots use noninteractive Git reads. Neither Python
+                // nor Rust launches an editor or asks Git to resolve one.
+                "GIT_EDITOR" => (),
+                // moru-cli's harness selects Core before launching the tool.
+                // launcher_python._find_root and CallbackGuard use MORU_HOME
+                // and the root pointer, never this upstream selection hint.
+                "MORU_CORE_ROOT" => (),
+                // launcher_main::finish mirrors launcher_python._run_in_process:
+                // soften nonzero exits only for the exact string "1".
+                "MORU_HOOK_SOFT_FAIL" => (),
+                // HQDispatcherSupervisor identifies the parent app. Python
+                // gate ownership uses the claim, not the dispatcher PID.
+                "MORU_HQ_OWNER_APP_PID" => (),
+                // Control supplies follow-up context. Both gate owners read
+                // the current locked ledger, never the previous summary.
+                "MORU_HQ_PREVIOUS_LEDGER_STATE" => (),
                 // Noninteractive Git plumbing, CLI startup, terminal and HQ routing metadata.
                 "GIT_PAGER"
                 | "MORU_CLI_LAUNCHED"

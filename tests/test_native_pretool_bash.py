@@ -160,7 +160,7 @@ UNSAFE = (
     "jq 'select(.a and .b)' notes >written",
     "jq 'select(.a or .b)' notes | sh",
     "jq 'select(.a and .b)' notes; touch written",
-    "jq 'select(.a and .b)' missing",
+    "jq 'select(.a and .b)' missing --output=written",
     "jq 'select(.a and .b)' .env",
     "jq 'select(.a and )' notes",
     "jq 'select(.a or \"broken)' notes",
@@ -198,7 +198,7 @@ UNSAFE = (
     "grep -n fruit notes -A -f tool", "grep fruit notes -A$(touch written)",
     "grep fruit notes -r -f tool", "grep fruit -r src --output=written",
     "grep seed -r src --include=*.txt | tee written", "grep fruit notes -r >written",
-    "grep -F fruit notes '-A2'", "grep fruit -C2 missing", "grep fruit -R src --pre=tool",
+    "grep -F fruit notes '-A2'", "grep fruit -C2 missing --output=written", "grep fruit -R src --pre=tool",
     "grep fruit -r src -C2; git push", "grep fruit notes -R --exclude-from=tool",
     "grep fruit -A2 *", "grep fruit -r src -m2 -iL", "grep fruit -r src --",
     "ps -p 15,,17 -o pid", "ps -p 15, -o pid", "ps -p 15,-1 -o pid",
@@ -259,16 +259,16 @@ UNSAFE = (
     "sed -n '1w written' src/*", "cat src/* | sort --compress-program=tool",
     "cat grove/fruit | tee written", "cat grove/fruit && touch written",
     "cat grove/fruit || cat .env", "ls grove/.env.local", "cat grove/../notes",
-    "cat notes/child/fruit", "cat grove/fruit missing", "ls grove/baskets >written",
-    "git -C grove/baskets status", "cd grove/baskets && pwd", "uniq notes grove/fruit",
+    "cat notes/child/fruit", "cat grove/fruit missing --output=written", "ls grove/baskets >written",
+    "git -C grove/baskets status --out=written", "cd grove/baskets && pwd", "uniq notes grove/fruit",
     "rg --pre=tool twig grove/fruit", "find grove/baskets -exec touch written +",
     "head -1000001 notes", "tail -1f notes", "cat notes | tail -c -1",
-    "cat notes | head -c 5 notes", "nl -ba missing", "nl -ba notes | sed -i x",
+    "cat notes | head -c 5 notes", "nl -ba missing --output=written", "nl -ba notes | sed -i x",
     "ls -lt src | cut -c1-3 >written", "cut -c5-2 notes", "cut -f1,,2 notes",
     "cut -c0 notes", "ls -d *", "ls -t . && touch written",
     "rg -i --pre=tool acorn notes", "rg -ni --pr tool acorn notes",
     "rg -in -g --pre=tool acorn notes", "rg --pre=tool", "rg -i -z acorn notes",
-    "cat notes | rg -i acorn --pre tool", "rg -in acorn missing",
+    "cat notes | rg -i acorn --pre tool", "rg -in acorn missing --output=written",
     "grep -n -A --output=written x notes", "grep -m2 -f tool notes",
     "grep -rn --include=\"$(touch written)\" x src", "grep -o '&&' touch written",
     "nl -ba notes # brief\ntouch written", "tail -7 .env", "rg -i acorn .env",
@@ -355,6 +355,171 @@ class BashFixture(unittest.TestCase):
 
 
 class NativeBashTests(BashFixture):
+    def test_inspection_profiles_and_replay(self):
+        from native_pretool_compounds import INSPECTIONS, INSPECTION_TRAPS
+        from native_session_profiles import PROFILES, profile
+
+        (self.project / "src/notes").write_text("other")
+        (self.project / "linked").symlink_to(self.project / "src")
+        os.mkfifo(self.project / "fifo")
+        for alias in ALIASES:
+            names = [name for name in PROFILES if name.startswith(alias.split("-")[0] + "-")]
+            for i, command in enumerate(INSPECTIONS):
+                with self.subTest(alias=alias, command=command):
+                    raw = encode(request(self.project, command))
+                    env = profile(names[i % len(names)], self.project, "synthetic-pretool")
+                    before = self.gate_state()
+                    self.assertEqual(SILENT, self.call(alias, raw, backend="python", **env))
+                    self.assertEqual(before, self.gate_state())
+                    self.assertEqual(SILENT, self.call(alias, raw, PATH=self.path, **env))
+                    self.assertEqual(before, self.gate_state())
+            for command in INSPECTION_TRAPS:
+                with self.subTest(alias=alias, command=command):
+                    self.assertFalse(self.native(alias, encode(request(self.project, command))))
+            for command, key in (("lsof -d cwd", "LSOFDEVCACHE"),
+                                 ("rg --no-heading leaf notes", "RIPGREP_CONFIG_PATH"),
+                                 ("grep -e seed notes", "GREP_OPTIONS")):
+                raw = encode(request(self.project, command))
+                self.assertEqual((73, raw, b""), self.call(alias, raw, PATH=self.path, **{key: "notes"}))
+        self.assertFalse((self.project / "out").exists())
+
+    def test_literal_reader_inputs(self):
+        os.mkfifo(self.project / "fifo")
+        (self.project / "link").symlink_to(".env")
+        (self.project / "outside").symlink_to(self.base)
+        (self.project / "café").touch()
+        reads = (
+            "cat missing", "cat grove/fruit missing", "grep fruit -C2 missing",
+            "nl -ba missing", "rg -in acorn missing", "ls missing", "ls; cat missing",
+            "head -c 10 notes", "tail -c 7 missing", "cat café", "cat a+b",
+            "jq 'select(.a and .b)' missing", "jq -s 'map(.x)' missing",
+            "grep -n fruit src/*.seed missing", "cat ../orchard/fruit ../orchard/missing",
+            "cat ../missing/fruit", "git -C ../missing status", "git -C ../missing log -1",
+            "ls src/", "cat 'two words' .hidden", "sed -n '1,5p' missing",
+        )
+        refused = (
+            "cat fifo", "cat /dev/null", "cat link", "ls outside", "git -C outside status",
+            "cat notes/", "cat notes/.", "cat notes/../missing", "cat .ENV", "cat .Env.local",
+            "cat cafe\u0301", "cat 'a*'", "cat '{a,b}'", "cat '+a'", "cat '-o'",
+            "sort missing -o out", "uniq missing out", "git -C ../missing diff --output=out",
+            "git -C notes status", "rg seed missing --pre=tool", "cat state.json",
+            "ls\ncat missing", "cd src && cat missing", 'cat "$FILE"', "cat missing >out",
+        )
+        for alias in ALIASES:
+            before = self.gate_state()
+            for cmd in reads:
+                raw = encode(request(self.project, cmd))
+                self.assertEqual(SILENT, self.call(alias, raw, backend="python"), cmd)
+                self.assertTrue(self.native(alias, raw), cmd)
+            for cmd in refused:
+                self.assertFalse(self.native(alias, encode(request(self.project, cmd))), cmd)
+            self.assertEqual(before, self.gate_state())
+            self.assertFalse((self.project / "out").exists())
+
+    def test_reader_table_and_qualified_inputs(self):
+        reads = (
+            "du -hd2 -t 1G src", "df -hi -- .", "lsof -nPp42",
+            "sort -gnr notes | head -3", "find . src -maxdepth 1 -size +2M",
+            "git --no-optional-locks status --short", "git rev-parse HEAD main",
+            "git -C grove/baskets status", "git grep -nIw seed -- notes",
+            "rg -N -m3 seed ../absent/notes", "sed -n 1p ../absent/notes",
+        )
+        (self.project / "alias").symlink_to("absent")
+        doubtful = (
+            "du -d -h src", "df --out notes", "lsof -D ucache",
+            "sort -nrofile notes", "sort --comp tool notes", "sort -- -o notes",
+            "find . src -exec tool", "git -C gone/tree diff --out=notes",
+            "git grep -nOtool seed", "rg -N --pre tool notes",
+            "git -C alias/dir status", "ls; X=notes; cat $X",
+        )
+        for alias in ALIASES:
+            before = self.gate_state()
+            for cmd in reads:
+                raw = encode(request(self.project, cmd))
+                self.assertEqual(SILENT, self.call(alias, raw, backend="python"), cmd)
+                self.assertTrue(self.native(alias, raw), cmd)
+                self.assertEqual(before, self.gate_state(), cmd)
+            for cmd in doubtful:
+                self.assertFalse(self.native(alias, encode(request(self.project, cmd))), cmd)
+
+    def test_compound_read_parity_without_python(self):
+        from test_claude_pretool_gate import _write_preflight
+
+        (self.project / ".gitignore").write_text(".moru/\n")
+        (self.project / "src/notes").touch()
+        (self.base / "home/trees").mkdir()
+        (self.base / "home/trees/notes").touch()
+        (self.base / "home/trees/target-only").touch()
+        empty = self.base / "empty"
+        empty.mkdir()
+        commands = (
+            "cd src; cat notes 2>/dev/null | tail -n +2 | sort | wc -l",
+            f"cat '{self.project}/absent' 2>&1 | head -3; pwd",
+            "cd src && ps -Ao pid,command | head -3 && git show --format= HEAD | wc",
+            "cd ~/trees; cat notes | head -3",
+            "cd ~/trees && pwd; cat target-only",
+            "sed -n '1p' src/absent; ls src/absent; du -d 1 -h .",
+            "git grep -n seed -- notes | head -3",
+            f"git -C {self.base}/absent status | wc",
+            "cd ~/gone/tree; echo ---; du -d 1 . | sort",
+            f"git -C {self.base}/gone/tree status --short | wc",
+            f"cd {self.base}/gone/tree && ls || pwd",
+        )
+        for alias in ALIASES:
+            with patch.dict(os.environ, environment(self.base), clear=True):
+                _write_preflight(self.project, alias, command="analysis", read_only=True,
+                                 runtime=alias.split("-")[0])
+            before = self.gate_state()
+            self.assertTrue(before)
+            for cmd in commands:
+                raw = encode(request(self.project, cmd, session_id=alias))
+                expected = self.call(alias, raw, backend="python")
+                self.assertEqual(SILENT, expected)
+                self.assertEqual(before, self.gate_state())
+                self.assertEqual(expected, self.call(alias, raw, PATH=str(empty)))
+                self.assertEqual(before, self.gate_state())
+
+    def test_compound_doubts_replay_original_bytes(self):
+        src = self.project / "src"
+        (src / "only").touch()
+        (src / "nested").mkdir()
+        (src / "nested/.git").touch()
+        (src / "external").symlink_to(self.base)
+        (src / "other").mkdir()
+        (src / "other/AGENTS.md").touch()
+        (src / "tail").symlink_to(self.launcher)
+        for directory in (src / "nested", src / "other", self.base):
+            (directory / "pwd").symlink_to(self.launcher)
+        cases = {
+            "checkout shadow": "cd src/nested && pwd", "project shadow": "cd src/other && pwd",
+            "outside shadow": f"cd {self.base} && pwd", "link": "cd src/external && pwd",
+            "relative": "cd src && cat notes", "failed cd": "cd src; cat only",
+            "skipped": "cd src && ls || touch only", "shadow": "cd src; ls | tail -n +2",
+            "pager": "git grep -Otool seed | head",
+            "quote": "ls; echo '|' touch out", "escape": r"ls; echo x\; touch out",
+            "comment": "ls # ok\ntouch out", "newline": "ls\ntouch out",
+            "substitution": "ls; echo $(touch out)", "variable": "ls; cat $x",
+            "glob": "ls; cat *.txt", "heredoc": "ls; cat <<EOF\nx\nEOF",
+            "background": "ls & pwd", "file": "ls | tail -n +2 >out",
+            "append": "ls 2>>out | wc", "duplicate": "ls 2>&1out | head",
+            "near null": "ls 2>/dev/nullx | head", "late write": "cd src; ls | wc; touch out",
+            "sort output": "ls | sort -o out", "git output": "git show --format= --output=out | wc",
+            "secret": f"cat '{self.project}/.env' | wc",
+            "missing fallback": "cd ~/gone/tree && ls || touch out",
+            "missing secret": f"cd {self.base}/gone/tree && cat .env | head -756",
+            "missing newline": "cd ~/gone/tree && ls\ntouch out",
+            "missing sequence": "cd ~/gone/tree; ls; touch out",
+            "git write": f"git -C {self.base}/gone/tree add notes",
+            "home substitution": "cd ~/$(touch out); pwd",
+            "home traversal": "cd ~/../outside; pwd",
+            "depth redirect": "du -d 1 . > out",
+        }
+        for alias in ALIASES:
+            for name, command in cases.items():
+                with self.subTest(alias=alias, case=name):
+                    raw = b" " + encode(request(self.project, command)) + b"\n"
+                    self.assertFalse(self.native(alias, raw))
+
     def test_common_readers_finish_without_python(self):
         for alias in ALIASES:
             for cmd in READS:
@@ -413,7 +578,7 @@ class NativeBashTests(BashFixture):
         for alias in ALIASES:
             for cmd in ("jq -s 'map(.x)' circle/notes", "cat notes | jq 'map(.x)' notes",
                         "jq 'select(.a and .b)' circle/notes", "cd src && jq 'select(.a or .b)' ./a*",
-                        "cd linked && jq -s 'map(.x)' ./*.json", "jq -s 'map(.x)' missing"):
+                        "cd linked && jq -s 'map(.x)' ./*.json", "jq -s 'map(.x)' missing --output=written"):
                 self.assertFalse(self.native(alias, b" " + encode(request(self.project, cmd)) + b"\n"))
 
     def test_history_keeps_directory_and_program_checks(self):
@@ -478,7 +643,7 @@ class NativeBashTests(BashFixture):
                 self.assertEqual((73, raw, b""), self.call(alias, raw, PATH=self.path, **{key: "fixture"}))
                 self.assertEqual(before + 1, self.calls.stat().st_size)
             for cmd in ("cat cycle/*", "rg -n seed notes/*", "cd src && rg -n seed ./*",
-                        "grep -n fruit src/*.seed missing"):
+                        "grep -n fruit src/*.seed missing --output=written"):
                 self.assertFalse(self.native(alias, encode(request(self.project, cmd))))
 
     def test_absent_subtree_requires_a_resolvable_directory_and_every_stage(self):
@@ -494,9 +659,9 @@ class NativeBashTests(BashFixture):
                     raw = b" " + encode(request(self.project, cmd)) + b"\n"
                     self.assertFalse(self.native(alias, raw))
             query = encode(request(self.project, "cat linked/grove/fruit"))
-            self.assertTrue(self.native(alias, query))
+            self.assertFalse(self.native(alias, query))
             self.assertEqual(SILENT, self.call(alias, query, backend="python"))
-        # Creating only the parent moves the target back to a live directory.
+        # A link still requires replay after its target directory appears.
         (self.project / "src/grove").mkdir()
         for alias in ALIASES:
             self.assertFalse(self.native(alias, query))
@@ -548,8 +713,8 @@ class NativeBashTests(BashFixture):
             (f"cd {other}; nl -ba '{sample}' | head -3", True),
             (f"cd {other}; head -7 fruit", False), (f"cd {other}; head -3 notes", False),
             (f"cd {other}; ls | tail -4", False), (f"cd {other}; ls | cut -c1-4", False),
-            (f"cd {other}; ls || touch written", False), ("cd src; ls -lt", False),
-            (f"head -c 42 '{sample}' >written", False), (f"tail -c 41 '{other}/missing'", False),
+            (f"cd {other}; ls || touch written", False), ("cd src; ls -lt", True),
+            (f"head -c 42 '{sample}' >written", False), (f"tail -c 41 '{other}/missing'", True),
             (f"head -c 1000001 '{sample}'", False),
         ):
             for alias in ALIASES:
@@ -648,10 +813,10 @@ class NativeReaderScopeTests(BashFixture):
             "git -C ../orchard add .", "git -C ../orchard log --output=written",
             "git -C ../orchard branch new", "git -C ../orchard -c a=b status",
             "git -C ../orchard/fruit status", "git -C ../alias status", "git -C ../circle status",
-            "git -C ../missing status", "git -C ../orchard/../orchard status",
+            "git -C ../missing status --output=out", "git -C ../orchard/../orchard status",
             "git diff -- ../orchard/fruit", "git show main:../orchard/fruit",
-            "cat ../orchard/fruit >written", "cat ../orchard/fruit ../orchard/missing",
-            "cat ../missing/fruit", "cat ../alias/fruit", "cat ../orchard/link",
+            "cat ../orchard/fruit >written", "cat ../orchard/fruit ../orchard/missing >out",
+            "cat ../missing/fruit >out", "cat ../alias/fruit", "cat ../orchard/link",
             "ls ../orchard/.env", "cat ../orchard/*", "rg -n seed ../orchard/*",
             "rg -n seed ../orchard/fruit --pre=tool", "jq -f ../orchard/fruit",
             "cat ../orchard/../orchard/fruit", "cat ../orchard/fruit | tee written",
@@ -744,7 +909,7 @@ class NativeReaderArgumentTests(BashFixture):
             "LC_MESSAGES=C LC_TIME=C LC_COLLATE=C ls",
             "COLUMNS=90 LINES=20 TERM=dumb grep -n seed notes",
             "LANGUAGE=en CLICOLOR_FORCE=1 CLICOLOR=1 ls -la",
-            "cat /dev/null", "ls > /dev/null 2>&1", "ls 1>/dev/null",
+            "ls > /dev/null 2>&1", "ls 1>/dev/null",
             "ls >>/dev/null", "grep seed notes 2> /dev/null | wc -l",
             "ls 2>>/dev/null", "ls 1>> /dev/null",
         )
@@ -760,7 +925,7 @@ class NativeReaderArgumentTests(BashFixture):
             "echo '---'; sleep 2 & ls", "TERM=$(touch written) ls",
             "LC_MESSAGES=C GIT_DIR=src git status", "COLUMNS=90; touch written",
             "LINES=20 PATH=src ls", "CLICOLOR=1 BASH_ENV=src ls",
-            "ls 1>> written", "ls 2> /dev/nullx", "ls &>/dev/null", "ls 2> /dev/null >written",
+            "cat /dev/null", "ls 1>> written", "ls 2> /dev/nullx", "ls &>/dev/null", "ls 2> /dev/null >written",
             "ls 3>/dev/null", "uniq notes 1>/dev/null", "git branch 2> /dev/null",
             "ls | awk '{print $1}' 2>>/dev/null", "ls 2>>/dev/null | tee written",
         )

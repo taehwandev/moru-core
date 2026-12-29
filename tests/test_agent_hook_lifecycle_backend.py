@@ -30,6 +30,9 @@ from test_agent_runtime_session import ROUTE, RuntimeFixture
 
 
 class LifecycleBackendTests(unittest.TestCase):
+    valid_gate = ["gate", "--gate-name", "tests", "--field", "check=python3 -m unittest test_demo",
+                  "--field", "result=3 tests passed, 0 failures"]
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -37,7 +40,13 @@ class LifecycleBackendTests(unittest.TestCase):
         self.env = dict(environment(self.base), MORU_AI_TOOL="claude", CLAUDE_CODE_SESSION_ID="old-session")
         self.launcher = self.base / "home/.moru/bin/moru-hook"
         self.launcher.parent.mkdir(parents=True)
-        self.launcher.write_text(_launcher_script_text(native=True))
+        # Count execution of the Python body independently of the shell dispatch.
+        self.launcher.write_text(_launcher_script_text(native=True).replace(
+            '    raise SystemExit(main())',
+            '    with (Path.home() / "handover").open("a") as trace:\n'
+            '        print("python", sys.argv[1], file=trace)\n'
+            '    raise SystemExit(main())',
+        ))
         self.launcher.chmod(0o755)
         (self.launcher.parent.parent / "moru-root").write_text(str(ROOT) + "\n")
         with patch.dict(os.environ, self.env, clear=True), patch.dict(
@@ -51,7 +60,17 @@ class LifecycleBackendTests(unittest.TestCase):
         # Separate entry from re-entry. A rejected private probe normally falls
         # back silently, so a correct verdict alone cannot detect the extra exec.
         probe = self.launcher.with_name("moru-hook-native")
-        probe.write_text('#!/bin/sh\necho "$2 $3" >> "$HOME/probes"\nexit 125\n')
+        # Public declines exec the Python body with the original argv and stdin.
+        # Private probes instead return 125 to their Python caller.
+        probe.write_text("""#!/bin/sh
+case "$2" in
+    gate|gate-batch)
+        echo "native $2" >> "$HOME/handover"
+        exec python3 "$@" ;;
+esac
+echo "$2 $3" >> "$HOME/probes"
+exit 125
+""")
         probe.chmod(0o755)
 
     def snapshot(self):
@@ -103,6 +122,12 @@ class LifecycleBackendTests(unittest.TestCase):
         shutil.copytree(self.base / "initial", self.state)
         actual = self.invoke("auto", args, **options)
         self.assertEqual(reference, actual)
+        alias = args[0]
+        expected = [f"python {alias}"]
+        if alias in ("gate", "gate-batch"):
+            expected.append(f"native {alias}")
+        expected.append(f"python {alias}")
+        self.assertEqual(expected, (self.base / "home/handover").read_text().splitlines())
         # Only the quality decision, which has no Python owner, may re-enter.
         probes = self.base / "home/probes"
         calls = probes.read_text().splitlines() if probes.exists() else []
@@ -113,9 +138,23 @@ class LifecycleBackendTests(unittest.TestCase):
         return json.loads(ledger.read_bytes())["entries"]
 
     def test_single_gate_records_valid_tests(self):
-        self.compare(["gate", "--gate-name", "tests", "--field", "check=python3 -m unittest test_demo",
-                      "--field", "result=3 tests passed, 0 failures"], 0)
+        self.compare(self.valid_gate, 0)
         self.assertEqual("tests", self.run_state.packet()["checkpoint"]["last_completed"])
+
+    def test_gate_detects_silent_native_reentry(self):
+        # Inject a private call from the replayed Python process. Its refusal
+        # leaves the gate verdict and files unchanged, so only the spy catches it.
+        self.launcher.write_text(self.launcher.read_text().replace(
+            '    raise SystemExit(main())',
+            '    if os.environ["MORU_LAUNCHER_BACKEND"] == "auto":\n'
+            '        import subprocess\n'
+            '        subprocess.run([Path(__file__).with_name("moru-hook-native"), __file__,\n'
+            '                        "--registry-read-probe", "active"], check=False)\n'
+            '    raise SystemExit(main())',
+        ))
+        with self.assertRaisesRegex(AssertionError, "Python re-entered the native launcher"):
+            self.compare(self.valid_gate, 0)
+        self.assertIn("--registry-read-probe active", (self.base / "home/probes").read_text().splitlines())
 
     def test_batch_cannot_attest_review_or_drop_a_failed_gate(self):
         batch = [{"gate": "review hook", "status": "SUCCESS"}, {"gate": "tests", "status": "FAIL"}]

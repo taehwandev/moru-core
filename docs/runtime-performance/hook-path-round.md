@@ -41,8 +41,48 @@ No inventory unit is complete. The state of units 5, 19, 20, 22, 24, 25, 31,
 | First Claude closeout of a long session | 1,004 | 815 | Python |
 | HQ retirement of a kept dirty checkout | 3,280 | 2,590 | Python |
 
-Of 6,634 recorded read commands in seven days, Rust finishes 55.94 percent,
-up from 53.27 percent. No command classified as a write was newly admitted.
+Of 6,634 recorded read commands in seven days, 55.94 percent matched the
+tested reader conditions, up from 53.27 percent. This measures reader
+coverage only. It cannot establish live session hit rates or gate coverage.
+No command classified as a write was newly admitted in that round.
+
+## Gate session replay
+
+On macOS ARM64, six local ledgers with only manual source docs, tests or
+retrospective records supplied 13 individual records and six reconstructed
+batches grouped by run. Replay used disposable Claude feature runs, omitting
+generated capsule bindings and required document receipts. The original
+argv and batch boundaries were unavailable. These are sample shares.
+
+| Entry | Before without terminal metadata | Before in Moru Claude Bash | After in Moru Claude Bash | Median ms before → after |
+| --- | ---: | ---: | ---: | ---: |
+| gate | 10/13 | 0/13 | 10/13 (76.9%) | 1000.83 → 627.58 |
+| gate-batch | 4/6 | 0/6 | 4/6 (66.7%) | 1072.04 → 656.00 |
+
+Timings use 16 alternating release-binary pairs per command on the same
+supported tests record, restoring the run before each call. Both sides used
+the same Python fallback and matched output, exit and normalized file state.
+The earlier Python timings describe a separate round.
+
+The profile test crosses shell and hook environments inside and outside Moru
+for Claude, Codex and AGY. Names come from the local Codex shell, running
+Claude and Codex processes, inherited AGY metadata, the reported Claude Bash
+editor, launcher construction and hook templates. Hook and AGY profiles are
+reconstructed with synthetic values. Counts are per case with Python trapped.
+
+| Tested cases | Native profiles before | Native profiles after |
+| --- | ---: | ---: |
+| gate and gate-batch | 2/12 | 12/12 |
+| Claude and Codex prompt, Stop, pretool, mailbox delivery and ack | 12/12 | 12/12 |
+| Claude post-tool and firewall, AGY invocation, pre-tool and Stop, Grok and Muse reads | 12/12 | 12/12 |
+| Mailbox, runtime and finish status, discovery, next, three statuslines and Codex setup | 12/12 | 12/12 |
+| Six HQ sub-run reads, shell supervisor, finish test evidence, verify selector and admission | 12/12 | 12/12 |
+| Registry, cards read/write, overhead, review packet, decision, workflow, transcript, memory and usage probes | 12/12 | 12/12 |
+| Wikimap adapter with one required vendor interpreter call | 12/12 | 12/12 |
+
+Only the Codex and AGY outside shells admitted gates before the change.
+Unknown Moru names and Git redirection or configuration still replay before
+publication. Python retains whole-command finish and verify orchestration.
 
 ## Known slower paths
 

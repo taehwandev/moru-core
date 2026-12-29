@@ -7,7 +7,7 @@ from pathlib import Path
 import subprocess
 from unittest.mock import patch
 
-from native_launcher_support import install
+from native_launcher_support import install, require_launcher_binary
 
 PROJECT = Path(__file__).resolve().parents[1]
 
@@ -41,14 +41,12 @@ def prepare_bash(base):
     from support.stable_launcher import _launcher_script_text
 
     launcher, project = prepare(base)
-    target = Path(os.environ.get("CARGO_TARGET_DIR", PROJECT / ".moru/cargo"))
-    debug = target / "debug/moru-native-launcher"
-    if debug.is_file():
-        launcher.write_text(_launcher_script_text(native=True))
-        binary = launcher.with_name("moru-hook-native")
-        if binary.exists():
-            binary.rename(base / "unused-launcher")
-        binary.symlink_to(debug.resolve())
+    selected = require_launcher_binary()
+    launcher.write_text(_launcher_script_text(native=True))
+    binary = launcher.with_name("moru-hook-native")
+    if binary.exists():
+        binary.rename(base / "unused-launcher")
+    binary.symlink_to(selected)
     return launcher, project
 
 
