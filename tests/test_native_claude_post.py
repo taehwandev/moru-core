@@ -4,6 +4,7 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import random
 from pathlib import Path
 import subprocess
 import sys
@@ -351,6 +352,73 @@ class NativeClaudePostTests(unittest.TestCase):
         outside = self.base / "outside"
         outside.touch()
         self.replay(dict(next(self.unbound_inputs()), tool_input={"file_path": str(outside)}))
+
+    def test_marked_edit_with_foreign_running_and_failed_bindings(self):
+        marker = self.state / "claude-pretool-gate/peer.edited"
+        marker.parent.mkdir()
+        marker.touch()
+        terminal = dict(self.bind("b"), state="completed")
+        failed = dict(self.bind("c"), state="failed")
+        self.register(terminal, failed, self.claim)
+        target = self.project / "한글.py"
+        target.write_text("내용")
+        for data in self.unbound_inputs():
+            if data["tool_name"] == "Bash":
+                self.replay(data)
+                continue
+            data["tool_input"]["file_path"] = str(target)
+            before = self.snapshot()
+            self.parity(data)
+            self.assertEqual(before, self.snapshot())
+            for lock in self.locks:
+                with lock.open() as stream:
+                    fcntl.flock(stream, fcntl.LOCK_EX)
+                    self.replay(data)
+            for row in (self.claim, failed):
+                evidence = self.state / "runs" / row["run_id"] / "preflight.json"
+                original = evidence.read_bytes()
+                evidence.write_bytes(original.replace(self.payload["session_id"].encode(), b"peer"))
+                self.replay(data)
+                evidence.write_bytes(original)
+            outside = self.base / "outside.py"
+            target.rename(outside)
+            target.symlink_to(outside)
+            self.replay(data)
+            target.unlink()
+            outside.rename(target)
+
+    def test_seeded_marked_edit_combinations(self):
+        rng = random.Random(192024)
+        marker = self.state / "claude-pretool-gate/peer.edited"
+        marker.parent.mkdir()
+        marker.touch()
+        terminal = self.bind("b")
+        claim = self.state / "claims" / "peer"
+        claim.parent.mkdir()
+        inputs = [p for p in self.unbound_inputs() if p["tool_name"] != "Bash"]
+        for index in range(32):
+            data = rng.choice(inputs)
+            path = self.project / rng.choice(["module.py", "수정.ts", "hook.py", "settings.ts", "secret.py"])
+            path.touch()
+            data["tool_input"]["file_path"] = str(path)
+            state = rng.choice(["running", "running", "paused"])
+            self.register(dict(terminal, state=rng.choice(["completed", "cancelled"])),
+                          dict(self.claim, state=state))
+            claimed = rng.randrange(4) == 0
+            if claimed:
+                claim.touch()
+            with self.subTest(index=index):
+                before = self.snapshot()
+                expected = self.invoke(data, backend="python")
+                self.assertEqual((0, b"", b""), expected)
+                self.assertEqual(before, self.snapshot())
+                if claimed or state != "running" or path.name not in ("module.py", "수정.ts"):
+                    self.replay(data)
+                    self.assertEqual(expected, self.invoke(data))
+                else:
+                    self.assertEqual(expected, self.invoke(data, **self.trap))
+                self.assertEqual(before, self.snapshot())
+            claim.unlink(missing_ok=True)
 
     def test_reader_chain_records_exact_history_and_declines_uncertain_state(self):
         initial = json.dumps({"schema_version": 2, "entries": [

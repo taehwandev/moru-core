@@ -147,6 +147,38 @@ streams empty. The gate never applies a patch.
 
 ## Measurement and interruption checks
 
+### Unbound Claude observations with a surviving edit marker
+
+After a completed or cancelled run, a marker can coexist with another
+session's running claim. For ordinary direct Edit and Write targets, repeat
+the locked history and path checks across source validation. Require the
+independent active binding lookup to find no match. A conflicting session
+on a failed row also forces replay. This path has no checkpoint, registry
+or marker write. The source-scan test changes ownership, finishes a peer,
+introduces a path claim and swaps a symlink at that boundary. The launcher
+test compares Python output and state with seed 192024.
+
+On macOS ARM64, replay 179 local calls from 12 checkouts against the release
+at `d7f4ae36` and this change. Use one frozen set of relocated registry,
+run, delivery, marker and transcript snapshots, mirrored target presence
+and alternating pair order. Only literal Codex patches qualify. These are
+current checkout observations, not reconstructed historical permissions.
+Times are median milliseconds through native exit or a trapped interpreter.
+They exclude Python execution and do not establish end-to-end speedup.
+
+| Callback | Native before | Native after | Wall before | Wall after |
+| --- | ---: | ---: | ---: | ---: |
+| Claude pre | 0/120 | 0/120 | 17.75 | 17.48 |
+| Codex pre | 0/59 | 0/59 | 25.20 | 25.44 |
+| Claude post | 10/120 | 16/120 | 17.32 | 19.83 |
+
+All six additional observations had peer activity. Active checkpoint
+transitions still require Python. A separate diagnostic changing only
+matched generation-one bindings to generation zero and refreshing their
+packet digests left all 20 Codex calls in replay. Keep the existing gate.
+
+### Earlier patch measurements
+
 The 48-hour local sample contained 1,775 code-mode calls mentioning the patch
 tool, including 840 apparent single updates and 626 of those with eligible
 extensions. These syntax counts cannot establish runtime eligibility. On a

@@ -21,8 +21,7 @@ pub(super) fn unbound(
     {
         return None;
     }
-    // Markers survive finish. Reject live claims before hashing sources or
-    // reading preflights, but allow settled history through the full proof.
+    // Markers survive finish. A later session can be using the same checkout.
     let marker = cwd
         .join(".moru/claude-pretool-gate")
         .join(format!("{session}.edited"));
@@ -38,7 +37,7 @@ pub(super) fn unbound(
         LocalState::safe_path(&root, &state.join(".state.lock"))?;
         let _project = LocalState::lock(&state.join(".state.lock.lock"))?;
         let _registry = LocalState::lock(&state.join(".run-registry.json.lock"))?;
-        settled(&state)?;
+        marker_history(&state, payload)?;
     }
     if edit {
         direct_edit(payload, cwd, &root)?;
@@ -59,23 +58,60 @@ pub(super) fn unbound(
     }
     let locks = StopState::prompt_history(&root, session, false)?;
     if marked {
-        settled(&root.join(".moru"))?;
+        marker_history(&root.join(".moru"), payload)?;
+        if edit {
+            direct_edit(payload, cwd, &root)?;
+        }
     }
     (!locks.is_empty()).then_some(true)
 }
 
 // Caller holds project then registry lock. The shared history reader still
 // validates paths and keys. A marker never establishes session ownership.
-fn settled(state: &Path) -> Option<()> {
+fn marker_history(state: &Path, payload: &Value) -> Option<()> {
     let raw = LocalState::read(&state.join("run-registry.json"), 1048576)?;
     let registry: serde_json::Value = serde_json::from_str(&raw).ok()?;
     let runs = registry.get("runs")?.as_array()?;
-    (!runs.is_empty()
-        && runs.len() <= 512
-        && runs
-            .iter()
-            .all(|row| matches!(row["state"].as_str(), Some("completed" | "cancelled"))))
-    .then_some(())
+    if runs.is_empty() || runs.len() > 512 {
+        return None;
+    }
+    let mut terminal = false;
+    let mut live = false;
+    let mut failed = false;
+    for row in runs {
+        match row["state"].as_str()? {
+            "completed" | "cancelled" => terminal = true,
+            "running" => live = true,
+            "failed" => failed = true,
+            _ => return None,
+        }
+    }
+    if !live && !failed {
+        return Some(());
+    }
+    // Only the edit observer can skip a stale marker with peer activity.
+    // Both locked history reads must exclude this session, even on failed
+    // rows. The independent binding lookup checks the active generation.
+    if !terminal || !live || !matches!(payload["tool_name"].as_str()?, "Edit" | "Write") {
+        return None;
+    }
+    LocalState::empty(&state.join("claims"))?;
+    let root = state.parent()?;
+    let path = Path::new(payload["tool_input"]["file_path"].as_str()?);
+    let relative = path.strip_prefix(root).ok()?.to_str()?.to_ascii_lowercase();
+    let sensitive = "hook settings secret credential token password private key template env sample example id_";
+    if relative.split('/').any(|part| part.starts_with('.'))
+        || sensitive
+            .split_whitespace()
+            .any(|term| relative.contains(term))
+        || !matches!(
+            path.extension()?.to_str()?,
+            "rs" | "py" | "ts" | "tsx" | "js" | "jsx" | "swift" | "kt" | "go" | "md" | "txt"
+        )
+    {
+        return None;
+    }
+    LocalState::safe_path(root, path)
 }
 
 // The lexical and resolved target must both select the cwd checkout.
@@ -99,4 +135,101 @@ fn direct_edit(payload: &Value, cwd: &Path, root: &Path) -> Option<()> {
         return None;
     }
     Some(())
+}
+
+#[cfg(test)]
+#[test]
+fn marked_edit_rechecks_after_source_scan() {
+    use crate::python_json::PythonJson;
+    use serde_json::json;
+    use sha2::{Digest, Sha256};
+    use std::os::unix::fs::symlink;
+
+    let root = std::env::temp_dir()
+        .canonicalize()
+        .unwrap()
+        .join(format!("post-edit-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(root.join(".git")).unwrap();
+    let state = root.join(".moru");
+    fs::create_dir_all(state.join("claude-pretool-gate")).unwrap();
+    for file in [
+        ".state.lock.lock",
+        ".run-registry.json.lock",
+        "claude-pretool-gate/me.edited",
+    ] {
+        fs::write(state.join(file), "").unwrap();
+    }
+    let target = root.join("한글.py");
+    fs::write(&target, "").unwrap();
+    let payload = PythonJson::parse_with_diagnostic(
+        &json!({"cwd":root,"tool_name":"Edit","tool_use_id":"edit",
+                "tool_input":{"file_path":target}})
+        .to_string(),
+        Some(640),
+        None,
+    )
+    .unwrap()
+    .unwrap();
+    let row = |letter: &str, status: &str| {
+        let id = letter.repeat(32);
+        let relative = format!(".moru/runs/{id}/preflight.json");
+        fs::create_dir_all(root.join(&relative).parent().unwrap()).unwrap();
+        json!({"state":status, "run_id":id, "resume_generation":0,
+               "evidence_name":"preflight.json","evidence_key":format!("{:x}",Sha256::digest(relative))})
+    };
+    let register = |status| {
+        let rows = json!({"schema_version":1,"runs":[row("a","completed"),row("b",status)]});
+        fs::write(state.join("run-registry.json"), rows.to_string()).unwrap();
+    };
+    let bind = |session| {
+        let data = json!({"runtime_session":{"runtime":"claude","session_id":session,"resume_generation":0}});
+        fs::write(
+            state
+                .join("runs")
+                .join("b".repeat(32))
+                .join("preflight.json"),
+            data.to_string(),
+        )
+        .unwrap();
+    };
+    register("running");
+    bind("peer");
+    assert_eq!(unbound(&payload, "me", || true), Some(true));
+    assert_eq!(
+        unbound(&payload, "me", || {
+            bind("me");
+            true
+        }),
+        None
+    );
+    bind("peer");
+    assert_eq!(
+        unbound(&payload, "me", || {
+            register("completed");
+            true
+        }),
+        Some(true)
+    );
+    register("running");
+    let claims = state.join("claims");
+    fs::create_dir(&claims).unwrap();
+    let claim = claims.join("peer");
+    assert_eq!(
+        unbound(&payload, "me", || {
+            fs::write(&claim, "").unwrap();
+            true
+        }),
+        None
+    );
+    fs::remove_file(claim).unwrap();
+    assert_eq!(
+        unbound(&payload, "me", || {
+            fs::remove_file(&target).unwrap();
+            symlink(std::env::current_exe().unwrap(), &target).unwrap();
+            true
+        }),
+        None
+    );
+    fs::remove_dir_all(root).unwrap();
 }
