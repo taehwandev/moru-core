@@ -11,6 +11,7 @@ mod patch;
 mod records;
 #[path = "pretool_edit_run.rs"]
 mod run;
+use crate::pretool_firewall::Firewall;
 use crate::statusline::Renderer;
 use crate::{callback_state::LocalState as State, pretool_guard::CallbackGuard};
 use serde::Deserialize;
@@ -27,6 +28,7 @@ pub(super) fn quiet(launcher: &OsStr, alias: &OsStr, payload: &Value) -> Option<
     let root = Path::new(payload.get("cwd")?.as_str()?);
     let session = payload.get("session_id")?.as_str()?;
     let event = payload.get("hook_event_name");
+    let firewall = Firewall::enabled();
     if root.canonicalize().ok()?.as_os_str() != root.as_os_str()
         || session.len() > 128
         || !identifier(session)
@@ -35,7 +37,12 @@ pub(super) fn quiet(launcher: &OsStr, alias: &OsStr, payload: &Value) -> Option<
         || env::var_os("MORU_PRETOOL_RUNTIME").is_some_and(|v| v != runtime)
         || env::vars_os().any(|(key, _)| {
             let key = key.to_string_lossy();
-            OVERRIDES.split_whitespace().any(|k| key.starts_with(k))
+            let scoped = firewall
+                && matches!(
+                    key.as_ref(),
+                    "MORU_SCOPE_FIREWALL" | "MORU_OWNED_SCOPE" | "MORU_FORBIDDEN_SCOPE"
+                );
+            !scoped && OVERRIDES.split_whitespace().any(|k| key.starts_with(k))
         })
     {
         return None;
@@ -99,6 +106,16 @@ pub(super) fn quiet(launcher: &OsStr, alias: &OsStr, payload: &Value) -> Option<
         Vec::new()
     };
     State::empty(&state.join("claims"))?;
+    // Only prove allows. Python must run the earlier guards and record any denial.
+    if firewall {
+        let bound = env::var("MORU_PROJECT_ROOT").ok()?;
+        if patch
+            || Renderer::strip(&bound) != root.to_str()?
+            || Firewall::file_denial(root, edit_name(payload)?, true)?.is_some()
+        {
+            return None;
+        }
+    }
     // Last compatibility decision. Never replay after committing any record.
     delivery::settled(&dir, payload, core)?;
     for write in writes {

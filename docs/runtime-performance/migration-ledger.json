@@ -1013,10 +1013,12 @@
       "id": "scripts/claude_pretool_scope_firewall.py",
       "inventory_id": 72,
       "kind": "ancillary",
-      "status": "planned",
-      "entry_aliases": "Opt-in Claude PreToolUse hook",
-      "remaining": "Port existing opt-in write scope and path checks, preserving verdicts and failures.",
-      "verification": {}
+      "status": "partial_native",
+      "entry_aliases": "claude-pretool-scope-firewall; direct Python CLI",
+      "remaining": "Python retains uncertain inputs, direct script execution, integrated denials and unproven edit, patch and shell paths. Verify Linux, portable and installed execution.",
+      "verification": {
+        "standalone": "macOS ARM64 generated launcher with empty PATH against scripts/claude_pretool_scope_firewall.py in test_native_pretool_firewall. Compare streams, exit status and filesystem for malformed input, Bash, scope patterns, rules reads and symlink traversal."
+      }
     },
     {
       "id": "scripts/claude_prompt_hook.py",

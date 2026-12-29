@@ -92,8 +92,8 @@ listed file on each call.
 The ancillary manifest checker and offline Figma validator engines add
 implementation coverage for units 36–37 and 40. The native session aggregation
 used by the overhead reporter adds partial supporting coverage for unit 46.
-The ledger records native implementation coverage for 78 of 84 units. Seventy-seven
-are partial and one needs revalidation. Another 5 are planned and one has an
+The ledger records native implementation coverage for 79 of 84 units. Seventy-eight
+are partial and one needs revalidation. Another 4 are planned and one has an
 unresolved external ownership boundary. The earlier
 [startup batch](runtime-performance/startup-paths.md) remains below the frequent-path
 20% target. The [mailbox batch](runtime-performance/mailbox-paths.md) reaches that
@@ -269,7 +269,7 @@ evidence is reused; no per-unit profiling prerequisite is imposed.
 | 69 | `scripts/agent_context_bundle.py` | context-bundle; direct Python CLI | Partial native | Compile the read-only context bundle with optional worker slicing. |
 | 70 | `scripts/agent_finish_status.py` | agent-finish-status; direct Python CLI | Partial native | Read and render project finish evidence for the selected run. |
 | 71 | `scripts/agent_lab_worker.py` | worker; direct Python CLI | Partial native | Open, reuse, send to and observe visible worker terminals through the existing app boundary. |
-| 72 | `scripts/claude_pretool_scope_firewall.py` | Opt-in Claude PreToolUse hook | Python retained | Enforce the existing write scope, path restrictions and verdict contract. |
+| 72 | `scripts/claude_pretool_scope_firewall.py` | claude-pretool-scope-firewall; direct Python CLI | Partial native | Rust checks standalone paths, scopes and Bash commands. Shared pretool callbacks reuse proven allows and replay integrated denials for ordered policy and recording. |
 
 | 73 | `scripts/claude_prompt_hook.py` | claude-prompt-hook; direct Python CLI | Partial native | Compose advisory routing and session mailbox delivery while preserving their independent behavior. |
 | 74 | `scripts/muse_hook_adapter.py` | muse-hook; direct Python CLI | Partial native | Translate Muse lifecycle events and deliver them to the shared Moru hooks. |

@@ -20,12 +20,12 @@ remain on Python. `WORD` is ASCII letters/digits/underscore; counts are unsigned
 decimal through 1,000,000. At most 20 tokens and 16 KiB of command text are eligible.
 Historical verification and measurements below describe the original ASCII-only increment.
 
-When `MORU_SCOPE_FIREWALL=1`, both Claude and Codex replay any Bash command
-containing the literal `.env` through Python. Rust checks the original command
-before narrowing it to a query so that directory prefixes and pipeline filters
-remain visible to the firewall. Python decides whether the reference is a
-secret file, a permitted template or an unrelated substring. Other commands
-still pass all existing native eligibility checks.
+When `MORU_SCOPE_FIREWALL=1`, Claude and Codex check the original Bash
+command before query reduction. A secret match replays the full request so
+earlier guards, denial formatting and lesson recording retain their order.
+Templates and unrelated substrings still require the ordinary query checks.
+The standalone `claude-pretool-scope-firewall` alias uses the same matcher
+and emits its own deny JSON. It does not replace the configured pretool gate.
 
 `pretool_files.rs` owns this grammar and filesystem eligibility behind one
 `FileQuery` type. The existing source/environment guard and fallback retain

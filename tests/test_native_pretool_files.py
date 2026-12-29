@@ -34,7 +34,8 @@ class NativePretoolFileTests(unittest.TestCase):
                 with self.subTest(alias=alias, command=command):
                     args = self.launcher, self.base, self.project, alias, request(self.project, command)
                     env = {"MORU_SCOPE_FIREWALL": "1"}
-                    self.assertEqual(127, invoke(*args, PATH=str(self.empty), **env).returncode)
+                    self.assertEqual(0 if command == "cat .env.example" else 127,
+                                     invoke(*args, PATH=str(self.empty), **env).returncode)
                     baseline = invoke(*args, backend="python", **env)
                     self.assertEqual(result(baseline), result(invoke(*args, **env)))
                     if command == "cat .env.example":
