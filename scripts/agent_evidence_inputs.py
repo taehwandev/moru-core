@@ -65,7 +65,7 @@ class EvidenceInputs:
             not isinstance(path, str) or not path for path in paths
         ):
             raise ValueError("input_paths must be a bounded list of relative files")
-        selected = paths or sorted(set(git_output(
+        selected = sorted(set(paths)) if paths else sorted(set(git_output(
             root, "ls-files", "--cached", "--others", "--exclude-standard", "-z",
         ).split("\0")) - {""})
         if len(selected) > max_files:
@@ -73,15 +73,18 @@ class EvidenceInputs:
         digest = hashlib.sha256()
         total = 0
         verified_parents: set[Path] = set()
-        for relative in sorted(set(selected)):
-            path = root / relative
-            if Path(relative).is_absolute() or ".." in Path(relative).parts or ".git" in Path(relative).parts:
+        for relative in selected:
+            name = Path(relative)
+            if name.is_absolute() or ".." in name.parts or ".git" in name.parts:
                 raise ValueError("input path must stay inside the project")
-            if path.is_symlink():
-                digest.update(json.dumps([relative, "symlink", os.readlink(path)]).encode())
-                continue
+            path = root / name
             parent = path.parent
-            if parent not in verified_parents:
+            verified = parent in verified_parents
+            if not verified:
+                # A link records its target without following the parent for validation.
+                if path.is_symlink():
+                    digest.update(json.dumps([relative, "symlink", os.readlink(path)]).encode())
+                    continue
                 if parent.resolve() != parent or not parent.is_relative_to(root):
                     raise ValueError("input path reached through a symlinked parent cannot be reused")
                 verified_parents.add(parent)
@@ -90,6 +93,10 @@ class EvidenceInputs:
             except FileNotFoundError:
                 if paths:
                     digest.update(json.dumps([relative, "missing"]).encode())
+                continue
+            # For siblings the link test and the pre-read identity use one lstat.
+            if verified and stat.S_ISLNK(before.st_mode):
+                digest.update(json.dumps([relative, "symlink", os.readlink(path)]).encode())
                 continue
             if stat.S_ISDIR(before.st_mode) and path != root and (path / ".git").exists():
                 digest.update(json.dumps([relative, "gitlink", EvidenceInputs._clean_gitlink(path)]).encode())
