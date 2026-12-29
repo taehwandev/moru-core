@@ -4,7 +4,7 @@
 //! callers/tests: claude_post_tool, test_native_claude_post;
 //! verification: locked session parity, refusal before effects and failed interpreter.
 use super::{bound_run, project_root};
-use crate::{python_json::Value, stop_state::StopState};
+use crate::{callback_state::LocalState, python_json::Value, stop_state::StopState};
 use std::{fs, path::Path};
 
 pub(super) fn unbound(
@@ -21,16 +21,25 @@ pub(super) fn unbound(
     {
         return None;
     }
-    // An edit marker can only reject. Let Python close edits and record
-    // possible tests in that session without first scanning its history.
+    // Markers survive finish. Reject live claims before hashing sources or
+    // reading preflights, but allow settled history through the full proof.
     let marker = cwd
         .join(".moru/claude-pretool-gate")
         .join(format!("{session}.edited"));
-    if !matches!(fs::symlink_metadata(marker), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
-        return None;
-    }
+    let marked = match fs::symlink_metadata(marker) {
+        Ok(meta) if meta.is_file() => true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        _ => return None,
+    };
     let edit = payload.get("tool_name")?.as_str()? != "Bash";
     let root = project_root(cwd)?;
+    if marked {
+        let state = root.join(".moru");
+        LocalState::safe_path(&root, &state.join(".state.lock"))?;
+        let _project = LocalState::lock(&state.join(".state.lock.lock"))?;
+        let _registry = LocalState::lock(&state.join(".run-registry.json.lock"))?;
+        settled(&state)?;
+    }
     if edit {
         direct_edit(payload, cwd, &root)?;
     }
@@ -49,7 +58,24 @@ pub(super) fn unbound(
         return None;
     }
     let locks = StopState::prompt_history(&root, session, false)?;
+    if marked {
+        settled(&root.join(".moru"))?;
+    }
     (!locks.is_empty()).then_some(true)
+}
+
+// Caller holds project then registry lock. The shared history reader still
+// validates paths and keys. A marker never establishes session ownership.
+fn settled(state: &Path) -> Option<()> {
+    let raw = LocalState::read(&state.join("run-registry.json"), 1048576)?;
+    let registry: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let runs = registry.get("runs")?.as_array()?;
+    (!runs.is_empty()
+        && runs.len() <= 512
+        && runs
+            .iter()
+            .all(|row| matches!(row["state"].as_str(), Some("completed" | "cancelled"))))
+    .then_some(())
 }
 
 // The lexical and resolved target must both select the cwd checkout.

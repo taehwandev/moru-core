@@ -375,8 +375,8 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "claude-continuation-hook",
-      "remaining": "Rust completes PostToolUse and PostToolUseFailure callbacks for Bash commands in which no known test runner can appear, every compact SessionStart, and edit or possible test callbacks of a session proven under lock to have no bound run. In an isolated 7-day replay, 89 percent of successful and 83 percent of failed Bash callbacks finished natively. Other session starts, checkpoints, claims, brief delivery, edits and uncertain state replay the original request once to Python, which then runs edit callbacks without nested native probes. Verify installed callback parity.",
-      "verification": {"doc_transcript": "Actual shared delivery-marker/budget and source/native file parity in native-doc-transcript.md; all mutation and continuation authority remains with the original owner."}
+      "remaining": "Rust handles compact SessionStart, proven non-test Bash observations (including simple reader chains), and unbound edits or possible tests, including stale edit markers with only completed or cancelled registry rows. Python retains active edit checkpoints, possible test attestations on bound runs, other starts, claims, brief delivery and uncertain inputs. Verify installed callback parity and Linux x86_64.",
+      "verification": {"doc_transcript": "Actual shared delivery-marker/budget and source/native file parity in native-doc-transcript.md; all mutation and continuation authority remains with the original owner.", "post_tool": "Local macOS ARM64 test_native_claude_post compares Python and native output, exit status, modes and bytes, including locked history, ambiguous bindings and interrupted observer writes."}
     },
     {
       "id": "scripts/claude_pretool_gate.py",
