@@ -35,11 +35,11 @@ pub(crate) struct Advisory;
 impl Advisory {
     // The unified hook can suppress only the same warm route, including its
     // reference count and profile. A cold pointer cache needs Python's write.
-    pub(crate) fn prompt_digest(root: &Path) -> Option<String> {
+    pub(crate) fn prompt_route(root: &Path) -> Option<(String, String)> {
         use sha2::{Digest, Sha256};
         let core = core_profile()?;
         let text = render("triage", core, references(root, "triage", core)?)?;
-        Some(format!("{:x}", Sha256::digest(text.as_bytes())))
+        Some((format!("{:x}", Sha256::digest(text.as_bytes())), text))
     }
 
     pub(crate) fn run(launcher: &OsString, args: &[OsString]) -> Option<i32> {
