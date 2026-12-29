@@ -18,6 +18,11 @@ pub(crate) fn read_sequence(command: &str, cwd: &Path) -> Option<&'static str> {
     {
         return None;
     }
+    // Keep the previous operand policy for loops, expansions and cwd changes.
+    let literal_inputs = !command.contains(['\n', '$'])
+        && !command.contains("cd ")
+        && !command.contains("cd\t")
+        && !command.contains("for ");
     let mut directory = cwd.to_owned();
     let mut check_origin = false;
     let mut fallback = false;
@@ -67,9 +72,15 @@ pub(crate) fn read_sequence(command: &str, cwd: &Path) -> Option<&'static str> {
             "cd"
         } else {
             if check_origin {
-                read_stage(part, cwd, previous == "|", separator == "#")?;
+                read_stage(part, cwd, previous == "|", separator == "#", literal_inputs)?;
             }
-            let reader = read_stage(part, &directory, previous == "|", separator == "#")?;
+            let reader = read_stage(
+                part,
+                &directory,
+                previous == "|",
+                separator == "#",
+                literal_inputs,
+            )?;
             // Python resolves operands after leading cd && at the target.
             // A missing copy at the origin is harmless, a shadow is not.
             if fallback && !check_origin && !unshadowed(cwd, reader) {
@@ -141,10 +152,10 @@ fn reader_loop(header: &str, tail: &str, cwd: &Path) -> Option<()> {
             }
             for item in items {
                 let expanded = stage.replace(&variable, &format!("\"{item}\""));
-                read_stage(&expanded, cwd, piped, false)?;
+                read_stage(&expanded, cwd, piped, false, false)?;
             }
         } else {
-            read_stage(stage, cwd, piped, false)?;
+            read_stage(stage, cwd, piped, false, false)?;
         }
         piped = separator == "|";
         if !piped && rest.trim_matches([' ', '\t']) == "done" {
@@ -194,7 +205,13 @@ fn cd_target(part: &str, cwd: &Path) -> Option<PathBuf> {
     path.is_dir().then_some(path)
 }
 
-fn read_stage(part: &str, cwd: &Path, piped: bool, comment: bool) -> Option<&'static str> {
+fn read_stage(
+    part: &str,
+    cwd: &Path,
+    piped: bool,
+    comment: bool,
+    literal_inputs: bool,
+) -> Option<&'static str> {
     let mut part = part.trim_matches([' ', '\t']);
     while let Some((prefix, rest)) = part.split_once([' ', '\t']) {
         let Some((name, value)) = prefix.split_once('=') else {
@@ -272,10 +289,12 @@ fn read_stage(part: &str, cwd: &Path, piped: bool, comment: bool) -> Option<&'st
     }
     let program = if piped {
         let filter = FileQuery::stdin_filter(part)?;
-        filter.ready(cwd).then(|| filter.executable())?
+        filter.ready(cwd, false).then(|| filter.executable())?
     } else {
-        let name = crate::pretool_query::executable(part, cwd)?;
-        if !matches!(name, "git" | "pwd") && !FileQuery::command(part)?.ready(cwd) {
+        let name = crate::pretool_query::executable(part, cwd, literal_inputs)?;
+        if !matches!(name, "git" | "pwd")
+            && !FileQuery::command(part, literal_inputs)?.ready(cwd, literal_inputs)
+        {
             return None;
         }
         name
@@ -363,6 +382,12 @@ fn seeded_compound_implication() {
 #[ignore = "explicit option and operand differential"]
 fn reader_option_implication() {
     differential(200_000, &["--options"]);
+}
+
+#[test]
+#[ignore = "explicit input-path differential"]
+fn reader_input_implication() {
+    differential(200_000, &["--inputs"]);
 }
 
 #[cfg(test)]

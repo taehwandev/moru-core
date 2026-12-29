@@ -2,8 +2,8 @@
 use crate::pretool_files::FileQuery;
 use std::path::Path;
 
-pub(crate) fn executable(command: &str, cwd: &Path) -> Option<&'static str> {
-    if let Some(query) = FileQuery::command(command) {
+pub(crate) fn executable(command: &str, cwd: &Path, literal_inputs: bool) -> Option<&'static str> {
+    if let Some(query) = FileQuery::command(command, literal_inputs) {
         return Some(query.executable());
     }
     let parsed = crate::literal_args::LiteralArgs::parse(command)?;
@@ -17,7 +17,9 @@ pub(crate) fn executable(command: &str, cwd: &Path) -> Option<&'static str> {
     let mut rest = &tokens[1..];
     rest = rest.strip_prefix(&["--no-optional-locks"]).unwrap_or(rest);
     if let ["-C", path, args @ ..] = rest {
-        if FileQuery::literal_path(path) && path.contains('/') {
+        if literal_inputs && (path.contains('/') || cwd.join(path).is_dir()) {
+            FileQuery::input(cwd, path, true)?;
+        } else if FileQuery::literal_path(path) && path.contains('/') {
             let dir = cwd.join(path);
             // A failed qualified -C ends Git before the subcommand. Still
             // require a proven reader and never follow a dangling link.

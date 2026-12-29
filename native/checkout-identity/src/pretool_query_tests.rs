@@ -1,5 +1,5 @@
 fn executable(command: &str) -> Option<&'static str> {
-    super::executable(command, std::path::Path::new("."))
+    super::executable(command, std::path::Path::new("."), true)
 }
 
 #[test]
@@ -156,7 +156,7 @@ fn file_queries_reject_generated_shell_and_option_neighbors() {
         "head -n 1000001 notes.txt",
         "head -n 4294967296 notes.txt",
         "head -n +1 notes.txt",
-        "head -c 20 notes.txt",
+        "head -c 20 --output=notes.txt",
         "tail -f notes.txt",
         "tail -n +1 notes.txt",
         "tail -n 1000001 notes.txt",
@@ -188,6 +188,7 @@ fn file_queries_reject_generated_shell_and_option_neighbors() {
     ] {
         assert!(executable(command).is_none(), "{command}");
     }
+    assert_eq!(executable("head -c 20 notes.txt"), Some("head"));
     let twenty = format!("cat {}", vec!["notes.txt"; 19].join(" "));
     assert!(executable(&twenty).is_some());
     assert!(executable(&format!("{twenty} notes.txt")).is_none());
