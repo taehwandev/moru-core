@@ -139,7 +139,7 @@ class PromptFixture(unittest.TestCase):
         self.assertFalse((self.case / "calls").exists())
         self.assertEqual(expected, self.snapshot(clocks=True))
         if native:
-            self.assertEqual((0, stdout, b""), actual)
+            self.assertEqual((0, reference[1] if stdout is None else stdout, b""), actual)
             prompt = json.loads(raw)["prompt"].strip()
             if prompt and len(prompt) <= 8000 and not prompt.startswith(("<task-notification>", "<system-reminder>")):
                 saved = json.loads(self.request.read_bytes())
@@ -158,11 +158,29 @@ class PromptReplay(PromptFixture):
         route = self.local / "cache/advisory-route.json"
         row = json.loads(route.read_bytes())["deliveries"][-1]
         route.unlink()
-        self.compare("claude", self.raw(), native=False)
-        for stale in (dict(row, session_id="another"), dict(row, digest="0" * 64)):
-            route.write_text(json.dumps(dict(schema_version=1, deliveries=[stale])))
-            self.compare("claude", self.raw(), native=False)
-        self.compare("claude", self.raw(), native=True)
+        output = self.compare("claude", self.raw(), native=True, stdout=None)[1]
+        self.assertTrue(output)
+        for rows in ([dict(row, digest="0" * 64)],
+                     [dict(row, session_id=f"other-{i}") for i in range(32)]):
+            route.write_text(json.dumps(dict(schema_version=1, deliveries=rows)))
+            self.compare("claude", self.raw(), native=True, stdout=output)
+            self.compare("claude", self.raw(), native=True)
+
+    def test_route_output_failure_does_not_record_or_replay(self):
+        self.warm("claude")
+        route = self.local / "cache/advisory-route.json"
+        route.unlink()
+        read, write = os.pipe()
+        os.close(read)
+        with os.fdopen(write, "wb") as broken:
+            proc = subprocess.run([self.entry, *ARGS["claude"]], cwd=self.project,
+                                  input=self.raw("New request."), stdout=broken, stderr=subprocess.PIPE,
+                                  env=dict(self.env, PATH=str(self.trap)), timeout=15)
+        self.assertNotEqual(0, proc.returncode)
+        self.assertFalse((self.case / "calls").exists())
+        self.assertFalse(route.exists())
+        self.assertEqual("New request.", json.loads(self.request.read_bytes())["prompt"])
+        self.assertTrue(self.compare("claude", self.raw(), native=True, stdout=None)[1])
 
     def test_index_link_replays_even_when_it_points_to_the_project(self):
         index = self.state / "claude-session-projects" / SESSION
@@ -238,6 +256,8 @@ class PromptSubmit(PromptFixture):
         for runtime in ARGS:
             self.warm(runtime)
             index.write_text(str(self.project) + "\n" + str(self.case / "peer") + "\n")
+            self.compare(runtime, self.raw(), native=True)
+            index.write_text("../relative\n")
             self.compare(runtime, self.raw(), native=False)
             index.unlink()
             identity = dict(runtime=runtime, session_id=SESSION)

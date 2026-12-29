@@ -459,7 +459,17 @@ fn quiet_claim(
             return (run["state"] == "completed").then_some(());
         }
     }
-    let raw = Checkouts::read_claim(root, &path, remaining)?;
+    // completed_session_evidence can only select an existing binding.
+    // A retired run directory also excludes every sibling publication
+    // receipt. A partial directory or dangling link still requires replay.
+    let Some(raw) = Checkouts::read_claim(root, &path, remaining) else {
+        let directory = path.parent()?;
+        if run["state"] != "completed" || name != "preflight.json" || !directory.ends_with(id) {
+            return None;
+        }
+        State::safe_path(root, directory)?;
+        return missing(directory)?.then_some(());
+    };
     let evidence: Value = serde_json::from_str(&raw).ok()?;
     let bound = evidence.get("runtime_session")?;
     if !matches!(run["state"].as_str()?, "running" | "completed") {

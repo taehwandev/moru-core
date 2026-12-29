@@ -199,7 +199,7 @@ records whole-command measurements, slower paths and rejected candidates.
 | 11 | `scripts/agent_doctor.py` | doctor | Python candidate | Owned operator work; preserve effect boundaries during native conversion |
 | 12 | `scripts/agent_execution_capsule.py` | execution-capsule | Python candidate | Admission, state/evidence freshness and completion safety |
 | 13 | `scripts/agent_loop.py` | loop | Native explicit, session-bound and process-owned status, budget decisions, candidate verdicts and persisted JSON encoding | Mutation authority and atomic replacement, verifier execution and exceptional diagnostics remain owned scope |
-| 14 | `scripts/agent_mailbox_hook.py` | mailbox-hook | Partial native repeated quiet deliver/ack; Python effects retained | Exact output/state parity, unchanged guidance, locked empty queues and conservative replay |
+| 14 | `scripts/agent_mailbox_hook.py` | mailbox-hook | Partial native repeated quiet deliver/ack; Python effects retained | Quiet Codex prompts support bounded multi-project indexes. Changed guidance, packets and task effects remain in Python. |
 | 15 | `scripts/agent_next_action.py` | next | Partial native advice, exact runtime-session selection and safe changed-file verification | Remaining exceptional session, stdin, environment and platform acceptance |
 | 16 | `scripts/agent_project_memory.py` | project-memory | Partial native read/recall | [Record reads](runtime-performance/native-memory-files.md) and [ranking](runtime-performance/native-memory-recall.md); remaining write/CLI/supporting ownership stays open |
 | 17 | `scripts/agent_work_cards.py` | work-cards | Partial native CLI including explicit Codex picker, typed reads, recall, bootstrap SQL and DML; Python admission/direct compatibility/recovery retained | Exact session binding/selection and child cleanup, schema/error timing, retention/reactivation and no replay; bundled consumer without Python |
@@ -207,10 +207,10 @@ records whole-command measurements, slower paths and rejected candidates.
 | 19 | `scripts/claude_continuation_hook.py` | claude-continuation-hook | Partial native shared doc transcript scans | Session binding/checkpoints/delivery state and remaining adapter logic |
 | 20 | `scripts/claude_pretool_gate.py` | claude-pretool-gate | Partial native plain-query callback | Includes sed and rg relative inputs containing plus signs and filtered hidden rg listings. Complex and write decisions remain in Python. |
 | 21 | `scripts/claude_statusline.py` | claude-statusline | Shared native renderer on performance branch | Repeated-call latency with context/state/delivery correctness |
-| 22 | `scripts/claude_stop_gate.py` | claude-stop-gate | Partial native quiet/settled Stop | Quiet interruption of one settled active run is native. Preserve active continuation, legacy edits, indexed projects and mailbox ack |
+| 22 | `scripts/claude_stop_gate.py` | claude-stop-gate | Partial native quiet/settled Stop | Retired completed run directories and quiet interruption of one settled active run are native. Preserve active continuation, legacy edits, indexed projects and mailbox ack |
 | 23 | `scripts/codex_operator_review.py` | operator-review | Partial native resolution CLI, Python pretool request | Session, expiry, standing approval, lock contention and no replay after writes |
 | 24 | `scripts/codex_pretool_gate.py` | codex-pretool-gate | Partial native plain-query callback | Shares unit 20 file queries with Codex metadata checks. Uncertain and policy decisions retain Python. |
-| 25 | `scripts/codex_stop_gate.py` | codex-stop-gate | Partial native quiet Stop | Exact active evidence/authority handling and mailbox ack through Python |
+| 25 | `scripts/codex_stop_gate.py` | codex-stop-gate | Partial native quiet Stop | Retired completed run directories are native. Active continuation, authority handling and mailbox ack through Python |
 | 26 | `scripts/project-discover.py` | project-discover | Partial native traversal/facts/root lookup; Python compatibility retained | Same formats/ranking/bounds/symlinks; native-only supported CLI |
 | 27 | `scripts/setup-agent-hooks.py` | setup-agent-hooks | Partial native | Owned operator work; preserve effect boundaries during native conversion |
 | 28 | `scripts/workflow.py` | workflow | Python candidate | Behavior, failure/recovery and rollback; reuse existing performance evidence |
@@ -271,7 +271,7 @@ evidence is reused; no per-unit profiling prerequisite is imposed.
 | 71 | `scripts/agent_lab_worker.py` | worker; direct Python CLI | Partial native | Open, reuse, send to and observe visible worker terminals through the existing app boundary. |
 | 72 | `scripts/claude_pretool_scope_firewall.py` | claude-pretool-scope-firewall; direct Python CLI | Partial native | Rust checks standalone paths, scopes and Bash commands. Shared pretool callbacks reuse proven allows and replay integrated denials for ordered policy and recording. |
 
-| 73 | `scripts/claude_prompt_hook.py` | claude-prompt-hook; direct Python CLI | Partial native | Compose advisory routing and session mailbox delivery while preserving their independent behavior. |
+| 73 | `scripts/claude_prompt_hook.py` | claude-prompt-hook; direct Python CLI | Partial native | Rust handles bounded multi-project history and initial or changed triage receipts with quiet mailboxes. Python retains follow-up hints and nonempty delivery. |
 | 74 | `scripts/muse_hook_adapter.py` | muse-hook; direct Python CLI | Partial native | Translate Muse lifecycle events and deliver them to the shared Moru hooks. |
 | 75 | `scripts/agent_shell_run.py` | Direct shell-run CLI; private native supervisor | Partial native | Rust supervises supported shell runs and publishes phases. Python retains CLI setup, compatibility, and notification. |
 | 76 | `scripts/agent_sub_run_preflight.py` | Direct HQ sub-run preflight CLI | Python retained | Prepare session-bound Moru evidence before launching an HQ sub-run. |

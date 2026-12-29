@@ -1135,13 +1135,42 @@ def _still_unpublished(work: Path, ref: str | None, status: dict[str, Any]) -> b
     return bool(leftovers) and not _leftovers_match(work, ref, leftovers)
 
 
+def _retirement_hold(work, *, landed):
+    from agent_repository_checkouts import checkout_removal_hazard
+
+    reason = checkout_removal_hazard(work, count_changes=False)
+    if not landed or reason != "it holds an unsettled Moru run (failed)":
+        return reason
+    from agent_run_owner import owner_death_is_proven
+    from agent_run_registry import registry_path
+    from agent_run_states import SETTLED_RUN_STATES
+
+    path = registry_path(work)
+    registry = _read(path) or {}
+    rows = registry.get("runs")
+    if path.resolve() != path or not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+        return reason
+    stale = [row for row in rows if row.get("state") not in SETTLED_RUN_STATES]
+    if not stale or any(row.get("state") != "failed" or row.get("hq_run_id") is not None
+                        or row.get("claim_owner") is not None or not owner_death_is_proven(row.get("owner"))
+                        for row in stale):
+        return reason
+    # Reuse the ordinary clean + origin ancestry check, including delivery holds.
+    hold = checkout_removal_hazard(work)
+    return hold if _read(path) == registry else reason
+
+
+def hq_landed_hold(work):
+    """Control uses the same stale-run rules after it has verified a local landing."""
+    return _retirement_hold(work, landed=True)
+
+
 def _retire_landed_checkout(root: Path, work: Path, branch: str, base: str, patch: bytes,
                             *, owner: tuple[Path, str], receipt_current: Callable[[], bool] | None = None) -> bool:
     """Retain unmerged commits and live work. Only undo the exact transferred patch, or drop changes whose content
     the integration branch already has."""
     try:
         from agent_checkout_archive import archive_checkout_evidence
-        from agent_repository_checkouts import checkout_removal_hazard
         from agent_checkout_retirement import inspect_checkout, record_removal_attempt
     except ImportError:
         return False
@@ -1153,7 +1182,7 @@ def _retire_landed_checkout(root: Path, work: Path, branch: str, base: str, patc
     if (not found
             or (release and not local_release_is_integrated(root, branch, base))
             or _git(work, "rev-parse", "HEAD").decode().strip() != base
-            or checkout_removal_hazard(work, count_changes=False)):
+            or _retirement_hold(work, landed=allow_local and not release)):
         return False
     if (inspect_checkout(root, work, branch, _git) != "attached"
             or _git(work, "status", "--porcelain", "-z", "--", ".moru")
@@ -1182,7 +1211,7 @@ def _retire_landed_checkout(root: Path, work: Path, branch: str, base: str, patc
         return False
     if receipt_current is not None and not receipt_current():
         return False
-    if checkout_removal_hazard(work, count_changes=False):
+    if _retirement_hold(work, landed=allow_local and not release):
         return False
     archive = archive_checkout_evidence(root, work, _git)
     if archive:
@@ -1451,6 +1480,41 @@ def _retire_replaced_draft(project, root, work, branch, head, record, stopped, c
     return removed, {"replacement": proof, **({} if removed else {"kept": "checkout or branch remains"})}
 
 
+def reconcile_landed_delivery(project, run_id, work, branch, tip):
+    """Observe local delivery only for the exact completed, landed HQ chain."""
+    from agent_hq_local_delivery import observe_attempt
+    from agent_checkout_usage import checkout_busy
+
+    chain, record = _checkout_receipt(project, run_id)
+    if (not record or record.get("workDir") != str(work) or record.get("branch") != branch
+            or _checkout_keep_reason(project, run_id)):
+        return
+    target = _checkout_target(project, record)
+    attempts = [_read(_history_path(project, f"runs/{key}/status.json")) or {} for key in chain]
+    latest = attempts[-1]
+    inbox = latest.get("inboxId")
+    if (not isinstance(inbox, str) or not _id_or_none(inbox) or latest.get("state") != "done" or latest.get("closeout") != "finished"
+            or latest.get("verifiedTip") != tip or latest.get("continuedBy")
+            or not _hq_checkout_matches(target, work, branch, record)):
+        return
+    done = _read(_hq(project) / "lead-inbox" / f"{inbox}.done.json") or {}
+    if (done.get("schema") != 1 or done.get("id") != inbox or done.get("state") != "done"
+            or not isinstance(done.get("deliveries"), list)
+            or not any(isinstance(row, dict) and row.get("runId") == chain[-1]
+                       and row.get("state") == "main-integrated" and row.get("reviewedSha") == tip
+                       and row.get("targetRepo") == str(target) for row in done["deliveries"])):
+        return
+    if (_git(work, "rev-parse", "HEAD").decode().strip() != tip or checkout_busy(work)
+            or _git(work, "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none")):
+        return
+    _git(target, "--no-replace-objects", "merge-base", "--is-ancestor", tip, "refs/heads/main")
+    for key, attempt in zip(chain, attempts):
+        if (attempt.get("runId") == key and attempt.get("inboxId") == inbox
+                and attempt.get("origin") == "lead_sub" and attempt.get("workDir") == str(work)
+                and attempt.get("state") in ("done", "failed")):
+            observe_attempt(work, branch, attempt, _read)
+
+
 def retire_finished_checkout(project: Path, run_id: str, *, inspect_only: bool = False,
                              replacement_commit: str | None = None) -> dict[str, Any]:
     """Retire only integrated, inactive checkouts. Dirty stopped drafts require a verified replacement."""
@@ -1504,18 +1568,23 @@ def retire_finished_checkout(project: Path, run_id: str, *, inspect_only: bool =
         proof = automatic_retirement_proof(target_root, head, ref, branch, allow_local=True)
         if not proof or (proof[0] != ref and _checkout_leftovers(work_dir, renames=False)):
             return kept(UNMERGED_CHECKOUT)
-        from agent_repository_checkouts import checkout_removal_hazard
-        reason = checkout_removal_hazard(work_dir, count_changes=False)
+        reason = _retirement_hold(work_dir, landed=not release and not inspect_only)
+        if (not inspect_only and not release and reason.startswith("it retains unobserved delivery (")
+                and receipt_current()):
+            reconcile_landed_delivery(project, run_id, work_dir, branch, head)
+            reason = _retirement_hold(work_dir, landed=True)
         if reason and not inspect_only:
             if not _abandon_empty_checkout_runs(work_dir, branch, head, chain):
                 return kept(reason)
+        refusal = _UNPROVEN_CHANGES
         if (not release and status.get("state") in ("stopped", "superseded")
                 and _checkout_leftovers(work_dir)):
             removed, details = _retire_replaced_draft(
                 project, target_root, work_dir, branch, head, record, status, replacement_commit,
                 inspect_only=inspect_only, receipt_current=receipt_current)
-            if removed or inspect_only:
+            if removed or inspect_only or replacement_commit is not None:
                 return {"runId": run_id, "worktreeRemoved": removed, **details}
+            refusal = details.get("kept") or refusal
         if inspect_only:
             return kept(reason or "retirement deferred")
         from agent_aux_worktrees import nested_retention_reason
@@ -1533,11 +1602,9 @@ def retire_finished_checkout(project: Path, run_id: str, *, inspect_only: bool =
             archive = None if release else settle_draft(
                 project, target_root, work_dir, head, ref, status, chain=ordered_chain)
             if not archive:
-                return kept(_UNPROVEN_CHANGES)
-            removed = _retire_landed_checkout(
-                target_root, work_dir, branch, head, b"", owner=(project, ordered_chain[-1]), receipt_current=receipt_current)
-            return {"runId": run_id, "worktreeRemoved": removed, "archivedDraft": archive.name,
-                    **({} if removed else {"kept": "draft archived; checkout removal deferred"})}
+                return kept(refusal)
+            # Removal repeats the slow activity checks. A caller's time limit could interrupt both halves in one pass.
+            return {**kept("draft archived; checkout removal deferred"), "archivedDraft": archive.name}
         return {"runId": run_id, "worktreeRemoved": removed, **({} if removed else {"kept": "dirty, locked or holds unmerged work"})}
     except _OutsideLeaderProject:
         return kept("checkout verification failed: outside the leader project. "

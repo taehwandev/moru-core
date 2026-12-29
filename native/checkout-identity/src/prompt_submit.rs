@@ -77,38 +77,117 @@ fn no_rejection(data: &Value, session: &str) -> Option<()> {
 #[path = "prompt_questions.rs"]
 mod questions;
 
-fn route_record(project: &Path) -> Option<Value> {
+const ROUTE: &str = ".moru/cache/advisory-route.json";
+
+fn route_record(project: &Path) -> Option<Vec<Value>> {
     if env::current_dir().ok()? != project || env::var_os("MORU_LEAD_GUIDANCE_BY_ADAPTER").is_some()
     {
         return None;
     }
-    let path = project.join(".moru/cache/advisory-route.json");
+    let path = project.join(ROUTE);
     State::safe_path(project, &path)?;
-    let record: Value = serde_json::from_str(&State::read(&path, 65536)?).ok()?;
-    (record["schema_version"] == 1).then_some(record)
+    if absent(&path) && path.parent()?.is_dir() {
+        return Some(Vec::new());
+    }
+    let mut record: Value = serde_json::from_str(&State::read(&path, 65536)?).ok()?;
+    (record["schema_version"] == 1 && record.as_object()?.len() == 2).then_some(())?;
+    let rows = record["deliveries"].as_array_mut()?;
+    (rows.len() <= 32).then(|| std::mem::take(rows))
 }
 
-fn route_seen(core: &Path, project: &Path, session: &str) -> Option<String> {
-    let record = route_record(project)?;
-    let digest = Advisory::prompt_digest(core)?;
-    record["deliveries"]
-        .as_array()?
-        .iter()
-        .any(|row| row["session_id"] == session && row["digest"] == digest)
-        .then_some(digest)
+// workflow_advisory_echo uses json.dumps(sort_keys=True) and a 32-session FIFO.
+// Restrict strings to the unescaped ASCII subset shared by both serializers.
+fn receipt(mut rows: Vec<Value>, session: &str, digest: &str) -> Option<String> {
+    rows.retain(|row| row["session_id"] != session);
+    rows.push(serde_json::json!({"session_id":session, "digest":digest}));
+    let mut entries = Vec::new();
+    for row in rows.iter().skip(rows.len().saturating_sub(32)) {
+        let id = row["session_id"].as_str()?;
+        let hash = row["digest"].as_str()?;
+        if row.as_object()?.len() != 2
+            || id.is_empty()
+            || !id
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+            || hash.len() != 64
+            || !hash.bytes().all(|c| c.is_ascii_hexdigit())
+        {
+            return None;
+        }
+        entries.push(format!(r#"{{"digest": "{hash}", "session_id": "{id}"}}"#));
+    }
+    Some(format!(
+        r#"{{"deliveries": [{}], "schema_version": 1}}"#,
+        entries.join(", ")
+    ))
 }
 
-// workflow_followup_hint can visit other projects only through this index.
-fn prompt_index(project: &Path, state: &Path, session: &str) -> Option<()> {
+fn save_receipt(path: &Path, content: &str) -> io::Result<()> {
+    let temp = path.with_extension(format!("{}.tmp", std::process::id()));
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)?;
+    file.write_all(content.as_bytes())?;
+    drop(file);
+    fs::rename(temp, path)
+}
+
+// Only Claude action prompts ask workflow_followup_hint about other projects.
+// Snapshot session_projects in file order and reject ambiguous spellings.
+fn prompt_index(state: &Path, session: &str) -> Option<Vec<PathBuf>> {
     let index = state.join("claude-session-projects").join(session);
     State::safe_path(state, &index)?;
-    match fs::symlink_metadata(&index) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Some(()),
-        Ok(_) => {
-            (State::read(&index, 8192)?.trim_end_matches('\n') == project.to_str()?).then_some(())
-        }
-        _ => None,
+    if absent(&index) {
+        return Some(Vec::new());
     }
+    let raw = State::read(&index, 65536)?;
+    let mut roots = Vec::new();
+    for line in raw.split_terminator('\n') {
+        let root = Path::new(line);
+        if roots.len() >= 512
+            || !root.is_absolute()
+            || Renderer::strip(line) != line
+            || line.contains(['\u{2028}', '\u{2029}'])
+            || line.chars().any(char::is_control)
+            || line
+                .split('/')
+                .skip(1)
+                .any(|part| matches!(part, "" | "." | ".."))
+        {
+            return None;
+        }
+        if !roots.iter().any(|p| p == root) {
+            roots.push(root.to_owned());
+        }
+    }
+    Some(roots)
+}
+
+fn histories(project: &Path, state: &Path, session: &str, followup: bool) -> Option<Vec<fs::File>> {
+    let roots = prompt_index(state, session)?;
+    let mut locks = StopState::prompt_history(project, session, followup)?;
+    if followup {
+        if roots.len() > 16 {
+            return None;
+        }
+        let mut missing = Vec::new();
+        for root in roots.iter().filter(|root| *root != project) {
+            State::safe_path(Path::new("/"), root)?;
+            if absent(root) {
+                missing.push(root);
+            } else {
+                if root.canonicalize().ok()? != *root || !root.is_dir() {
+                    return None;
+                }
+                locks.extend(StopState::prompt_history(root, session, true)?);
+            }
+        }
+        if missing.iter().any(|root| !absent(root)) || prompt_index(state, session)? != roots {
+            return None;
+        }
+    }
+    Some(locks)
 }
 
 // Reject only. Never trust these reads for a native answer. After source
@@ -117,12 +196,8 @@ fn claude_candidate(project: &Path, session: &str, data: &Value) -> Option<()> {
     if let Some(name) = data.get("transcript_path") {
         transcript_path(name, session)?;
     }
-    prompt_index(project, &state_root()?, session)?;
-    route_record(project)?["deliveries"]
-        .as_array()?
-        .iter()
-        .any(|row| row["session_id"] == session)
-        .then_some(())
+    prompt_index(&state_root()?, session)?;
+    route_record(project).map(|_| ())
 }
 
 fn state_root() -> Option<PathBuf> {
@@ -253,26 +328,55 @@ impl<'a> Submission<'a> {
         let session = self.session;
         let prompt = self.prompt;
         let state = state_root()?;
-        prompt_index(project, &state, session)?;
-        let _locks = StopState::prompt_history(project, session, self.claude && !self.answer)?;
-        let notice = if self.claude {
+        let _locks = histories(project, &state, session, self.claude && !self.answer)?;
+        let mut delivery = None;
+        let mut notice = None;
+        if self.claude {
             no_rejection(self.data, session)?;
-            let digest = route_seen(core, project, session)?;
-            self.answer.then(|| format!(
-                "Moru workflow route `triage`: read-only answer_first (unchanged; digest {}). No lifecycle needed unless editing.\n",
-                &digest[..12]
-            ))
-        } else {
-            None
-        };
-        if prompt.is_empty() || self.preserve {
-            return Some(0);
+            let rows = route_record(project)?;
+            let (digest, text) = Advisory::prompt_route(core)?;
+            if self.answer {
+                notice = Some(format!(
+                    "Moru workflow route `triage`: read-only answer_first (unchanged; digest {}). No lifecycle needed unless editing.\n",
+                    &digest[..12]
+                ));
+            } else if !rows
+                .iter()
+                .any(|row| row["session_id"] == session && row["digest"] == digest)
+            {
+                delivery = Some(receipt(rows, session, &digest)?);
+                notice = Some(format!("{}\n", Renderer::strip(&text)));
+            }
         }
+        if !prompt.is_empty() && !self.preserve {
+            self.record_prompt(&state)?;
+        }
+        // No decline after recording or attempting output. The mailbox proof
+        // excludes packets, so there is no lease to acquire or acknowledge.
+        if let Some(line) = notice {
+            let mut out = io::stdout().lock();
+            if out
+                .write_all(line.as_bytes())
+                .and_then(|_| out.flush())
+                .is_err()
+            {
+                return Some(1);
+            }
+            if let Some(content) = delivery {
+                let _ = save_receipt(&project.join(ROUTE), &content);
+            }
+        }
+        Some(0)
+    }
+
+    fn record_prompt(&self, state: &Path) -> Option<()> {
+        let session = self.session;
+        let prompt = self.prompt;
         let directory = state.join("session-requests");
         let key = format!("{:x}", Sha256::digest(session.as_bytes()));
         let path = directory.join(format!("{}.json", &key[..32]));
         let temp = path.with_extension(format!("{}.tmp", std::process::id()));
-        State::safe_path(&state, &path)?;
+        State::safe_path(state, &path)?;
         if !absent(&path) {
             let old: Value = serde_json::from_str(&State::read(&path, 65536)?).ok()?;
             if old.as_object()?.len() != 2
@@ -289,11 +393,6 @@ impl<'a> Submission<'a> {
         if self.claude {
             let _ = record(&path, &temp, &quoted);
         }
-        if let Some(line) = notice {
-            let mut out = io::stdout().lock();
-            let result = out.write_all(line.as_bytes()).and_then(|_| out.flush());
-            return Some(i32::from(result.is_err()));
-        }
-        Some(0)
+        Some(())
     }
 }
