@@ -14,17 +14,6 @@ use crate::{
 use serde_json::{json, Value};
 use std::{env, ffi::OsString, path::Path, time::Instant};
 
-const WEB_GATES: [&str; 9] = [
-    "request intake",
-    "source docs",
-    "alignment brief",
-    "baseline",
-    "measure",
-    "risk review",
-    "recommendation",
-    "retrospective check",
-    "handoff",
-];
 struct Request {
     batch: bool,
     entries: Vec<(String, String)>,
@@ -151,7 +140,7 @@ impl Request {
             fields: fields.clone(),
         })
     }
-    fn output(&self) -> String {
+    fn output(&self, route: &Value, ledger: &Value) -> Option<(String, String)> {
         let first = &self.entries[0].0;
         let header = if self.batch {
             let mut h = format!(
@@ -165,23 +154,41 @@ impl Request {
         } else {
             format!("gate\n- gate evidence recorded: {first}")
         };
-        let (details, skills) = if first == "tests" {
-            ("['review hook', 'retrospective check']\n- review hook: the review hook records it; run review once after the gates before it".into(),
-             "agent_operating_skill, feature_implementation, review_and_commit, testing")
-        } else {
-            let remaining = WEB_GATES[1..]
+        let gates = route["gates"].as_array()?;
+        if self
+            .entries
+            .iter()
+            .any(|(name, _)| !gates.iter().any(|g| g == name))
+        {
+            return None;
+        }
+        let mut remaining = Vec::new();
+        for g in gates {
+            let name = g.as_str()?;
+            if !ledger["entries"]
+                .as_array()?
                 .iter()
-                .filter(|g| !self.entries.iter().any(|(n, _)| n == *g))
-                .map(|g| format!("'{g}'"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            (format!("[{remaining}]\n- Required fields for source docs: required_docs, source, takeaway\n- Required fields for alignment brief: shared_understanding, possible_differences, assumptions, checkpoint (user_visible_before_edits)"),
-             "agent_operating_skill, performance_verification, scenario_driven_testing, testing, web_performance_verification")
-        };
-        format!("SUCCESS {header}
-- Remaining route gates: {details}
-- Required fields for retrospective check: skills_checked (loaded: {skills}), outcome (no_reusable_gap|no_skill_used|reusable_gap), observation (not_needed|recorded), alignment_evidence, causal_assessment, learning_decision, memory_decision (stored|not_needed), memory_reason
-- Snapshot; finish still validates evidence/freshness.\n")
+                .any(|e| e["gate"] == name)
+                && !self.entries.iter().any(|(n, _)| n == name)
+            {
+                remaining.push(name)
+            }
+        }
+        let skills = skills(route)?.join(", ");
+        let mut details = format!("{remaining:?}").replace('"', "'");
+        for g in &remaining {
+            let hint=match *g{
+                "review hook"=>"review hook: the review hook records it; run review once after the gates before it",
+                "commit readiness"=>"commit readiness: finish derives it from the current review while reviewed bytes are unchanged; record nothing",
+                "source docs"=>"Required fields for source docs: required_docs, source, takeaway",
+                "alignment brief"=>"Required fields for alignment brief: shared_understanding, possible_differences, assumptions, checkpoint (user_visible_before_edits)",
+                "retrospective check"=>&format!("Required fields for retrospective check: skills_checked (loaded: {skills}), outcome (no_reusable_gap|no_skill_used|reusable_gap), observation (not_needed|recorded), alignment_evidence, causal_assessment, learning_decision, memory_decision (stored|not_needed), memory_reason"),
+                "baseline"|"measure"|"risk review"|"recommendation"|"handoff"=>continue,
+                _=>return None,
+            };
+            details.push_str(&format!("\n- {hint}"));
+        }
+        Some((format!("SUCCESS {header}\n- Remaining route gates: {details}\n- Snapshot; finish still validates evidence/freshness.\n"),remaining.first().copied().unwrap_or("finish").into()))
     }
 }
 
@@ -205,4 +212,22 @@ pub(crate) fn run(launcher: &OsString, args: &[OsString]) -> Option<i32> {
     let request = Request::parse(args, &project, &root, &path)?;
     let prepared = state::Transaction::prepare(&project, &root, &path, &id, &request)?;
     Some(prepared.commit(request, start))
+}
+
+fn skills(route: &Value) -> Option<Vec<String>> {
+    let mut ids = std::collections::BTreeSet::new();
+    for path in route["required_docs"].as_array()? {
+        let mut parts = path.as_str()?.split('/');
+        if parts.any(|p| matches!(p, "skills" | "llm-skills")) {
+            let id = parts.next()?;
+            if !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+            {
+                return None;
+            }
+            ids.insert(id.to_ascii_lowercase().replace('-', "_"));
+        }
+    }
+    (!ids.is_empty()).then(|| ids.into_iter().collect())
 }

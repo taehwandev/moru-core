@@ -41,28 +41,19 @@ impl Binding {
 }
 fn documents(p: &Value, root: &Path) -> Option<String> {
     let docs = &p["execution_snapshot"]["required_docs"];
-    let expected: &[&str] = if p["route"]["command"] == "feature" {
-        &[
-            "common/skills/agent-operating-skill/SKILL.md",
-            "workflows/skills/feature-implementation/references/current-guidance.md",
-            "common/skills/testing/references/final-check.md",
-            "workflows/skills/review-and-commit/SKILL.md",
-        ]
-    } else {
-        &[
-            "common/skills/agent-operating-skill/SKILL.md",
-            "common/skills/performance-verification/SKILL.md",
-            "common/skills/performance-verification/references/current-guidance.md",
-            "common/skills/web-performance-verification/SKILL.md",
-            "common/skills/web-performance-verification/references/current-guidance.md",
-            "common/skills/testing/SKILL.md",
-            "common/skills/scenario-driven-testing/references/current-guidance.md",
-        ]
-    };
-    if p["route"]["required_docs"] != json!(expected) || docs.as_array()?.len() != expected.len() {
+    let expected = p["route"]["required_docs"].as_array()?;
+    if expected.is_empty() || docs.as_array()?.len() != expected.len() {
         return None;
     }
-    for (i, name) in expected.iter().enumerate() {
+    for (i, item) in expected.iter().enumerate() {
+        let name = item.as_str()?;
+        if !Path::new(name)
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
+            || root.join(name).canonicalize().ok()? != root.join(name)
+        {
+            return None;
+        }
         let text = Binding::read(&root.join(name))?;
         if docs[i] != json!({"path":name,"sha256":hash(&text),"size_bytes":text.len()}) {
             return None;
@@ -80,11 +71,6 @@ fn capture(path: &Path) -> Option<Value> {
         return None;
     }
     let tree = Git::capture_committed(path)?;
-    let verified =
-        Git::capture(&json!({"path":path,"max_files":5000,"max_bytes":268435456,"strong":false}))?;
-    if verified["signature"] != tree["signature"] {
-        return None;
-    }
     Some(
         json!({"head":head,"worktree_fingerprint":tree["fingerprint"],"worktree_signature":tree["signature"]}),
     )
@@ -102,7 +88,7 @@ impl Binding {
     }
 }
 pub(super) struct Binding {
-    pub feature: bool,
+    pub route: Value,
     pub session: Value,
     pub digest: String,
     pub refresh: bool,
@@ -124,16 +110,11 @@ impl Binding {
         let session = json!({"runtime":"codex","session_id":id});
         let class = &p["route"]["request_classification"];
         let envelope = &class["intent_envelope"];
-        let feature = match p["route"]["command"].as_str()? {
-            "feature"
-                if p["route"]["gates"]
-                    == json!(["tests", "review hook", "retrospective check"]) =>
-            {
-                true
-            }
-            "webperf" if p["route"]["gates"] == json!(super::WEB_GATES) => false,
-            _ => return None,
-        };
+        let generation = run["resume_generation"].as_u64()?;
+        let mut session = session;
+        if generation != 0 || p["runtime_session"].get("resume_generation").is_some() {
+            session["resume_generation"] = json!(generation);
+        }
         if rid.len() != 32
             || !rid.bytes().all(|b| b.is_ascii_hexdigit())
             || relative != format!(".moru/runs/{rid}/preflight.json")
@@ -142,13 +123,13 @@ impl Binding {
             || p["agent_run_id"] != rid
             || p["runtime_session"] != session
             || p["work"] != json!({"schema_version":1,"id":rid,"previous_action":""})
-            || p["execution_mode"] != json!({"read_only":false})
+            || p["execution_mode"]["read_only"].as_bool().is_none()
             || class["grill_me"] != false
             || envelope["schema_valid"] != true
             || envelope["failures"] != json!([])
             || !matches!(
                 envelope["effective_effect"].as_str()?,
-                "local_write" | "git_write"
+                "local_write" | "git_write" | "external_write" | "destructive" | "read"
             )
             || p["route"]["blocking"] != json!([])
             || p["route"]["missing"] != json!([])
@@ -158,7 +139,6 @@ impl Binding {
             || run["project_id"] != hash(project.to_str()?)
             || run["evidence_key"] != hash(relative)
             || run["evidence_name"] != "preflight.json"
-            || run["resume_generation"] != 0
             || run["owner"] != current_owner()?
         {
             return None;
@@ -183,30 +163,41 @@ impl Binding {
             || ledger["preflight_evidence"] != path.to_str()?
             || ledger["route_fingerprint"] != identity["route_fingerprint"]
             || ledger["preflight_evidence_sha256"] != file
-            || ledger["entries"].as_array()?.len() != 1
+            || ledger["entries"].as_array()?.iter().any(|e| {
+                e["status"] != "SUCCESS"
+                    || e["fields"]["execution_capsule_binding"] != digest
+                    || e["gate"].as_str().is_none()
+            })
             || ledger["entries"][0]["gate"] != "request intake"
             || ledger["entries"][0]["status"] != "SUCCESS"
             || ledger["entries"][0]["fields"]["execution_capsule_binding"] != digest
             || packet["binding"]
                 != json!({"kind":"preflight_snapshot","filename":"preflight.json","binding_sha256":digest,"file_sha256":file})
             || packet["schema_version"] != 1
-            || packet["generation"] != 0
+            || packet["generation"].as_u64()? >= i64::MAX as u64
             || packet["run_id"] != rid
-            || packet["phase"] != "scoped"
+            || !matches!(packet["phase"].as_str()?, "scoped" | "acting" | "reviewing")
             || packet["work"].get("requirements").is_some()
-            || packet["checkpoint"]["first_unfinished"]
-                != (if feature { "tests" } else { "source docs" })
             || !packet["checkpoint"].get("mutation_pending")?.is_null()
             || packet["drift"]["required_docs_sha256"] != documents(&p, root)?
         {
             return None;
         }
         if packet["storage_class"] != "project_local_never_sync"
-            || packet["checkpoint"]["mutation_count"] != 0
-            || packet["checkpoint"]["initial_head"] != packet["drift"]["project"]["head"]
-            || packet["checkpoint"].get("last_completed")? != &Value::Null
-            || packet["work"]
-                != json!({"blockers":[],"changed_scope":[],"decisions":[],"inspected_scope":[],"non_goals":[],"objective":format!("{} workflow",run["command"].as_str()?),"remaining_work":[],"verification":[]})
+            || packet["checkpoint"]["mutation_count"].as_u64().is_none()
+            || packet["work"].as_object()?.len() != 8
+            || packet["work"]["objective"].as_str().is_none()
+            || [
+                "blockers",
+                "changed_scope",
+                "decisions",
+                "inspected_scope",
+                "non_goals",
+                "remaining_work",
+                "verification",
+            ]
+            .iter()
+            .any(|k| !packet["work"][k].is_array())
         {
             return None;
         }
@@ -229,7 +220,7 @@ impl Binding {
             return None;
         }
         Some(Self {
-            feature,
+            route: p["route"].clone(),
             session,
             digest,
             refresh: age >= 60_000_000,

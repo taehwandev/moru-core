@@ -27,6 +27,8 @@ pub(super) struct Transaction {
     ledger: String,
     packet: Value,
     timings: File,
+    output: String,
+    next: String,
 }
 
 fn pretty(mut v: Value) -> Option<String> {
@@ -75,6 +77,14 @@ impl Transaction {
                     | "gate-evidence.json"
                     | "continuation.json"
                     | "timings.jsonl"
+                    | "compaction-user-words.json"
+                    | "required-docs-delivered.json"
+                    | "required-docs-delivered.json.lock"
+                    | "required-docs-payload-hash.json"
+                    | "sub-run-binding.json"
+                    | "sub-run-owner.claim"
+                    | "sub-run-rebind.claim"
+                    | ".sub-run-owner.claim.lock"
                     | ".checkpoint-transaction.lock"
                     | ".gate-evidence.json.lock"
             ) || !item.file_type().ok()?.is_file()
@@ -86,7 +96,7 @@ impl Transaction {
         let preflight = Binding::read(path)?;
         let current = Binding::read(&state.join("run-registry.json"))?;
         let mut registry: Value = serde_json::from_str(&current).ok()?;
-        if registry["schema_version"] != 1 || registry["runs"].as_array()?.len() != 1 {
+        if registry["schema_version"] != 1 {
             return None;
         }
         let original = Binding::read(&folder.join("gate-evidence.json"))?;
@@ -99,18 +109,25 @@ impl Transaction {
         {
             return None;
         }
-        let run = &mut registry["runs"][0];
-        let b = Binding::verify(project, root, path, id, run, &ledger, &packet)?;
-        let drift = Binding::drift(project, root, &packet["drift"]["required_docs_sha256"])?;
-        if drift != packet["drift"]
-            || preflight != Binding::read(path)?
-            || (b.feature
-                && drift["project"]["worktree_signature"]
-                    != "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
-        {
+        let rid = folder.file_name()?.to_str()?;
+        let mut matches = registry["runs"]
+            .as_array_mut()?
+            .iter_mut()
+            .filter(|r| r["run_id"] == rid);
+        let run = matches.next()?;
+        if matches.next().is_some() {
             return None;
         }
-        if b.feature != (req.entries[0].0 == "tests") {
+        let b = Binding::verify(project, root, path, id, run, &ledger, &packet)?;
+        let drift = Binding::drift(project, root, &packet["drift"]["required_docs_sha256"])?;
+        if preflight != Binding::read(path)? {
+            return None;
+        }
+        let (output, next) = req.output(&b.route, &ledger)?;
+        if output.contains("review hook:")
+            && drift["project"]["worktree_signature"]
+                != "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        {
             return None;
         }
         let mut states = json!({});
@@ -123,12 +140,19 @@ impl Transaction {
         for (name, evidence) in &req.entries {
             let mut entry = json!({"created_at":Binding::now()?,"gate":name,"status":"SUCCESS","source":"manual",
               "evidence":evidence,"fields":fields});
-            if b.feature {
+            if name == "tests" {
                 entry["reuse_snapshot"] = json!({"schema_version":1,"project":project,"rules":root,"session":b.session,"states":states});
             }
             ledger["entries"].as_array_mut()?.push(entry);
         }
         let registry = if b.refresh {
+            if pretty(registry.clone())? != current {
+                return None;
+            }
+            let run = registry["runs"]
+                .as_array_mut()?
+                .iter_mut()
+                .find(|r| r["run_id"] == rid)?;
             run["updated_at"] = json!(Binding::now()?);
             Some(pretty(registry)?)
         } else {
@@ -139,6 +163,8 @@ impl Transaction {
         drop(probe);
         let expected_registry = registry.clone().unwrap_or(current);
         Some(Self {
+            output,
+            next,
             expected_registry,
             original,
             preflight,
@@ -214,7 +240,7 @@ impl Transaction {
         replace(&self.dir, "gate-evidence.json", &self.ledger)?;
         self.locks.clear();
         let mut out = io::stdout().lock();
-        out.write_all(req.output().as_bytes())?;
+        out.write_all(self.output.as_bytes())?;
         self.locks.push(
             State::lock(&self.folder.join(".checkpoint-transaction.lock"))
                 .ok_or(io::ErrorKind::WouldBlock)?,
@@ -227,11 +253,14 @@ impl Transaction {
         .ok_or(io::ErrorKind::InvalidData)?;
         self.reclaim(true)?;
         self.packet["drift"] = drift;
-        self.packet["generation"] = json!(1);
+        self.packet["generation"] = json!(
+            self.packet["generation"]
+                .as_u64()
+                .ok_or(io::ErrorKind::InvalidData)?
+                + 1
+        );
         self.packet["updated_at"] = json!(Binding::now().ok_or(io::ErrorKind::InvalidData)?);
-        if req.entries[0].0 == "tests" {
-            self.packet["checkpoint"]["first_unfinished"] = json!("review hook");
-        }
+        self.packet["checkpoint"]["first_unfinished"] = json!(self.next);
         if !req.batch {
             self.packet["checkpoint"]["last_completed"] = json!(req.entries[0].0);
         }

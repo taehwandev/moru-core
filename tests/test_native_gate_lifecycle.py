@@ -122,6 +122,47 @@ class NativeGate(unittest.TestCase):
         registry = json.loads((self.state / "run-registry.json").read_text())
         self.assertEqual("completed", registry["runs"][0]["state"])
 
+    def compare(self, args):
+        frozen = self.project.parent / "frozen"
+        shutil.copytree(self.state, frozen)
+        expected = self.reference(args)
+        before = self.snapshot(True)
+        shutil.rmtree(self.state)
+        shutil.copytree(frozen, self.state)
+        shutil.rmtree(frozen)
+        actual = self.native(args)
+        self.assertEqual((expected.returncode, expected.stdout, expected.stderr),
+                         (actual.returncode, actual.stdout, actual.stderr))
+        self.assertEqual(before.keys(), self.snapshot(True).keys())
+        for name, data in self.snapshot(True).items():
+            self.assertEqual(before[name], data, str(name))
+
+    def test_effects(self):
+        for effect in ("read", "external_write", "destructive", "git_write"):
+            self.restore()
+            path = self.run_dir / "preflight.json"
+            old = hashlib.sha256(path.read_bytes()).hexdigest()
+            data = json.loads(path.read_bytes())
+            data["execution_mode"]["read_only"] = effect == "read"
+            data["route"]["request_classification"]["intent_envelope"]["effective_effect"] = effect
+            raw = json.dumps(data).encode()
+            path.write_bytes(raw)
+            for name in ("gate-evidence.json", "continuation.json"):
+                dep = self.run_dir / name
+                dep.write_text(dep.read_text().replace(old, hashlib.sha256(raw).hexdigest()))
+            self.compare(GATE)
+            self.assertEqual(path.read_bytes(), raw)
+
+    def test_existing(self):
+        registry = self.state / "run-registry.json"
+        data = json.loads(registry.read_bytes())
+        prior = dict(data["runs"][0], run_id="b"*32, evidence_key="d"*64, state="completed")
+        data["runs"].insert(0, prior)
+        registry.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
+        self.reference(GATE)
+        self.compare(BATCH)
+        self.assertEqual(json.loads(registry.read_bytes())["runs"][0], prior)
+
     def test_plain(self):
         text = "Measured the parser baseline over 30 local samples"
         first = {"gate": "baseline", "status": "SUCCESS", "evidence": text}
@@ -159,7 +200,7 @@ class NativeGate(unittest.TestCase):
         self.declined(GATE, CODEX_THREAD_ID="foreign")
         self.declined(BATCH, MORU_PARENT_EVIDENCE_READONLY="1")
         for filename, keys, value in [
-            ("preflight.json", ["execution_mode", "read_only"], True),
+            ("preflight.json", ["execution_mode", "read_only"], "invalid"),
             ("continuation.json", ["work", "requirements"], []),
             ("gate-evidence.json", ["preflight_evidence_sha256"], "0" * 64),
             ("run-registry.json", ["runs", 0, "owner", "pid"], 99999999),
@@ -174,7 +215,7 @@ class NativeGate(unittest.TestCase):
             target[keys[-1]] = value
             path.write_text(json.dumps(data, sort_keys=True, separators=(",", ":")))
             if filename == "preflight.json":
-                # Keep both dependent bindings valid so only the read-only guard can reject it.
+                # Keep both dependent bindings valid so only the invalid mode guard can reject it.
                 digest = hashlib.sha256(path.read_bytes()).hexdigest()
                 ledger = self.run_dir / "gate-evidence.json"
                 packet = self.run_dir / "continuation.json"
