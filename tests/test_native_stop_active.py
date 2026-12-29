@@ -118,7 +118,11 @@ class ActiveStopTests(unittest.TestCase):
             self.start_run(runtime)
             old = self.add_retired_run()
             self.assert_interrupted()
-            self.assert_replays(dict(self.payload, session_id="other"))
+            before = snapshot(self.base, self.project)
+            for backend in ("python", "auto"):
+                self.assertEqual(SILENT, self.call(backend, trapped=backend == "auto",
+                                                   data=dict(self.payload, session_id="other")))
+                self.assertEqual(before, snapshot(self.base, self.project))
             old.parent.symlink_to("absent")
             self.assert_replays()
             old.parent.unlink()
@@ -136,6 +140,8 @@ class ActiveStopTests(unittest.TestCase):
                  "os.execv(sys.argv[1], sys.argv[1:])")
         for runtime in RUNTIMES:
             self.start_run(runtime)
+            from test_native_stop_history import historical
+            historical(self, "running", active_run=True)
             self.add_retired_run()
             self.assertGreater(self.registry.stat().st_size, 256)
             before = snapshot(self.base, self.project)
@@ -233,7 +239,7 @@ class ActiveStopTests(unittest.TestCase):
                 self.assertEqual(self.call("python", data=data), self.call(data=data))
                 self.assertEqual(before, snapshot(self.base, self.project))
             for data in (dict(self.payload, approval_pending=True),
-                         dict(self.payload, user_interrupted=True), dict(self.payload, session_id="other")):
+                         dict(self.payload, user_interrupted=True), dict(self.payload, session_id="")):
                 self.assert_replays(data)
             original = self.registry.read_bytes()
             registry = json.loads(original)

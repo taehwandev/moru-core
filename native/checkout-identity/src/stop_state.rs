@@ -19,6 +19,7 @@ pub(crate) struct StopState {
     // Absence is distinct from an empty registry. Even another quiet ledger
     // cannot replace the one we observed before the mailbox and source checks.
     observed: Option<String>,
+    selected: Option<Value>,
 }
 
 struct Claim {
@@ -72,8 +73,9 @@ impl StopState {
     ) -> Option<Self> {
         let observed = registry_text(root)?;
         let registry = read_registry(observed.as_deref())?;
+        let mut claim = None;
         if allow_running {
-            check_history(root, &registry, identity?, true, &mut None)?;
+            check_history(root, &registry, identity?, true, &mut claim)?;
             // Reject peer debt before the source scan. Without HEAD the
             // checkout candidate already required an empty peer directory.
             let git = root.join(".git");
@@ -92,7 +94,10 @@ impl StopState {
                 }
             }
         }
-        Some(Self { observed })
+        Some(Self {
+            observed,
+            selected: claim.map(|c| c.packet["run_id"].clone()),
+        })
     }
 
     // Reject unsupported layouts before the source scan and Git identity lookup.
@@ -142,6 +147,12 @@ impl StopState {
         let registry = read_registry(raw.as_deref())?;
         let mut claim = None;
         check_history(root, &registry, (runtime, session), false, &mut claim)?;
+        // Rebinding can replace the preflight without changing the registry.
+        if preliminary.is_some_and(|first| {
+            first.selected.as_ref() != claim.as_ref().map(|c| &c.packet["run_id"])
+        }) {
+            return None;
+        }
         // A newly registered checkout or a newly created registry can add debt.
         (peers == Checkouts::registered(root)?).then_some((locks, registry, claim))
     }
@@ -289,10 +300,7 @@ impl StopState {
         for root in roots {
             let first = (root == project).then_some(self);
             let (_locks, registry, claim) = Self::locked_history(&root, runtime, session, first)?;
-            let running = registry["runs"]
-                .as_array()?
-                .iter()
-                .any(|run| run["state"] == "running");
+            let running = claim.is_some();
             // Claude suppresses a second legacy reminder. Still validate the
             // markers before applying this exception and check every root.
             if (runtime == "claude" || running)
@@ -345,7 +353,6 @@ fn check_history(
     let mut ids = std::collections::HashSet::new();
     let mut primary = Vec::new();
     let mut retained = Vec::new();
-    let mut running = false;
     for row in rows {
         // Python selects the latest binding *before* filtering by state.
         // Decline collisions even when one of the records would be ignored.
@@ -356,14 +363,7 @@ fn check_history(
             // Neither active resolution, completed_session_evidence nor
             // _matches visits these states. They need no owner inference.
             "cancelled" | "failed" | "reconcile_required" => {}
-            "running" => {
-                if preview && running {
-                    return None;
-                }
-                running = true;
-                primary.push(row);
-            }
-            "completed" | "paused" | "resuming" => primary.push(row),
+            "running" | "completed" | "paused" | "resuming" => primary.push(row),
             "interrupted" | "blocked" => retained.push(row),
             _ => return None,
         }
@@ -374,9 +374,6 @@ fn check_history(
     // source scan. Only the locked pass can admit or interrupt a run.
     for row in primary {
         quiet_claim(root, row, identity.0, identity.1, &mut remaining, claim)?;
-        if preview && row["state"] == "running" && claim.is_none() {
-            return None;
-        }
     }
     for row in retained {
         if preview {
@@ -472,7 +469,25 @@ fn quiet_claim(
     };
     let evidence: Value = serde_json::from_str(&raw).ok()?;
     let bound = evidence.get("runtime_session")?;
-    if !matches!(run["state"].as_str()?, "running" | "completed") {
+    let running = run["state"] == "running";
+    if running {
+        // A process owner only breaks ties among matching sessions in Python.
+        // Never infer foreign ownership from a dead PID or a missing stamp.
+        run["started_at"].as_str()?;
+        run["updated_at"].as_str()?;
+        run["owner"].as_object()?;
+        if evidence
+            .get("agent_run_id")
+            .is_some_and(|value| value != id)
+        {
+            return None;
+        }
+    }
+    let own = bound["session_id"].as_str()? == session && bound["runtime"] == runtime;
+    // A scoped interruption is no longer active. _matches returns handled
+    // without writing for this state. Keep all other local history conservative.
+    let scoped = run["state"] == "interrupted" && own;
+    if run["state"] != "completed" && !(running && own) && !scoped {
         return RetainedPacket::read(path.parent()?, id)?.require_foreign(
             root,
             &path,
@@ -498,7 +513,7 @@ fn quiet_claim(
         || evidence["route"]["lifecycle_version"].as_u64()? != 2
         || run["resume_generation"].as_u64()? != generation
         || !missing(&path.with_file_name("pending-publication.json"))?
-        || !missing(&path.with_file_name("publication.json"))?
+        || !publication_quiet(root, &path, run["state"] == "completed")?
     {
         return None;
     }
@@ -510,7 +525,14 @@ fn quiet_claim(
     let packet_text = State::read(&checkpoint, 24 * 1024)?;
     let packet: Value = serde_json::from_str(&packet_text).ok()?;
     settled_packet(&packet, id, &raw, run["state"] == "completed")?;
-    if run["state"] == "running" {
+    if scoped {
+        (packet["phase"] == "scoped").then_some(())?;
+        RetainedPacket::read(path.parent()?, id)?;
+    }
+    if running {
+        if claim.is_some() {
+            return None;
+        }
         *claim = Some(Claim {
             raw,
             evidence,
@@ -519,6 +541,28 @@ fn quiet_claim(
         });
     }
     Some(())
+}
+
+// _pending_checkout_reason can still notify after local integration without
+// pending debt. Only Python observes Git and writes the one-shot marker.
+fn publication_quiet(root: &Path, path: &Path, completed: bool) -> Option<bool> {
+    let receipt = path.with_file_name("publication.json");
+    if !completed {
+        return missing(&receipt);
+    }
+    if fs::symlink_metadata(root.join(".git")).ok()?.is_dir() {
+        return Some(true);
+    }
+    let marker = path.with_file_name("retirement-notified.json");
+    if !missing(&marker)? {
+        return fs::symlink_metadata(marker).ok()?.is_file().then_some(true);
+    }
+    if missing(&receipt)? {
+        return Some(true);
+    }
+    let record: Value = serde_json::from_str(&State::read(&receipt, 65536)?).ok()?;
+    let fields = record.as_object()?;
+    Some(!fields.contains_key("local_checkout") || fields.get("effect")?.as_str()? != "git_write")
 }
 
 fn settled_packet(packet: &Value, id: &str, raw: &str, completed: bool) -> Option<()> {
