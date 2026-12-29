@@ -417,10 +417,14 @@
       "id": "scripts/codex_operator_review.py",
       "inventory_id": 23,
       "kind": "primary",
-      "status": "planned",
+      "status": "partial_native",
       "entry_aliases": "operator-review",
-      "remaining": "Port the operator review CLI and permission decisions. The supporting offline trace exporter already uses Rust for bounded journal reads, validation and normalization. Verify native error and output parity and retain Python fallback for ambiguous failures and custom executables.",
-      "verification": {},
+      "remaining": "OperatorReview.request in the pretool gate remains Python. Retain Python reference and pre-write fallback for unsupported argument forms, environments and source drift. Verify Linux, transported and installed behavior. The supporting offline trace exporter already uses Rust for bounded journal reads, validation and normalization.",
+      "verification": {
+        "native_owner": "native/checkout-identity/src/operator_review.rs",
+        "behavior": "macOS ARM64 local launcher, tests/test_native_operator_review.py and tests/test_codex_operator_review.py. Compare resolve output, exit and state bytes for all four decisions with Python.",
+        "negative_authority": "Session, code, pending state, expiry, IDs, missing standing approval, Python flock contention and no replay after a partial write."
+      },
       "supporting_entrypoints": ["scripts/agent_behavior_trace.py"]
     },
     {
@@ -1163,6 +1167,7 @@
     "scripts/agent_published_checkout.py",
     "scripts/agent_retire_archives.py",
     "scripts/agent_retire_delivery.py",
+    "scripts/agent_settled_draft.py",
     "scripts/agent_sub_run_recovery.py",
     "scripts/claude_hq_lead_command.py",
     "scripts/claude_process_guard.py",
