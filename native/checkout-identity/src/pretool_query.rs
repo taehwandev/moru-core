@@ -206,6 +206,10 @@ fn log_args(mut args: &[&str], log: bool) -> bool {
         args = tail;
         match *word {
             "--" => return paths(tail),
+            "--format=" if !log && !format => {
+                format = true;
+                continue;
+            }
             "--first-parent" | "--reverse" | "--merges" | "--abbrev-commit" if log => continue,
             "--date=short" | "--date=iso" | "--date=iso-strict" | "--date=relative"
             | "--date=local" => continue,

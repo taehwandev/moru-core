@@ -100,6 +100,11 @@ impl FileQuery {
                 3
             }
             ["head" | "tail", "-n", count, ..] if context_count(count) => 3,
+            ["tail", "-n", count]
+                if stdin && count.strip_prefix('+').is_some_and(context_count) =>
+            {
+                3
+            }
             ["head" | "tail", ..] => 1,
             ["wc", "-l" | "-w" | "-c" | "-m", ..] => 2,
             ["wc", ..] => 1,
@@ -231,7 +236,18 @@ impl FileQuery {
                 }
                 // Python checks the unexpanded token. Its resolvable prefix
                 // above suffices for a reader with zero or more matches.
-                word.contains('*') || read_operand(&cwd.join(word))
+                // A literal absolute cat input cannot select an option or
+                // depend on cwd. ENOENT at the leaf is a read failure only.
+                let path = cwd.join(word);
+                word.contains('*')
+                    || read_operand(&path)
+                    || (self.tokens[0] == "cat"
+                        && Path::new(word).is_absolute()
+                        && Self::literal_path(word)
+                        && path
+                            .symlink_metadata()
+                            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+                        && path.parent().is_some_and(Path::is_dir))
             })
     }
 }
@@ -414,7 +430,7 @@ fn reader_operands(words: &[&str]) -> Option<usize> {
         {
             Some(end)
         }
-        ["ps", "-axo" | "-eo" | "-o", columns]
+        ["ps", "-axo" | "-eo" | "-o" | "-Ao", columns]
         | ["ps", "-ax", "-o", columns]
         | ["ps", "-axo", columns, "-r" | "-m"]
         | ["ps", "-ww", "-axo", columns]

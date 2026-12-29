@@ -32,6 +32,9 @@ pub(crate) fn read_sequence(command: &str, cwd: &Path) -> Option<&'static str> {
             rest = tail;
             continue;
         }
+        // A failed leading cd can skip the whole && pipeline, then
+        // resume at an alternative or the next independent command.
+        check_origin |= first == Some("cd") && matches!(previous, ";" | "||" | "\n" | "#");
         if part.trim_start_matches([' ', '\t']).starts_with("for ") {
             if first.is_none() || check_origin || previous == "|" || separator != ";" || index > 27
             {
@@ -54,10 +57,9 @@ pub(crate) fn read_sequence(command: &str, cwd: &Path) -> Option<&'static str> {
             }
         }
         let program = if first.is_none() && part.split_ascii_whitespace().next() == Some("cd") {
-            // Only && normalizes Python's cwd. After a bare absolute cd
-            // followed by ; the shell may still be in the original cwd.
-            check_origin =
-                separator == ";" && part.trim_start_matches([' ', '\t']).starts_with("cd /");
+            // Only && normalizes Python's cwd. A failed cd followed by ;
+            // leaves the shell at the origin. Keep this form literal.
+            check_origin = separator == ";" && !part.contains(['\'', '"']);
             if (!check_origin && !matches!(separator, "&&" | "")) || !unshadowed(cwd, "cd") {
                 return None;
             }
@@ -170,8 +172,48 @@ fn cd_target(part: &str, cwd: &Path) -> Option<PathBuf> {
     {
         return None;
     }
-    let path = cwd.join(path).canonicalize().ok()?;
-    path.is_dir().then_some(path)
+    let target = cwd.join(path);
+    let physical = target.canonicalize().ok()?;
+    if !physical.is_dir() || physical != target || cwd.canonicalize().ok()? != cwd {
+        return None;
+    }
+    // Do not cross into another checkout, including nested worktrees.
+    // A symlink or unreadable marker is also insufficient proof.
+    let markers = [
+        ".git",
+        ".moru",
+        ".agents",
+        "AGENTS.md",
+        "CLAUDE.md",
+        "CODEX.md",
+    ];
+    let unmarked = |dir: &Path| {
+        markers.iter().all(|marker| {
+            dir.join(marker)
+                .symlink_metadata()
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        })
+    };
+    // An absolute cd can override a transcript workdir in a sibling
+    // directory. Require a shared Git root before leaving the workdir.
+    let mut base = cwd;
+    if !target.starts_with(base) {
+        while unmarked(base) {
+            base = base.parent()?;
+        }
+        let git = base.join(".git").symlink_metadata().ok()?;
+        if !git.is_dir() && !git.is_file() {
+            return None;
+        }
+    }
+    let mut directory = base.to_owned();
+    for component in target.strip_prefix(base).ok()?.components() {
+        directory.push(component);
+        if directory.symlink_metadata().ok()?.is_symlink() || !unmarked(&directory) {
+            return None;
+        }
+    }
+    Some(physical)
 }
 
 fn read_stage(part: &str, cwd: &Path, piped: bool, comment: bool) -> Option<&'static str> {
@@ -329,4 +371,34 @@ fn split_stage(command: &str) -> Option<(&str, &str, &str)> {
         return Some((&command[..index], separator, rest));
     }
     Some((command, "", ""))
+}
+
+// Only positive proofs need the oracle. Every other input goes to that
+// same Python gate in production.
+#[test]
+#[ignore = "explicit seeded Python differential"]
+fn seeded_compound_implication() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Command, Stdio};
+    let script =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/native_pretool_compounds.py");
+    let mut child = Command::new("python3")
+        .args(["-B", "-I"])
+        .arg(script)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let cwd = PathBuf::from(lines.next().unwrap().unwrap());
+    let mut admitted = Vec::new();
+    for i in 0..100_000 {
+        let command: String = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+        if read_sequence(&command, &cwd).is_some() {
+            admitted.push(i);
+        }
+    }
+    writeln!(child.stdin.take().unwrap(), "{admitted:?}").unwrap();
+    assert!(child.wait().unwrap().success());
+    assert!(admitted.len() > 500);
 }
