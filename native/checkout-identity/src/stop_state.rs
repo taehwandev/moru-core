@@ -513,8 +513,7 @@ fn quiet_claim(
         || evidence["route"]["lifecycle_version"].as_u64()? != 2
         || run["resume_generation"].as_u64()? != generation
         || !missing(&path.with_file_name("pending-publication.json"))?
-        // publication.json records finish inputs, not a pending obligation.
-        || (run["state"] != "completed" && !missing(&path.with_file_name("publication.json"))?)
+        || !publication_quiet(root, &path, run["state"] == "completed")?
     {
         return None;
     }
@@ -542,6 +541,28 @@ fn quiet_claim(
         });
     }
     Some(())
+}
+
+// _pending_checkout_reason can still notify after local integration without
+// pending debt. Only Python observes Git and writes the one-shot marker.
+fn publication_quiet(root: &Path, path: &Path, completed: bool) -> Option<bool> {
+    let receipt = path.with_file_name("publication.json");
+    if !completed {
+        return missing(&receipt);
+    }
+    if fs::symlink_metadata(root.join(".git")).ok()?.is_dir() {
+        return Some(true);
+    }
+    let marker = path.with_file_name("retirement-notified.json");
+    if !missing(&marker)? {
+        return fs::symlink_metadata(marker).ok()?.is_file().then_some(true);
+    }
+    if missing(&receipt)? {
+        return Some(true);
+    }
+    let record: Value = serde_json::from_str(&State::read(&receipt, 65536)?).ok()?;
+    let fields = record.as_object()?;
+    Some(!fields.contains_key("local_checkout") || fields.get("effect")?.as_str()? != "git_write")
 }
 
 fn settled_packet(packet: &Value, id: &str, raw: &str, completed: bool) -> Option<()> {

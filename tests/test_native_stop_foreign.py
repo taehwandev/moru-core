@@ -1,12 +1,14 @@
 """Real Stop parity for concurrent sessions, including rebind and reminder races."""
 import contextlib
 import fcntl
-import hashlib, io
+import hashlib
+import io
 import json
 import os
 import random
 import shlex
 import shutil
+import subprocess
 import unittest
 from unittest.mock import patch
 
@@ -17,9 +19,96 @@ from native_stop_support import markers
 historical = history.historical
 
 
+def git(root, *args):
+    subprocess.run(["git", "-C", root, "-c", "user.name=T", "-c", "user.email=t@example.invalid",
+                    *args], check=True, capture_output=True, timeout=15)
+
+
+def linked_finish(c):
+    from agent_publication_admission import PublicationAdmission
+
+    with (c.project / ".git/info/exclude").open("a") as exclude:
+        exclude.write("\n.moru/\n")
+    git(c.project, "add", "-A")
+    git(c.project, "commit", "--allow-empty", "-qm", "base")
+    peer = c.base / "peer"
+    git(c.project, "worktree", "add", "-q", "-b", "tester/feat/slice", peer)
+    (peer / ".moru").mkdir()
+    for name in (".state.lock.lock", ".run-registry.json.lock"):
+        (peer / ".moru" / name).touch()
+    path = historical(c, "completed", "same", phase="done", project=peer)
+    data = json.loads(path.read_bytes())
+    data["rules"] = str(peer)
+    data["route"]["request_classification"] = dict(intent_envelope=dict(
+        authority="envelope", schema_valid=True, failures=[], effective_effect="git_write"))
+    path.write_text(json.dumps(data))
+    packet = path.with_name("continuation.json")
+    value = json.loads(packet.read_bytes())
+    value["binding"]["file_sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+    packet.write_bytes(history.canonical_packet_bytes(value))
+    (peer / "reviewed").write_text("x")
+    c.assertTrue(PublicationAdmission.record_finish(peer, path))
+    git(peer, "add", "reviewed")
+    git(peer, "commit", "-qm", "slice")
+    return peer, path.with_name("publication.json")
+
+
 class ForeignStopTests(unittest.TestCase):
     fixture = history.StopHistoryTests.fixture
     compare = history.StopHistoryTests.compare
+
+    def test_linked_finish_notice(self):
+        for runtime in history.active.RUNTIMES:
+            c = self.fixture(runtime)
+            peer, receipt = linked_finish(c)
+            history.save(c.registry, [])
+            marker = receipt.with_name("retirement-notified.json")
+            saved = receipt.read_bytes()
+            (c.trap / "python3").unlink()
+
+            def files():
+                return snapshot(c.base, c.project) | snapshot(c.base, peer)
+
+            def stop(root, backend="auto", native=False):
+                return history.result(history.active.invoke(
+                    c.launcher, c.base, root, runtime, payload=dict(c.payload, cwd=str(root)),
+                    backend=backend, **({"PATH": str(c.trap)} if native else {})))
+
+            for root in (c.project, peer):
+                self.assertEqual(history.active.SILENT, stop(root, "python"))
+                self.assertEqual(history.active.SILENT, stop(root))
+                self.assertFalse(marker.exists())
+            git(c.project, "merge", "-q", "--ff-only", "tester/feat/slice")
+            for root in (c.project, peer):
+                receipt.unlink()
+                self.assertEqual(history.active.SILENT, stop(root, native=True))
+                receipt.write_bytes(saved)
+                before = files()
+                expected = stop(root, "python")
+                self.assertIn(b"Integrated checkout", expected[1])
+                after = files()
+                marker.unlink()
+                self.assertEqual(before, files())
+                self.assertEqual(127, stop(root, native=True)[0])
+                self.assertEqual(before, files())
+                self.assertEqual(expected, stop(root))
+                self.assertEqual(after, files())
+                self.assertEqual(history.active.SILENT, stop(root, "python"))
+                self.assertEqual(history.active.SILENT, stop(root, native=True))
+                self.assertEqual(after, files())
+                marker.unlink()
+            for raw in (b"{}", json.dumps(dict(json.loads(saved), effect="external_write")).encode()):
+                receipt.write_bytes(raw)
+                self.assertEqual(history.active.SILENT, stop(peer, native=True))
+                self.assertEqual(history.active.SILENT, stop(peer, "python"))
+            receipt.write_bytes(b"{")
+            self.assertEqual(127, stop(peer, native=True)[0])
+            self.assertEqual(stop(peer, "python"), stop(peer))
+            receipt.unlink()
+            primary = historical(c, "completed", "same", phase="done")
+            primary.with_name("publication.json").write_bytes(saved)
+            self.assertEqual(history.active.SILENT, stop(c.project, native=True))
+            self.assertEqual(history.active.SILENT, stop(c.project, "python"))
 
     def test_foreign_and_settled(self):
         for runtime in history.active.RUNTIMES:
@@ -159,7 +248,17 @@ class ForeignStopTests(unittest.TestCase):
         reminds = native = 0
         with patch.dict(os.environ, MORU_LAUNCHER_BACKEND="python"):
             for i in range(1000):
+                if i == 988:
+                    peer, receipt = linked_finish(c)
+                    git(c.project, "merge", "-q", "--ff-only", "tester/feat/slice")
+                    marker = receipt.with_name("retirement-notified.json")
+                    notices = 0
                 sample = rng.sample(rows, rng.randint(1, 5)) + rng.sample(padding, rng.randrange(5))
+                if i >= 988:
+                    marker.unlink(missing_ok=True)
+                    if i % 3 == 0:
+                        marker.write_text("{}")
+                    sample = rng.sample(padding, rng.randrange(5)) + [rng.choice(rows[:2])]
                 if rng.randrange(5) == 0:
                     sample[0] = dict(sample[0], resume_generation=2)
                 rng.shuffle(sample)
@@ -170,6 +269,10 @@ class ForeignStopTests(unittest.TestCase):
                 out = io.StringIO()
                 with contextlib.redirect_stdout(out):
                     code = decide(c.payload)
+                if i >= 988 and i % 3:
+                    self.assertTrue(marker.exists())
+                    self.assertIn("Integrated checkout", out.getvalue())
+                    notices += 1
                 reminds += bool(out.getvalue())
                 if received[0] == 0:
                     native += 1
@@ -177,6 +280,7 @@ class ForeignStopTests(unittest.TestCase):
                     self.assertEqual(sample, json.loads(c.registry.read_bytes())["runs"])
         self.assertGreater(reminds, 100)
         self.assertGreater(native, 50)
+        self.assertEqual(8, notices)
 
     def test_random_claude(self):
         from claude_stop_gate import decide

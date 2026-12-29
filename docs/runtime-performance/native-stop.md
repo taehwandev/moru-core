@@ -136,6 +136,9 @@ It yielded 82 distinct inputs and 179 events on December 29. Both release
 launchers ran against the same isolated histories with remapped paths,
 project IDs and preflight hashes, synthetic Git peers and quiet mailboxes.
 Only Git was on PATH. The earlier 262-event sample was a different window.
+The following historical measurements are for `3b728951` before the linked
+checkout notice fix. They count silent exits, including potential missed
+notices, and cannot establish correct admission.
 
 | Runtime | Before | After |
 | --- | ---: | ---: |
@@ -149,7 +152,7 @@ Only Git was on PATH. The earlier 262-event sample was a different window.
 | Missing or unreadable evidence cannot supply an exact binding. Generation defaults to zero in the binding and must match the row. | Replay partial, missing, stale, unsupported or unbound running claims. |
 | Active resolution can break ties by exact process owner. Owner liveness cannot turn a foreign session into a match. | Replay two matching runs. Repeat selection under lock and reject a changed selected ID even with identical registry bytes. Interrupt only that ID. |
 | `record_turn_boundary` handles an interrupted match without writing. Codex checks publication directly when no active match exists. Claude still checks edit markers. | Accept an already interrupted, scoped checkpoint with no blockers, pending mutation or remaining work. Keep legacy, task and mailbox checks. |
-| `pending_session_reason` examines matching completed runs across checkouts. `publication.json` stores a finish snapshot. Debt comes from declared work and `pending-publication.json`. | A finish snapshot alone is quiet for a settled completion. Replay any matching pending receipt or unsettled packet before writing. |
+| `pending_session_reason` checks completed runs in every checkout. Even without debt, a linked checkout's `publication.json` can trigger a one-time integration notice. | Replay matching pending receipts, unsettled packets and possible local checkout notices before writing. |
 
 The two local history groups overlap in seven events. Of 12 events with a
 foreign running row, two became native, one encountered a claiming row,
@@ -167,10 +170,33 @@ pairs and 12 alternating AB/BA pairs gave median wall time 348.6 ms forced
 Python 3.9.6 and 30.6 ms native. State remained unchanged. This is one
 callback shape. The sample estimates history admission only.
 
+### Publication checks for every matching completion
+
+| Python input | Native boundary |
+| --- | --- |
+| `.moru/run-registry.json`, run preflight and `continuation.json` | Require exact canonical binding and a settled packet without declared remaining work. Existing matching legacy evidence replays. A missing legacy file or retired completed directory supplies no binding. |
+| `pending-publication.json` | Any present receipt replays, including malformed, legacy and fully observed records. Python owns settlement, Git observations, `retirement_debt` and the version 2 `_retirement_notice`. |
+| `publication-blocked.json` | Only relevant for Codex external debt with a record. The pending receipt already forces replay. |
+| `.git`, `retirement-notified.json`, `publication.json` | Without pending debt, a real Git directory excludes a local checkout notice. Otherwise check the regular marker before the receipt. Absence of the receipt or its local checkout field, or a different string effect, excludes the notice. Uncertain reads and potential git_write notices replay. Python checks branch and base, Git ancestry and checkout safety, verifies finish inputs and writes the marker. |
+
+The 179-event replay retained only counts. A fresh paired replay froze 81
+distinct inputs (189 events) using the same tail bounds, event weighting
+and Git-only PATH on macOS ARM64. Both release binaries used the same
+isolated copies, preserving primary versus linked Git layouts and copying
+notice markers. One event per runtime switched to Python. The replay does
+not determine whether Git would actually trigger those notices.
+
+| Runtime | 3b728951 | With notice guard |
+| --- | ---: | ---: |
+| Claude | 55/69 | 54/69 |
+| Codex | 94/120 | 93/120 |
+| Total | 149/189 (78.8%) | 147/189 (77.8%) |
+
 Run the two `test_native_stop_foreign.ForeignStopTests.test_random_*` methods
 in separate processes. Each compares 1,000 registries (seed 7795773) against
 the Python decision in process, with only Git on PATH for native calls.
-The two processes finished in 59.3 seconds in parallel. Deterministic cases
+The final twelve cases per runtime include a linked checkout with a real
+finish receipt, both before and after notification. Deterministic cases
 additionally compare output, exit and file state, including interrupted
 registry bytes at a common instant.
 
