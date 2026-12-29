@@ -172,6 +172,43 @@ class SettledDraftTests(unittest.TestCase):
                 self.assertKept()
         self.assertEqual("late\n", (self.work / "late.txt").read_text())
 
+    def test_followup_chain_tail_delivery_and_terminal_draft_states_retire(self):
+        # 1. Chain predecessor retires when .done.json deliveries only records the chain tail.
+        (self.hq / "sub-requests/subreq-9b.processed.json").write_text(json.dumps({
+            "reqId": "subreq-9b", "runId": "hqrun-9b", "followupOf": "hqrun-9",
+            "inboxId": "leadreq-a", "workDir": str(self.work), "branch": self.branch,
+        }))
+        (self.hq / "runs/hqrun-9b").mkdir(parents=True, exist_ok=True)
+        (self.hq / "runs/hqrun-9b/status.json").write_text(json.dumps({
+            "runId": "hqrun-9b", "state": "done", "inboxId": "leadreq-a",
+        }))
+        rows = [
+            {"runId": "hqrun-9b", "state": "uncommitted"},
+            {"runId": "hqrun-10", "state": "main-integrated", "targetRepo": str(self.project),
+             "mainRef": "refs/heads/main", "mainSha": self.main, "reviewedSha": self.main},
+        ]
+        self.close(deliveries=rows)
+        result = self.retire()
+        self.assertTrue(result["worktreeRemoved"], result)
+        self.assertFalse(self.work.exists())
+
+    def test_stopped_or_failed_draft_retires_when_closed_request_is_integrated(self):
+        for state in ("stopped", "superseded", "failed"):
+            with self.subTest(state=state):
+                self.tearDown()
+                self.setUp()
+                self.status.write_text(json.dumps({
+                    "runId": "hqrun-9", "state": state, "inboxId": "leadreq-a",
+                }))
+                # Negative control: failed request still keeps the draft.
+                self.close(state="failed")
+                self.assertKept()
+                # Closed integrated request archives and retires the terminal draft.
+                self.close(state="done")
+                result = self.retire()
+                self.assertTrue(result["worktreeRemoved"], result)
+                self.assertFalse(self.work.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

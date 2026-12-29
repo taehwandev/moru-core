@@ -33,10 +33,40 @@ def _git(work, *args):
                           capture_output=True, timeout=60, check=True).stdout
 
 
-def _integrated(project, target, item, run_id, ref):
+def _chain_members(project: Path, item: str, seeds: set[str]) -> set[str]:
+    """Expand seed run IDs forward through same-request processed followup links."""
+    members = set(seeds)
+    folder = project / ".moru/hq/sub-requests"
+    if not folder.is_dir():
+        return members
+    links: list[tuple[str, str]] = []
+    for path in folder.glob("*.processed.json"):
+        try:
+            row = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(row, dict) and row.get("inboxId") == item:
+            parent, child = row.get("followupOf"), row.get("runId")
+            if isinstance(parent, str) and isinstance(child, str) and parent and child:
+                links.append((parent, child))
+    changed = True
+    while changed:
+        changed = False
+        for parent, child in links:
+            if parent in members and child not in members:
+                members.add(child)
+                changed = True
+    return members
+
+
+def _integrated(project, target, item, run_ids, ref):
     """The done receipt proving this repository's part of the request is on the default branch."""
     if not isinstance(item, str) or not re.fullmatch(r"[\w-]+", item):
         return None
+    seeds = {rid for rid in run_ids if isinstance(rid, str) and rid}
+    if not seeds:
+        return None
+    ids = _chain_members(project, item, seeds)
     path = project / ".moru/hq/lead-inbox" / f"{item}.done.json"
     if path.is_symlink() or not path.is_file():
         return None
@@ -45,9 +75,9 @@ def _integrated(project, target, item, run_id, ref):
     if receipt.get("schema") != 1 or receipt.get("id") != item or receipt.get("state") != "done":
         return None
     rows = receipt.get("deliveries") or []
-    if not any(row["runId"] == run_id and row["state"] in ("uncommitted", "main-integrated") for row in rows):
+    if not any(row["runId"] in ids and row["state"] in ("uncommitted", "main-integrated") for row in rows):
         return None
-    if any(row["runId"] == run_id and "keepReason" in row for row in receipt.get("checkouts") or []):
+    if any(row["runId"] in ids and "keepReason" in row for row in receipt.get("checkouts") or []):
         return None
     landed = [row["mainSha"] for row in rows if row["state"] == "main-integrated"
               and row["targetRepo"] == str(target) and is_ancestor(target, row["mainSha"], ref)]
@@ -154,15 +184,21 @@ def _store(root, work, files, checks, inventory):
     return archive
 
 
-def settle_draft(project, target, work, head, ref, status):
+_TERMINAL_DRAFT_STATES = frozenset({"done", "stopped", "superseded", "cancelled", "failed"})
+
+
+def settle_draft(project, target, work, head, ref, status, *, chain=()):
     """Archive and clear a superseded draft; return the archive, or None when the checkout must stay."""
     from agent_checkout_usage import checkout_busy
 
     run_id, item = status.get("runId"), status.get("inboxId")
-    if status.get("state") != "done" or work.parent != target / ".moru/worktrees" or not is_ancestor(target, head, ref):
+    run_ids = tuple(dict.fromkeys([*(chain or ()), *([run_id] if run_id else [])]))
+    if (status.get("state") not in _TERMINAL_DRAFT_STATES
+            or work.parent != target / ".moru/worktrees"
+            or not is_ancestor(target, head, ref)):
         return None
     try:
-        proof = _integrated(project, target, item, run_id, ref)
+        proof = _integrated(project, target, item, run_ids, ref)
         if not proof:
             return None
         draft = _draft(work)
@@ -175,7 +211,7 @@ def settle_draft(project, target, work, head, ref, status):
         # The request can reopen or a worker can return while the copy is written.
         if (_draft(work) != draft or _check_files(work, draft[2]) != checks
                 or _git(work, "rev-parse", "HEAD").decode().strip() != head
-                or _integrated(project, target, item, run_id, ref) != proof or checkout_busy(work)):
+                or _integrated(project, target, item, run_ids, ref) != proof or checkout_busy(work)):
             shutil.rmtree(archive)
             return None
         _git(work, "restore", "--source=HEAD", "--staged", "--worktree", "--", ".")

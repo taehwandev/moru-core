@@ -1514,7 +1514,8 @@ def retire_finished_checkout(project: Path, run_id: str, *, inspect_only: bool =
             removed, details = _retire_replaced_draft(
                 project, target_root, work_dir, branch, head, record, status, replacement_commit,
                 inspect_only=inspect_only, receipt_current=receipt_current)
-            return {"runId": run_id, "worktreeRemoved": removed, **details}
+            if removed or inspect_only:
+                return {"runId": run_id, "worktreeRemoved": removed, **details}
         if inspect_only:
             return kept(reason or "retirement deferred")
         from agent_aux_worktrees import nested_retention_reason
@@ -1529,7 +1530,8 @@ def retire_finished_checkout(project: Path, run_id: str, *, inspect_only: bool =
         _sweep_archives(target_root)
         if not removed and work_dir.is_dir() and _checkout_leftovers(work_dir):
             from agent_settled_draft import settle_draft
-            archive = None if release else settle_draft(project, target_root, work_dir, head, ref, status)
+            archive = None if release else settle_draft(
+                project, target_root, work_dir, head, ref, status, chain=ordered_chain)
             if not archive:
                 return kept(_UNPROVEN_CHANGES)
             removed = _retire_landed_checkout(
