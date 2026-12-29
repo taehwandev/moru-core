@@ -675,6 +675,9 @@ def _python_interpreter(token: str) -> bool:
 
     if not token or "\x00" in token:
         return False
+    # POSIX PATH preserves the basename checked below before following links.
+    if "/" not in token and os.name == "posix" and not token.startswith("python"):
+        return False
     selected = Path(token)
     if selected.is_absolute():
         candidate = selected
@@ -892,6 +895,10 @@ def read_only_script_kind(tokens: list[str]) -> str | None:
     """
 
     if len(tokens) < 2:
+        return None
+    # A relative script always fails the canonical path check. Preserve
+    # resolution errors for absolute interpreters even on that path.
+    if os.name == "posix" and "/" not in tokens[0] and not tokens[1].startswith("/"):
         return None
     if not _current_python_interpreter(tokens[0]):
         return None

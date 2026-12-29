@@ -98,6 +98,36 @@ class NonreadBash(unittest.TestCase):
                                publication_commands=[{"argv_prefix": COMMAND.split(), "publishes": True}])
                     g.parity(bash(g), deny=True, **flags)
 
+    def test_interrupted_activity_can_resume_without_losing_a_peer_project(self):
+        for runtime in edits.RUNTIMES:
+            with self.subTest(runtime=runtime):
+                g, flags = checkout(self, runtime, "linked")
+                event = bash(g, COMMAND + " --메모")
+                g.check_path(event, **flags)
+                # Interrupt the fallback between its two best-effort writes.
+                original = type(g.index).open
+                attempts = []
+
+                def interrupt(path, mode="r", *args, **kwargs):
+                    if path == g.index and mode == "a":
+                        attempts.append(g.edited.read_bytes())
+                        raise InterruptedError
+                    return original(path, mode, *args, **kwargs)
+
+                with callback_scope(), patch.dict(os.environ, {**environment(g.base), **flags}, clear=True), \
+                        patch.object(type(g.index), "open", interrupt):
+                    self.assertEqual((0, ""), _decide(event))
+                self.assertEqual([b""], attempts)
+                self.assertFalse(g.index.exists())
+                peer = "/동료/프로젝트\n"
+                g.index.parent.mkdir(parents=True, exist_ok=True)
+                g.index.write_text(peer)
+                g.effects(bash(g), **flags)
+                self.assertEqual(peer + str(g.project) + "\n", g.index.read_text())
+                # A torn UTF-8 sequence must reach Python before another write.
+                g.index.write_bytes(peer.encode()[:-2])
+                g.check_path(bash(g), **flags)
+
     def test_missing_run_and_opaque_or_unsafe_siblings(self):
         for runtime in edits.RUNTIMES:
             with self.subTest(runtime=runtime):

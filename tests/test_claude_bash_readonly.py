@@ -638,6 +638,36 @@ class ReadOnlyScriptDeclarationTests(unittest.TestCase):
         other.write_text("print('no')\n", encoding="utf-8")
         self.assertEqual(self._kind(self._command(other)), "mutating")
 
+    def test_only_an_absolute_script_can_earn_the_declaration(self) -> None:
+        argv = ["local-query", str(self.script)]
+        alias = self.script.with_name(argv[0])
+        alias.symlink_to(self.interpreter)
+        with patch.dict(os.environ, {"PATH": str(alias.parent)}):
+            with patch.object(bash_readonly.shutil, "which", wraps=bash_readonly.shutil.which) as lookup:
+                self.assertIsNone(bash_readonly.read_only_script_kind([argv[0], self.script.name]))
+                lookup.assert_not_called()
+            self.assertEqual("read_only", bash_readonly.read_only_script_kind(argv))
+            self.script.write_text("print('changed')\n", encoding="utf-8")
+            self.assertIsNone(bash_readonly.read_only_script_kind(argv))
+
+    def test_absolute_paths_keep_resolution_errors_even_without_declarations(self) -> None:
+        loop = self.script.with_name("loop")
+        loop.symlink_to(loop)
+        alias = self.script.with_name("local-query")
+        alias.symlink_to(self.interpreter)
+        os.environ.pop(self.DECLARATIONS_ENV)
+        # Older pathlib raises RuntimeError on a loop. Newer versions
+        # report OSError, which the existing guards handle locally.
+        with self.assertRaises((RuntimeError, OSError)) as error:
+            loop.resolve(strict=True)
+        for argv in ([str(loop), "-c"], [alias.name, str(loop / "child")]):
+            with self.subTest(argv=argv), patch.dict(os.environ, {"PATH": str(alias.parent)}):
+                if isinstance(error.exception, RuntimeError):
+                    with self.assertRaises(RuntimeError):
+                        bash_readonly.read_only_script_kind(argv)
+                else:
+                    self.assertIsNone(bash_readonly.read_only_script_kind(argv))
+
     def test_interpreter_flags_never_reach_the_allowance(self) -> None:
         interpreter = shlex.quote(str(self.interpreter))
         script = shlex.quote(str(self.script))
@@ -1201,6 +1231,20 @@ class AnyPythonRunsTheInstallerTests(unittest.TestCase):
                       "./relative/python3", "/does/not/exist/python3"):
             with self.subTest(token=token):
                 self.assertFalse(_python_interpreter(token), token)
+
+    def test_bare_non_python_names_skip_search_and_python_names_stay_live(self) -> None:
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"PATH": directory}):
+            with patch.object(bash_readonly.shutil, "which", wraps=bash_readonly.shutil.which) as lookup:
+                for program in ("git", "node", "rg", "report", "확인"):
+                    self.assertFalse(bash_readonly._python_interpreter(program))
+                lookup.assert_not_called()
+            name = "python-task"
+            self.assertFalse(bash_readonly._python_interpreter(name))
+            script = Path(directory) / name
+            script.touch(mode=0o700)
+            self.assertTrue(bash_readonly._python_interpreter(name))
+            script.chmod(0o600)
+            self.assertFalse(bash_readonly._python_interpreter(name))
 
     def test_the_digest_bound_path_keeps_the_exact_interpreter(self) -> None:
         """A declaration says what *this* interpreter will do with that file."""
