@@ -629,6 +629,72 @@ def _cli_run_status(project: Path, first: str) -> tuple[dict, bool]:
     return run_status(project, first), False
 
 
+def _read_no_symlink(path: Path) -> dict[str, Any] | None:
+    try:
+        if path.is_symlink() or path.parent.is_symlink():
+            return None
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_JSON_BYTES:
+            return None
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _processed_matches_unparented(
+    project: Path, run_id: str, status: dict[str, Any], processed: dict[str, Any] | None, *, req_id: str | None = None
+) -> bool:
+    if not isinstance(processed, dict):
+        return False
+    if req_id is not None and processed.get("reqId", req_id) != req_id:
+        return False
+    if processed.get("runId") != run_id or processed.get("parentSessionId") not in (None, ""):
+        return False
+    req_proj = processed.get("requestingProject")
+    if req_proj is not None:
+        try:
+            if not isinstance(req_proj, str) or Path(req_proj).expanduser().resolve() != project:
+                return False
+        except (OSError, RuntimeError):
+            return False
+    status_inbox = status.get("inboxId")
+    proc_inbox = processed.get("inboxId")
+    if (status_inbox or proc_inbox) and status_inbox != proc_inbox:
+        return False
+    return True
+
+
+def _leader_owns_unparented_run(project: Path, run_id: str, status: dict[str, Any], session: str) -> bool:
+    """Allow recording result-read without parentSessionId only for this project's running leader on a linked lead_sub."""
+    from moru_project_leader import leader_project
+
+    try:
+        resolved = project.expanduser().resolve()
+    except (OSError, RuntimeError):
+        return False
+    if (os.environ.get("MORU_SESSION_ID", "").strip() != session
+            or leader_project(os.environ, resolved) != resolved
+            or status.get("origin") != "lead_sub"):
+        return False
+    hq_task_id = status.get("hqTaskId")
+    if hq_task_id is not None:
+        if not isinstance(hq_task_id, str) or _id_or_none(hq_task_id) != hq_task_id:
+            return False
+        processed = _read_no_symlink(_history_path(resolved, f"sub-requests/{hq_task_id}.processed.json"))
+        return _processed_matches_unparented(resolved, run_id, status, processed, req_id=hq_task_id)
+    found: dict[str, dict[str, Any]] = {}
+    lineage = _run_lineage(resolved, run_id, receipts=found)
+    if run_id in found:
+        return _processed_matches_unparented(resolved, run_id, status, found[run_id])
+    if len(lineage) > 1 and lineage[0] in found:
+        root_status = _read_no_symlink(_history_path(resolved, f"runs/{lineage[0]}/status.json")) or {}
+        if root_status.get("origin") != "lead_sub" or root_status.get("parentSessionId") not in (None, ""):
+            return False
+        return _processed_matches_unparented(resolved, lineage[0], root_status, found[lineage[0]])
+    return False
+
+
 def mark_result_read(project: Path, result: dict[str, Any], *, request_snapshot: dict | None = None) -> None:
     """Records that this session read a finished run's result, so Moru Control does not deliver the same report into
     the session again (a duplicate turn and its context). Best effort; only the run's requesting session counts."""
@@ -636,16 +702,31 @@ def mark_result_read(project: Path, result: dict[str, Any], *, request_snapshot:
     run_id = result.get("runId")
     if (not session or not isinstance(run_id, str) or _id_or_none(run_id) != run_id
             or result.get("state") not in TERMINAL_STATES or result.get("timedOut")
-            or result.get("parentSessionId") != session or result.get("continuedBy")):
+            or result.get("continuedBy")):
+        return
+    result_parent = result.get("parentSessionId")
+    unparented_result = result_parent in (None, "")
+    if not unparented_result and result_parent != session:
+        return
+    if unparented_result and "origin" in result and result.get("origin") not in (None, "lead_sub"):
         return
     folder = _hq(project) / "runs" / run_id
     if folder.is_symlink() or not folder.is_dir():
         return
     status = _read(folder / "status.json") or {}
+    status_parent = status.get("parentSessionId")
+    unparented_status = status_parent in (None, "")
+    if unparented_result != unparented_status:
+        return
     # A stale result must not acknowledge a replacement turn or a continued run.
-    if (status.get("parentSessionId") != session or status.get("runId") != run_id
+    if (status.get("runId") != run_id
             or status.get("state") != result["state"] or status.get("continuedBy") not in (None, "")
             or status.get("summary") != result.get("summary")):
+        return
+    if unparented_status:
+        if not _leader_owns_unparented_run(project, run_id, status, session):
+            return
+    elif status_parent != session:
         return
     if request_snapshot is not None:
         # Dispatch can replace the receipt or any continuation while stdout
@@ -2490,6 +2571,32 @@ def _emit_run_result(project: Path, result: dict[str, Any], *, request_snapshot:
     return 0
 
 
+def _emit_wait_for_result(project: Path, result: dict[str, Any]) -> int:
+    """Mark terminal runs read only after `wait --for` flushes its complete output."""
+    output = json.dumps(result, ensure_ascii=False) + "\n"
+    if sys.stdout.write(output) != len(output):
+        raise OSError("incomplete sub run output")
+    sys.stdout.flush()
+    for row in result.get("runs") or ():
+        if not isinstance(row, dict):
+            continue
+        run_id = row.get("runId")
+        if (not isinstance(run_id, str) or _id_or_none(run_id) != run_id
+                or row.get("state") not in TERMINAL_STATES):
+            continue
+        status = _read_no_symlink(_hq(project) / "runs" / run_id / "status.json")
+        if (not status or status.get("runId") != run_id or status.get("state") != row.get("state")
+                or status.get("continuedBy") not in (None, "")):
+            continue
+        summary = " ".join(str(status.get("summary") or "").split())
+        if len(summary) > 400:
+            summary = summary[:399] + "…"
+        if summary != row.get("summary"):
+            continue
+        mark_result_read(project, status)
+    return 0
+
+
 def _retire_action(project: Path, args: argparse.Namespace) -> dict[str, Any]:
     if args.action == "retire":
         with _checkout_reads():
@@ -2602,6 +2709,7 @@ def main(argv: list[str] | None = None) -> int:
                                         session=args.session)
             else:
                 result = handoff.wait_for(project, args.inbox_id, timeout=args.timeout, poll_metrics=args.poll_metrics)
+                return _emit_wait_for_result(project, result)
         elif args.action == "land":
             result = _land_action(project, args)
         elif args.action in ("retire", "retire-worktree", "retire-archives"):

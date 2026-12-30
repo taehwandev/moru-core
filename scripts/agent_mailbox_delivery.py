@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import stat
 import time
 import uuid
 import weakref
@@ -40,6 +42,8 @@ from support.path_inventory import ordered_paths
 LEASE_SECONDS = 30 * 60
 CLAIMED = "claimed"
 DELIVERED = "delivered"
+_HQ_DONE_KEY = re.compile(r"^hq:run:([A-Za-z0-9][A-Za-z0-9_-]{0,127}):done$")
+_MAX_HQ_JSON_BYTES = 256 * 1024
 
 # In-process adapters can abandon a callback without exiting. Deferred output
 # receipts keep the receiver alive until the outer hook flushes or fails.
@@ -143,6 +147,84 @@ def _active_keys(
     return keys
 
 
+def _read_hq_json(project: Path, run_id: str, filename: str) -> dict | None:
+    """Read `<project>/.moru/hq/runs/<run_id>/<filename>` without following any symlink."""
+    folder = project
+    for part in (".moru", "hq", "runs", run_id):
+        folder = folder / part
+        try:
+            if not stat.S_ISDIR(os.lstat(folder).st_mode):
+                return None
+        except OSError:
+            return None
+    try:
+        fd = os.open(folder / filename, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except OSError:
+        return None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_HQ_JSON_BYTES:
+            return None
+        data = json.loads(os.read(fd, _MAX_HQ_JSON_BYTES + 1).decode("utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return None
+    finally:
+        os.close(fd)
+    return data if isinstance(data, dict) else None
+
+
+def _already_officially_read_hq_done(project: Path, packet: dict[str, object], current_moru_session: str) -> bool:
+    """True only when a targeted Control `done` result was already officially read by this exact session."""
+    if str(packet.get("sender") or "").strip().lower() != "hq":
+        return False
+    if str(packet.get("kind") or "").strip().lower() != "task":
+        return False
+    target = packet_moru_session_id(packet)
+    current = (current_moru_session or "").strip()
+    if not target or not current or target.lower() != current.lower():
+        return False
+    match = _HQ_DONE_KEY.fullmatch(packet_dedupe_key(packet))
+    if not match:
+        return False
+    run_id = match[1]
+    receipt = _read_hq_json(project, run_id, "result-read.json")
+    if not receipt:
+        return False
+    if (type(receipt.get("schema")) is not int or receipt.get("schema") != 1
+            or receipt.get("runId") != run_id or receipt.get("state") != "done"):
+        return False
+    read_session = receipt.get("sessionId")
+    if not isinstance(read_session, str) or read_session.strip().lower() != target.lower():
+        return False
+    read_at = receipt.get("readAt")
+    if not isinstance(read_at, str) or not read_at.strip():
+        return False
+    try:
+        datetime.fromisoformat(read_at.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    status = _read_hq_json(project, run_id, "status.json")
+    if not status:
+        return False
+    if (status.get("runId") != run_id or status.get("state") != "done"
+            or status.get("continuedBy") not in (None, "")):
+        return False
+    if status.get("decisionNeeded") or status.get("usagePause") or status.get("limitReached"):
+        return False
+    closeout = status.get("closeout")
+    if closeout not in (None, "", "finished"):
+        return False
+    core_finish = status.get("coreFinish")
+    if core_finish is not None:
+        if (not isinstance(core_finish, dict) or core_finish.get("verified") is not True
+                or core_finish.get("finishStatus") not in (None, "", "completed")):
+            return False
+    parent_session = status.get("parentSessionId")
+    if isinstance(parent_session, str) and parent_session.strip():
+        return parent_session.strip().lower() == target.lower()
+    return parent_session in (None, "") and status.get("origin") == "lead_sub"
+
+
 def _claim_from_store(
     store, receiver: SessionDelivery, moru_session: str, *, limit: int,
     targeted_only: bool, now: datetime, claimed: list[dict[str, object]],
@@ -164,6 +246,11 @@ def _claim_from_store(
             lease_path = lease_dir / f"{mid}.json"
             lease = _read_lease(lease_path)
             if lease and _held(lease, session_id, now):
+                continue
+            if _already_officially_read_hq_done(receiver.project, packet, moru_session):
+                store.commit(path, receipt, packet)
+                _record_acked_dedupe(store, runtime, packet, now)
+                lease_path.unlink(missing_ok=True)
                 continue
             scope = dedupe_scope(packet)
             if scope is not None:
@@ -223,6 +310,8 @@ def pending_hq_results(project: Path, runtime: str, moru_session_id: str) -> lis
                 if (packet.get("sender") != "hq" or not key.startswith("hq:run:")
                         or not packet_moru_session_id(packet)
                         or not matches_moru_session(packet, moru_session_id)):
+                    continue
+                if _already_officially_read_hq_done(project, packet, moru_session_id):
                     continue
                 lease = _read_lease(store.lease_dir(runtime) / f"{packet['message_id']}.json")
                 if _live(lease, now) and lease.get("state") == DELIVERED:

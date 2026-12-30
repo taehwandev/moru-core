@@ -942,6 +942,116 @@ class ExplicitDedupeKeyMailboxTests(unittest.TestCase):
         self.assertTrue(j2.get("deduplicated"))
         self.assertEqual(j1["message_id"], j2["message_id"])
 
+    def _write_hq_run(self, run_id: str, status: dict, receipt: dict | None = None) -> Path:
+        folder = self.project / ".moru" / "hq" / "runs" / run_id
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "status.json").write_text(json.dumps(status), encoding="utf-8")
+        if receipt is not None:
+            (folder / "result-read.json").write_text(json.dumps(receipt), encoding="utf-8")
+        return folder
+
+    def test_already_queued_hq_done_result_is_consumed_without_stop_or_prompt_reinjection(self):
+        from agent_mailbox_delivery import pending_hq_results
+
+        run_id = "hqrun-de00fbd2-95f9-443a-a759-51bdb1ad861c"
+        key = f"hq:run:{run_id}:done"
+        status = {
+            "schema": 1, "runId": run_id, "state": "done", "origin": "lead_sub",
+            "parentSessionId": None, "closeout": "finished",
+            "coreFinish": {"verified": True, "finishStatus": "completed"},
+        }
+        receipt = {
+            "schema": 1, "runId": run_id, "state": "done",
+            "sessionId": self.TARGET_UUID, "readAt": "2026-12-30T04:40:00Z",
+        }
+        self._write_hq_run(run_id, status, receipt)
+
+        # Queued before official read; Stop hook consumes it silently with no reinjection.
+        self._send_hq("HQ 서브 done: 완료", recipient="claude", dedupe_key=key)
+        self.assertEqual([], pending_hq_results(self.project, "claude", self.TARGET_UUID))
+        payload = {"session_id": "lead-stop", "cwd": str(self.project), "stop_hook_active": False}
+        env = {"MORU_SESSION_ID": self.TARGET_UUID, "MORU_STOP_RUNTIME": "claude"}
+        self.assertEqual({}, self._run_claude_stop(payload, env))
+        self.assertEqual(0, self.store.status("claude")["pending"])
+        self.assertEqual(1, self.store.status("claude")["acked"])
+        # A late replay with the same key is also deduplicated.
+        replay = self._send_hq("HQ 서브 done: 재전송", recipient="claude", dedupe_key=key)
+        self.assertTrue(replay.get("deduplicated"))
+
+        # Prompt delivery (codex UserPromptSubmit + AGY deliver_mailbox_text) also consumes silently.
+        self._send_hq("HQ 서브 done: 완료", recipient="codex", dedupe_key=key)
+        buf = io.StringIO()
+        with patch.dict(os.environ, {"MORU_SESSION_ID": self.TARGET_UUID}, clear=False), redirect_stdout(buf):
+            self.assertEqual(0, hook.deliver({"session_id": "codex-lead", "cwd": str(self.project)}, "codex"))
+        self.assertEqual("", buf.getvalue())
+        self.assertEqual(0, self.store.status("codex")["pending"])
+        self.assertEqual(1, self.store.status("codex")["acked"])
+
+        self._send_hq("HQ 서브 done: 완료", recipient="antigravity", dedupe_key=key)
+        with patch.dict(os.environ, {"MORU_SESSION_ID": self.TARGET_UUID}, clear=False):
+            self.assertEqual("", hook.deliver_mailbox_text(self.project, "antigravity", "agy-lead"))
+        self.assertEqual(0, self.store.status("antigravity")["pending"])
+        self.assertEqual(1, self.store.status("antigravity")["acked"])
+
+    def test_already_queued_hq_result_preserves_unread_other_session_failure_approval_abnormal_and_followup(self):
+        base_status = {"schema": 1, "runId": "hqrun-base", "state": "done", "origin": "lead_sub",
+                       "parentSessionId": None, "closeout": "finished"}
+        base_receipt = {"schema": 1, "runId": "hqrun-base", "state": "done",
+                        "sessionId": self.TARGET_UUID, "readAt": "2026-12-30T04:40:00Z"}
+        cases = [
+            ("unread", "hqrun-unread", "done", {**base_status, "runId": "hqrun-unread"}, None),
+            ("other_session_receipt", "hqrun-sess", "done", {**base_status, "runId": "hqrun-sess"},
+             {**base_receipt, "runId": "hqrun-sess", "sessionId": self.OTHER_UUID}),
+            ("other_parent_status", "hqrun-parent", "done",
+             {**base_status, "runId": "hqrun-parent", "parentSessionId": self.OTHER_UUID},
+             {**base_receipt, "runId": "hqrun-parent"}),
+            ("mismatched_run_receipt", "hqrun-run", "done", {**base_status, "runId": "hqrun-run"},
+             {**base_receipt, "runId": "hqrun-other"}),
+            ("state_changed", "hqrun-changed", "done", {**base_status, "runId": "hqrun-changed", "state": "running"},
+             {**base_receipt, "runId": "hqrun-changed"}),
+            ("failed_result", "hqrun-fail", "failed", {**base_status, "runId": "hqrun-fail", "state": "failed"},
+             {**base_receipt, "runId": "hqrun-fail", "state": "failed"}),
+            ("permission_needed", "hqrun-perm", "permission_needed",
+             {**base_status, "runId": "hqrun-perm", "state": "permission_needed"},
+             {**base_receipt, "runId": "hqrun-perm", "state": "permission_needed"}),
+            ("unfinished_closeout", "hqrun-unfin", "done",
+             {**base_status, "runId": "hqrun-unfin", "closeout": "unfinished"},
+             {**base_receipt, "runId": "hqrun-unfin"}),
+            ("unverified_core_finish", "hqrun-core", "done",
+             {**base_status, "runId": "hqrun-core", "coreFinish": {"verified": False, "finishStatus": "failed"}},
+             {**base_receipt, "runId": "hqrun-core"}),
+            ("decision_needed_flag", "hqrun-dec", "done",
+             {**base_status, "runId": "hqrun-dec", "decisionNeeded": True},
+             {**base_receipt, "runId": "hqrun-dec"}),
+            ("continued_followup", "hqrun-cont", "done",
+             {**base_status, "runId": "hqrun-cont", "continuedBy": "hqrun-next"},
+             {**base_receipt, "runId": "hqrun-cont"}),
+            ("malformed_read_at", "hqrun-badts", "done", {**base_status, "runId": "hqrun-badts"},
+             {**base_receipt, "runId": "hqrun-badts", "readAt": "not-a-timestamp"}),
+            ("non_lead_unparented", "hqrun-nonlead", "done",
+             {**base_status, "runId": "hqrun-nonlead", "origin": "manual"},
+             {**base_receipt, "runId": "hqrun-nonlead"}),
+        ]
+        env = {"MORU_SESSION_ID": self.TARGET_UUID, "MORU_STOP_RUNTIME": "claude"}
+        for idx, (label, run_id, state, status, receipt) in enumerate(cases):
+            self._write_hq_run(run_id, status, receipt)
+            pkt = self._send_hq(f"HQ 서브 {run_id} {state}: 보존", dedupe_key=f"hq:run:{run_id}:{state}")
+            payload = {"session_id": f"lead-neg-{idx}", "cwd": str(self.project), "stop_hook_active": False}
+            stop = self._run_claude_stop(payload, env)
+            with self.subTest(case=label):
+                self.assertEqual("block", stop.get("decision"), label)
+                self.assertIn(pkt["message_id"], stop.get("reason", ""), label)
+            # Ack before next case.
+            self.assertEqual({}, self._run_claude_stop({**payload, "stop_hook_active": True}, env))
+
+        # Keyless packet with identical body text is preserved even when result-read.json exists.
+        self._write_hq_run("hqrun-keyless", {**base_status, "runId": "hqrun-keyless"},
+                           {**base_receipt, "runId": "hqrun-keyless"})
+        keyless = self._send_hq("HQ 서브 hqrun-keyless done: 키 없음", dedupe_key=None)
+        stop = self._run_claude_stop({"session_id": "lead-keyless", "cwd": str(self.project), "stop_hook_active": False}, env)
+        self.assertEqual("block", stop.get("decision"))
+        self.assertIn(keyless["message_id"], stop.get("reason", ""))
+
 
 if __name__ == "__main__":
     unittest.main()

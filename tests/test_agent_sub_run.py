@@ -2673,6 +2673,81 @@ class SubRunTests(unittest.TestCase):
             sub.mark_result_read(self.project, current)
             self.assertEqual("LEAD-1", json.loads(marker.read_text())["sessionId"])
 
+    def test_unparented_lead_sub_marks_read_only_for_verified_current_leader_and_linked_request(self):
+        run_id = "hqrun-de00fbd2-95f9-443a-a759-51bdb1ad861c"
+        req_id = "subreq-75f0477b-0f86-4ec3-8657-59fbed696cc1"
+        inbox_id = "leadreq-1075ff96-2661-8f10-8dc7-c13141ff0a3e"
+        lead_session = "9BA903E3-2D3D-4C57-87EA-2E628AEE28EB"
+        owner_path = self.hq / "owner.json"
+        status_path = self.hq / "runs" / run_id / "status.json"
+        marker = status_path.with_name("result-read.json")
+        processed_path = self.hq / "sub-requests" / f"{req_id}.processed.json"
+        inbox_path = self.hq / "lead-inbox" / f"{inbox_id}.json"
+        base_owner = {"schema": 1, "kind": "leader", "state": "running", "runtime": "codex", "sessionId": lead_session}
+        base_status = {
+            "schema": 1, "runId": run_id, "hqTaskId": req_id, "state": "done", "origin": "lead_sub",
+            "parentSessionId": None, "inboxId": inbox_id, "summary": "최신 상태 확인 완료", "closeout": "finished",
+        }
+        base_processed = {
+            "schema": 1, "reqId": req_id, "runId": run_id, "parentSessionId": None,
+            "requestingProject": str(self.project), "inboxId": inbox_id,
+        }
+        sub._write_atomic(inbox_path, {"id": inbox_id, "title": "check", "request": "check status"})
+
+        def reset(owner=base_owner, status=base_status, processed=base_processed):
+            marker.unlink(missing_ok=True)
+            if owner is None:
+                owner_path.unlink(missing_ok=True)
+            else:
+                sub._write_atomic(owner_path, owner)
+            sub._write_atomic(status_path, status)
+            if processed is None:
+                processed_path.unlink(missing_ok=True)
+            else:
+                sub._write_atomic(processed_path, processed)
+
+        # Official status and wait paths mark read for the verified current project leader.
+        for cli_args in (
+            ["status", "--run-id", run_id],
+            ["status", "--req-id", req_id],
+            ["wait", "--run", run_id, "--timeout", "0"],
+            ["wait", "--for", inbox_id, "--timeout", "0"],
+        ):
+            reset()
+            with self.subTest(cli_args=cli_args), patch.dict(os.environ, {"MORU_SESSION_ID": lead_session}), \
+                    redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                self.assertEqual(0, sub.main(["--project", str(self.project), *cli_args]))
+            self.assertTrue(marker.exists(), cli_args)
+            saved = json.loads(marker.read_text(encoding="utf-8"))
+            self.assertEqual({"schema": 1, "runId": run_id, "state": "done", "sessionId": lead_session},
+                             {k: saved[k] for k in ("schema", "runId", "state", "sessionId")})
+
+        # Negative controls: ordinary sessions, stopped/wrong leader, wrong origin, missing/mismatched linkage.
+        negatives = [
+            ("ordinary_session_no_owner", None, base_status, base_processed, lead_session),
+            ("ordinary_session_other_id", base_owner, base_status, base_processed, "OTHER-SESSION"),
+            ("stopped_leader", {**base_owner, "state": "stopped"}, base_status, base_processed, lead_session),
+            ("non_lead_origin", base_owner, {**base_status, "origin": "manual"}, base_processed, lead_session),
+            ("missing_processed", base_owner, base_status, None, lead_session),
+            ("mismatched_processed_run", base_owner, base_status, {**base_processed, "runId": "hqrun-other"}, lead_session),
+            ("mismatched_processed_project", base_owner, base_status,
+             {**base_processed, "requestingProject": str(self.project.parent)}, lead_session),
+            ("mismatched_inbox", base_owner, base_status, {**base_processed, "inboxId": "leadreq-other"}, lead_session),
+            ("processed_has_parent", base_owner, base_status, {**base_processed, "parentSessionId": "OTHER"}, lead_session),
+            ("status_has_other_parent", base_owner, {**base_status, "parentSessionId": "OTHER"}, base_processed, lead_session),
+        ]
+        for label, owner, status, processed, caller in negatives:
+            reset(owner=owner, status=status, processed=processed)
+            with self.subTest(negative=label), patch.dict(os.environ, {"MORU_SESSION_ID": caller}), \
+                    redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                self.assertEqual(0, sub.main(["--project", str(self.project), "status", "--run-id", run_id]))
+            self.assertFalse(marker.exists(), label)
+
+        # Direct JSON file reads never write result-read.json.
+        reset()
+        self.assertEqual("done", json.loads(status_path.read_text(encoding="utf-8"))["state"])
+        self.assertFalse(marker.exists())
+
     def test_isolation_is_recorded_and_defaults_to_worktree(self):
         default = sub.request_sub_run(self.project, "claude", "x", environ={}, wait_seconds=0)
         chosen = sub.request_sub_run(self.project, "codex", "x", environ={}, wait_seconds=0, isolation="readonly")
