@@ -5,6 +5,8 @@
 mod edit;
 #[path = "pretool_leader.rs"]
 mod leader;
+#[path = "pretool_leader_shell.rs"]
+mod leader_shell;
 use crate::callback_replay::CallbackReplay;
 use crate::pretool_firewall::Firewall;
 pub(crate) use edit::delivery::settled as settled_delivery;
@@ -105,13 +107,20 @@ impl PretoolProcess {
         } else {
             Path::new(cwd).to_owned()
         };
-        if LeaderCheck::outside(&effective).is_none() {
+        let Some(leader) = LeaderCheck::read(&effective) else {
+            return false;
+        };
+        // A leader passes only with both proofs: its own allowlist here and
+        // the ordinary read below. Recorded activity stays with Python.
+        if leader.leads() && !leader_shell::reads(command) {
             return false;
         }
         let Some(executable) = crate::pretool_scope::read_sequence(command, &effective) else {
-            return edit::active_bash::quiet(launcher, &args[0], payload, command, false).is_some();
+            return !leader.leads()
+                && edit::active_bash::quiet(launcher, &args[0], payload, command, false).is_some();
         };
         crate::pretool_guard::CallbackGuard::pretool_ready(launcher, &args[0], executable)
+            && (!leader.leads() || leader.confirm(&effective).is_some())
     }
 }
 

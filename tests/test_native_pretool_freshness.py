@@ -168,6 +168,21 @@ class NativePretoolFreshnessTests(FreshnessFixture):
         for alias in ALIASES:
             self.assert_route(alias, request(self.project), native=alias == ALIASES[0])
 
+    def test_leader_rule_drift_replays_leader_reads(self):
+        owner = self.project / ".moru/hq/owner.json"
+        owner.parent.mkdir(exist_ok=True)
+        self.addCleanup(owner.unlink)
+        owner.write_text(json.dumps(dict(schema=1, kind="leader", state="running",
+                                         sessionId="synthetic-pretool")))
+        flags = {"MORU_SESSION_ID": "synthetic-pretool"}
+        payload = request(self.project, "cat AGENTS.md")
+        for alias in ALIASES:
+            self.assert_route(alias, payload, native=True, **flags)
+            self.assertEqual(SILENT, self.compare(alias, payload, **flags)[0])
+        self.change("moru_project_leader.py")
+        for alias in ALIASES:
+            self.assert_route(alias, payload, native=False, **flags)
+
     def test_shared_owner_can_deny_a_previously_native_read(self):
         self.change("claude_pretool_gate.py", b"""
 import os, sys

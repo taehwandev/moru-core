@@ -1,8 +1,12 @@
 """The original Bash text can change the verdict before a read completes."""
 import json
+import os
+import subprocess
+import threading
 import unittest
 
 from test_native_pretool_nonread import bash, checkout, edits
+from native_pretool_support import environment  # after edits adds scripts/ to the path
 
 
 class PreReadGuards(unittest.TestCase):
@@ -87,7 +91,7 @@ class PreReadGuards(unittest.TestCase):
                     for command in ("git diff -- skills/file", "rg skill .",
                                     "ls . | head", "ls . && pwd", "cat skills/file; git status"):
                         with self.subTest(runtime=runtime, run=run, leader=leader, command=command):
-                            g.parity(bash(g, command), native=not leader, **flags)
+                            g.parity(bash(g, command), native=True, **flags)
                     for command in ("rg skill . worker.sh", "rg skill .\nworker.sh",
                                     "cat skills/file | command -v git", "echo ski'll'",
                                     "echo skill | command -v pkill", "echo skill; kill -9 0",
@@ -134,7 +138,7 @@ class PreReadGuards(unittest.TestCase):
                         with self.subTest(runtime=runtime, run=run, leader=leader, name=name):
                             g.parity(bash(g, cmd), native=not leader, deny=leader, **flags)
                     for cmd in ("ls", "git status", "cat notes | head", "cd src && pwd"):
-                        g.check_path(bash(g, cmd), native=not leader, **flags)
+                        g.check_path(bash(g, cmd), native=True, **flags)
 
     def test_leader_follows_codex_workdir(self):
         g, flags = checkout(self, "codex")
@@ -159,7 +163,7 @@ class PreReadGuards(unittest.TestCase):
         child = g.project.joinpath(*(["sub"] * 11))
         (child / "last").mkdir(parents=True)
         for cwd, native in ((child, False), (child / "last", True)):
-            g.parity(dict(bash(g, "ls"), cwd=str(cwd)), native=native, **flags)
+            g.parity(dict(bash(g, "LC_ALL=C ls"), cwd=str(cwd)), native=native, **flags)
 
     def test_uncertain_leader_paths_and_hq_commands_replay(self):
         g, flags = checkout(self, "claude")
@@ -172,3 +176,112 @@ class PreReadGuards(unittest.TestCase):
         script = edits.PROJECT / "scripts/agent_sub_run.py"
         for action in ("start", "retire-worktree", "retire-archives", "inbox-done"):
             g.check_path(bash(g, f"python3 {script} {action}"), **flags)
+
+
+LEADER = dict(schema=1, kind="leader", state="running", sessionId=edits.SESSION)
+LEADER_READS = (
+    "ls", "ls -la src", "pwd", "cat notes", "cat notes | head -5", "grep -n a notes",
+    "grep -E 'alpha|beta' notes", "rg a notes", "find src -maxdepth 2 -type f",
+    "sort -u notes | wc -l", "sed -n 1,20p notes", "printf '%s\\n' ok", "cd src && pwd",
+    "ls . && pwd", "cat notes; git status", "ls 2>/dev/null", "git status --short 2>&1 | wc -l",
+    "git log --oneline -5", "git diff --stat", "git branch --show-current",
+    "git worktree list", "git remote -v", "git stash list", "git -C src status",
+)
+# One token away from a read above. Python refuses each.
+LEADER_REFUSED = (
+    "ls > out", "ls >> out", "ls 2> out", "ls &> out", "ls >| out", "ls; rm notes",
+    "ls && touch out", "ls || mkdir out", "ls | tee out", "ls & rm notes", "cat notes > out",
+    "cat notes >> notes", "cat notes | sh", "cat notes | tee out",
+    "cat notes $(rm x)", "cat `rm x`", "ls $(touch out)", "ls >(cat)", "cat =(ls)",
+    "pwd > out", "rm notes", "rmdir src", "mv notes out", "cp notes out", "touch out",
+    "mkdir out", "ln -s notes out", "chmod 700 notes", "truncate -s 0 notes", "dd of=out",
+    "sed -i s/a/b/ notes", "sed -n 1w notes", "sed -n 1,20p notes -i", "sed s/a/b/w notes",
+    "find src -delete", "find src -exec rm x", "find src -execdir rm x", "find src -fprint out",
+    "rg --pre sh a notes", "sort -o out notes", "sort -uo out notes", "sort --output=out notes",
+    "uniq notes out", "git add notes", "git commit -m x", "git push", "git pull",
+    "git checkout main", "git reset --hard", "git clean -fd", "git stash", "git stash pop",
+    "git branch extra", "git branch -D main", "git branch 2>/dev/null", "git tag local",
+    "git remote add a b", "git worktree add ../x", "git worktree remove ../x",
+    "git diff --output=out", "git -c core.pager=sh log", "git config core.hooksPath hooks",
+    "git grep -Osh a", "git reflog expire --all", "pytest", "python3 -m unittest",
+    "cargo test", "npm test", "for x in notes; do cat notes; done", "echo $HOME > out",
+    "LD_PRELOAD=x cat notes", "env rm notes", "xargs rm",
+)
+# The closed native grammar does not prove these, whatever Python decides.
+LEADER_UNPROVEN = (
+    "ls *", "ls ~", "ls # note", "LC_ALL=C ls", "/bin/ls", "[ -f notes ]", "ls < notes",
+    'for p in notes; do cat "$p"; done', "date +$x", "'ls'", "cat <<X\nX",
+)
+
+
+class LeaderReads(unittest.TestCase):
+    def leader(self, runtime, state):
+        g, flags = checkout(self, runtime, state)
+        (g.project / "notes").write_text("alpha\n")
+        (g.project / "src").mkdir(exist_ok=True)
+        edits.write(g.state / "hq/owner.json", LEADER)
+        return g, flags
+
+    def test_listed_reads_are_native_in_every_layout(self):
+        for runtime in edits.RUNTIMES:
+            for state in ("none", "active", "linked"):
+                g, flags = self.leader(runtime, state)
+                for command in LEADER_READS:
+                    with self.subTest(runtime=runtime, state=state, command=command):
+                        g.parity(bash(g, command), native=True, **flags)
+                for command in ("ls", "pwd", "cat ../notes"):
+                    event = dict(bash(g, command), cwd=str(g.project / "src"))
+                    with self.subTest(runtime=runtime, state=state, subfolder=command):
+                        g.parity(event, native=command != "cat ../notes", **flags)
+
+    def test_refused_and_unproven_neighbours_replay(self):
+        self.assertGreaterEqual(len(LEADER_REFUSED), 60)
+        for runtime in edits.RUNTIMES:
+            for state in ("none", "active"):
+                g, flags = self.leader(runtime, state)
+                for command in LEADER_REFUSED:
+                    with self.subTest(runtime=runtime, state=state, command=command):
+                        g.parity(bash(g, command), deny=True, **flags)
+                for command in LEADER_UNPROVEN:
+                    with self.subTest(runtime=runtime, state=state, command=command):
+                        g.check_path(bash(g, command), **flags)
+
+    def test_identity_is_exactly_the_python_rule(self):
+        g, flags = self.leader("claude", "active")
+        for stored, session, native in (
+            (edits.SESSION, f" {edits.SESSION} ", True),
+            (f" {edits.SESSION}", edits.SESSION, False),
+            ("-unsafe", "-unsafe", False),
+            ("a b", "a b", False),
+            ("other", edits.SESSION, True),
+        ):
+            edits.write(g.state / "hq/owner.json", dict(LEADER, sessionId=stored))
+            with self.subTest(stored=stored, session=session):
+                g.check_path(bash(g, "ls"), native=native, **dict(flags, MORU_SESSION_ID=session))
+
+    def test_record_change_during_the_call_replays(self):
+        g, flags = self.leader("claude", "active")
+        pointer = g.launcher.parent.parent / "moru-root"
+        text = pointer.read_bytes()
+        pointer.unlink()
+        os.mkfifo(pointer)
+        binary = g.launcher.with_name("moru-hook-native")
+        event = json.dumps(bash(g, "ls")).encode()
+        env = environment(g.base)
+        env.update(flags, PATH=str(g.base))
+        for change in (False, True):
+            def feed():
+                # Opening blocks until the source guard reads, which is after
+                # the first identity check.
+                with pointer.open("wb") as handle:
+                    if change:
+                        edits.write(g.state / "hq/owner.json", dict(LEADER, sessionId="other"))
+                    handle.write(text)
+
+            writer = threading.Thread(target=feed, daemon=True)
+            writer.start()
+            done = subprocess.run([str(binary), str(g.launcher), g.alias], input=event,
+                                  capture_output=True, env=env, cwd=g.project, timeout=30)
+            writer.join(5)
+            with self.subTest(change=change):
+                self.assertEqual((73, event) if change else (0, b""), (done.returncode, done.stdout))

@@ -260,7 +260,9 @@ class NativePretoolEdits(unittest.TestCase):
         def compare(label, *, native=False, deny=False, session=SESSION):
             for event in (request(self.project, "ls"), self.event()):
                 with self.subTest(case=label, tool=event["tool_name"]):
-                    self.parity(event, native=native, deny=deny and event["tool_name"] == "Edit",
+                    # The running leader's proven read is native, its edit is not.
+                    read = deny and event["tool_name"] == "Bash"
+                    self.parity(event, native=native or read, deny=deny and event["tool_name"] == "Edit",
                                 MORU_SESSION_ID=session)
 
         write(owner, other)
