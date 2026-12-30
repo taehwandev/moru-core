@@ -163,6 +163,7 @@ fn confirmed(
     session: &str,
     recheck: impl FnOnce() -> Option<()>,
 ) -> Option<(fs::File, fs::File)> {
+    let leader = super::super::LeaderCheck::outside(root)?;
     let claims = root.join(".moru/claims");
     let claim = {
         let _locks = locked(root)?;
@@ -173,9 +174,7 @@ fn confirmed(
     // revoked. Re-evaluate paths without blocking registry writers.
     recheck()?;
     let _locks = locked(root)?;
-    if super::super::possible_leader(root) {
-        return None;
-    }
+    leader.confirm(root)?;
     State::empty(&claims)?;
     if run::Admission::bash(root, runtime, session)? != claim {
         return None;

@@ -145,3 +145,30 @@ class PreReadGuards(unittest.TestCase):
         call = {"cmd": cmd, "workdir": str(other)}
         edits.write(g.transcript, {"payload": {"type": "function_call", "arguments": json.dumps(call)}})
         g.parity(bash(g, cmd, transcript_path=str(g.transcript)), deny=True, **flags)
+
+        edits.write(other / ".moru/hq/owner.json", dict(
+            schema=1, kind="leader", state="running", sessionId="other"))
+        edits.write(g.state / "hq/owner.json", dict(
+            schema=1, kind="leader", state="running", sessionId=edits.SESSION))
+        g.parity(bash(g, cmd, transcript_path=str(g.transcript)), native=True, **flags)
+
+    def test_leader_walk_includes_exactly_eleven_parents(self):
+        g, flags = checkout(self, "claude")
+        edits.write(g.state / "hq/owner.json", dict(
+            schema=1, kind="leader", state="running", sessionId=edits.SESSION))
+        child = g.project.joinpath(*(["sub"] * 11))
+        (child / "last").mkdir(parents=True)
+        for cwd, native in ((child, False), (child / "last", True)):
+            g.parity(dict(bash(g, "ls"), cwd=str(cwd)), native=native, **flags)
+
+    def test_uncertain_leader_paths_and_hq_commands_replay(self):
+        g, flags = checkout(self, "claude")
+        edits.write(g.state / "hq/owner.json", dict(
+            schema=1, kind="leader", state="running", sessionId="other"))
+        alias = g.base / "alias"
+        alias.symlink_to(g.project)
+        for cwd in (alias, g.project / "src/..", "~/project"):
+            g.check_path(dict(bash(g, "ls"), cwd=str(cwd)), **flags)
+        script = edits.PROJECT / "scripts/agent_sub_run.py"
+        for action in ("start", "retire-worktree", "retire-archives", "inbox-done"):
+            g.check_path(bash(g, f"python3 {script} {action}"), **flags)

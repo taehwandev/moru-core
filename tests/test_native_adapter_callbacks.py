@@ -317,6 +317,18 @@ class AdapterCallbacks(unittest.TestCase):
         self.replay("agy-hook", "pre-invocation", self.step)
         self.replay("agy-hook", "pre-tool", self.command("moru-hook finish"))
 
+    def test_agy_command_uses_nearest_running_leader(self):
+        owner = self.project / ".moru/hq/owner.json"
+        owner.parent.mkdir(parents=True)
+        owner.write_text('{"schema":1,"kind":"leader","state":"running","sessionId":"leader"}')
+        case = ("agy-hook", "pre-tool", self.command("pwd"))
+        self.env["MORU_SESSION_ID"] = "worker"
+        self.assertEqual(self.invoke(*case, backend="python"), self.invoke(*case, PATH=str(self.trap)))
+        self.assertFalse((self.base / "home/calls").exists())
+        self.replay(*case, MORU_SESSION_ID=" leader ")
+        owner.write_text('{"sessionId":"leader"}')
+        self.replay(*case)
+
     def test_agy_shared_reader_parity(self):
         from native_pretool_compounds import INSPECTIONS, INSPECTION_TRAPS
 

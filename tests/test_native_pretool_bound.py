@@ -14,6 +14,26 @@ SUPERVISOR = "python3 tools/agent_shell_run.py start --name local -- "
 
 
 class BoundScope(unittest.TestCase):
+    def test_hq_worker_below_main_owner(self):
+        prepare = edits.prepare
+
+        def worker(base):
+            launcher, project = prepare(base)
+            root = base / "main"
+            edits.write(root / ".moru/hq/owner.json", dict(
+                schema=1, kind="leader", state="running", sessionId="main-leader"))
+            target = root / ".moru/worktrees/topic"
+            target.parent.mkdir()
+            return launcher, project.rename(target)
+
+        with edits.patch.object(edits, "prepare", worker):
+            for runtime in edits.RUNTIMES:
+                g, flags = checkout(self, runtime, "linked")
+                g.parity(bash(g, "ls"), native=True, **flags)
+                g.effects(bash(g), **flags)
+                if runtime == "codex":
+                    g.effects(g.event(), **flags)
+
     def test_python_input_is_one_body_with_a_proven_terminator(self):
         script = "python3 - <<'PY'\nprint(2)\nPY"
         for runtime in edits.RUNTIMES:

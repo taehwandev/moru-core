@@ -3,9 +3,12 @@
 //! evaluation, writes or new policy. Tests: actual generated pretool callbacks.
 #[path = "pretool_edit.rs"]
 mod edit;
+#[path = "pretool_leader.rs"]
+mod leader;
 use crate::callback_replay::CallbackReplay;
 use crate::pretool_firewall::Firewall;
 pub(crate) use edit::delivery::settled as settled_delivery;
+pub(crate) use leader::LeaderCheck;
 use serde_json::Value;
 use std::{
     env,
@@ -102,7 +105,7 @@ impl PretoolProcess {
         } else {
             Path::new(cwd).to_owned()
         };
-        if possible_leader(&effective) {
+        if LeaderCheck::outside(&effective).is_none() {
             return false;
         }
         let Some(executable) = crate::pretool_scope::read_sequence(command, &effective) else {
@@ -110,15 +113,6 @@ impl PretoolProcess {
         };
         crate::pretool_guard::CallbackGuard::pretool_ready(launcher, &args[0], executable)
     }
-}
-
-fn possible_leader(cwd: &Path) -> bool {
-    env::var_os("MORU_SESSION_ID").is_some_and(|id| !id.is_empty())
-        && cwd.ancestors().take(12).any(|dir| {
-            !dir.join(".moru/hq/owner.json")
-                .symlink_metadata()
-                .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
-        })
 }
 
 fn guarded_command(command: &str) -> bool {

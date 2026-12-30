@@ -103,6 +103,7 @@ class ActiveBashTests(unittest.TestCase):
                     dict(schema=1, kind="leader", state="running", sessionId="synthetic-leader"))
         gate.parity(bash(gate), deny=True, MORU_SESSION_ID="synthetic-leader")
         gate.effects(bash(gate))
+        gate.effects(bash(gate), MORU_SESSION_ID=edits.SESSION)
 
     def test_compound_and_malformed_commands(self):
         gate = checkout(self, "claude")

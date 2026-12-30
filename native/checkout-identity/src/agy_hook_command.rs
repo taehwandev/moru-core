@@ -3,10 +3,8 @@
 //! forbidden imports: command execution, workflow entry, delivery and record writers;
 //! callers/tests: agy_hook_process, test_native_adapter_callbacks;
 //! verification: forced Python parity, failing interpreter and exact replay.
-use crate::{
-    callback_state::LocalState, pretool_scope, python_json::Value, python_text::PythonText,
-};
-use std::{env, fs, io::ErrorKind, path::Path};
+use crate::{pretool_process::LeaderCheck, pretool_scope, python_json::Value};
+use std::{env, path::Path};
 
 pub(super) fn quiet(payload: &Value, args: &Value) -> Option<bool> {
     // agy_hook_state.workspace takes the first entry, even with a second
@@ -30,7 +28,7 @@ pub(super) fn quiet(payload: &Value, args: &Value) -> Option<bool> {
     {
         return None;
     }
-    outside_leader_session(cwd)?;
+    LeaderCheck::outside(cwd)?;
     // A read exits _decide before workflow entry, authority, claims or
     // evidence writes. Only edits/closeout deliver docs, and only the prompt
     // and Stop hooks visit the mailbox. Do not even create their lock files.
@@ -51,24 +49,4 @@ fn needs_adapter_gate(command: &str) -> bool {
             && command
                 .split_whitespace()
                 .any(|word| word.ends_with("sh") || word.ends_with("source") || word == "."))
-}
-
-fn outside_leader_session(cwd: &Path) -> Option<()> {
-    let Some(session) = env::var_os("MORU_SESSION_ID") else {
-        return Some(());
-    };
-    let session = session.to_str()?.trim_matches(PythonText::whitespace);
-    for parent in cwd.ancestors().take(12) {
-        let path = parent.join(".moru/hq/owner.json");
-        match fs::symlink_metadata(&path) {
-            Err(e) if e.kind() == ErrorKind::NotFound => continue,
-            Ok(meta) if meta.is_file() => {}
-            _ => return None,
-        }
-        LocalState::safe_path(parent, &path)?;
-        let owner: serde_json::Value =
-            serde_json::from_str(&LocalState::read(&path, 16 * 1024)?).ok()?;
-        return (owner.get("sessionId")?.as_str()? != session).then_some(());
-    }
-    Some(())
 }

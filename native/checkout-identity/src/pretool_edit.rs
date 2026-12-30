@@ -82,17 +82,14 @@ pub(super) fn quiet(launcher: &OsStr, alias: &OsStr, payload: &Value) -> Option<
     if (required && runtime != "codex") || (patch && !required) {
         return None;
     }
+    let leader = crate::pretool_process::LeaderCheck::outside(root)?;
     CallbackGuard::root(launcher, "pretool-edit")?;
     let state = root.join(".moru");
     // state_lock resolves the logical path before deriving the lock name.
     State::safe_path(root, &state.join(".state.lock"))?;
     let _project = lock(&state.join(".state.lock.lock"))?;
     let _registry = lock(&state.join(".run-registry.json.lock"))?;
-    if env::var_os("MORU_SESSION_ID").is_some() {
-        for dir in root.ancestors().take(12) {
-            absent(&dir.join(".moru/hq/owner.json"))?;
-        }
-    }
+    leader.confirm(root)?;
     let global = match env::var_os("MORU_STATE_HOME") {
         Some(value) if Renderer::strip(value.to_str()?) == value.to_str()? => PathBuf::from(value),
         Some(_) => return None,

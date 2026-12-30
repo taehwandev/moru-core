@@ -260,11 +260,11 @@ script operand. A following filename, even across a newline, still needs
 worker inspection. These exceptions leave the other guards in place.
 
 With a session ID, check the working directory selected for the callback
-and up to eleven parents. An HQ owner marker or an uncertain lookup
-requires Python, which knows the leader's narrower allowlist. The bound
-path confirms the same directory and checks for the marker under lock
-before recording activity. The source checks for both aliases include
-the four Python guards and the queue classifier.
+and up to eleven parents. The nearest regular HQ owner record can
+stay native when it names a different running leader. Matching sessions,
+uncertain paths and invalid records require Python. Bound Bash and edit
+paths recheck the record under lock before recording activity. The source
+checks for both aliases include the four Python guards and the queue classifier.
 
 On a local macOS ARM64 build, 170 distinct commands plus three repeated
 with a leader marker exposed 173 silent passes for Claude and 160 for Codex

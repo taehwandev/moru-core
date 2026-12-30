@@ -249,6 +249,55 @@ class NativePretoolEdits(unittest.TestCase):
         self.head.write_text("ref: refs/heads/main\n")
         self.parity(self.event(), deny=True)
 
+    def test_nearest_hq_owner_for_reads_and_edits(self):
+        self.admit()
+        owner = self.state / "hq/owner.json"
+        other = dict(schema=1, kind="leader", state="running", sessionId="other")
+        same = dict(other, sessionId=SESSION)
+        outer = self.base / ".moru/hq/owner.json"
+        write(outer, same)
+
+        def compare(label, *, native=False, deny=False, session=SESSION):
+            for event in (request(self.project, "ls"), self.event()):
+                with self.subTest(case=label, tool=event["tool_name"]):
+                    self.parity(event, native=native, deny=deny and event["tool_name"] == "Edit",
+                                MORU_SESSION_ID=session)
+
+        write(owner, other)
+        compare("nearest differs", native=True)
+        compare("stripped different", native=True, session="\x1c" + SESSION + "\u3000")
+        write(outer, other)
+        write(owner, same)
+        compare("nearest matches", deny=True)
+        compare("stripped same", deny=True, session="\x1c" + SESSION + "\u3000")
+        for label, fields in (("state", dict(state="paused")), ("schema", dict(schema=2)),
+                              ("kind", dict(kind="worker")), ("missing", {}),
+                              ("type", dict(sessionId=42)), ("blank", dict(sessionId=" ")),
+                              ("padded owner", dict(sessionId=" " + SESSION))):
+            data = dict(other, **fields)
+            if not fields:
+                del data["sessionId"]
+            write(owner, data)
+            compare(label)
+        owner.write_text("{")
+        compare("broken")
+        owner.write_text(json.dumps(other).ljust(16384))
+        compare("limit", native=True)
+        owner.write_text(json.dumps(other).ljust(16385))
+        compare("oversize")
+        owner.unlink()
+        outer.chmod(0)
+        try:
+            compare("unreadable")
+        finally:
+            outer.chmod(0o600)
+        owner.symlink_to(outer)
+        compare("file link")
+        owner.unlink()
+        owner.parent.rmdir()
+        owner.parent.symlink_to(outer.parent)
+        compare("folder link")
+
     def test_claude_read_route_and_leader_replay(self):
         self.admit()
         write(self.state / "hq/owner.json", dict(schema=1, kind="leader", state="running",

@@ -21,11 +21,6 @@ fn stamp(path: &Path) -> Option<(u64, u64, i64, i64)> {
 }
 
 fn no_overrides(root: &Path, global: &Path) -> Option<()> {
-    if env::var_os("MORU_SESSION_ID").is_some() {
-        for folder in root.ancestors() {
-            absent(&folder.join(".moru/hq/owner.json"))?;
-        }
-    }
     let staged = global.join("skill-learning/staged");
     State::safe_path(Path::new("/"), &staged)?;
     State::empty(&staged)?;
@@ -60,6 +55,7 @@ pub(super) fn admit(
         Err(env::VarError::NotPresent) => PathBuf::from(env::var_os("HOME")?).join(".moru"),
         _ => return None,
     };
+    let leader = crate::pretool_process::LeaderCheck::outside(root)?;
     CallbackGuard::root(launcher, "pretool-edit")?;
     let admission = {
         let _locks = Opening::claim_locks(root, false)?;
@@ -96,6 +92,7 @@ pub(super) fn admit(
     let opening = Opening::new(root, dir, &admission.evidence, (id, tool, relative), create)?;
     let original = if create { None } else { Some(stamp(target)?) };
     let confirm = || {
+        leader.confirm(root)?;
         no_overrides(root, &global)?;
         if !checkout(root, worker)?
             || policy_stamp != observe_policy()?

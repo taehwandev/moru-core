@@ -125,6 +125,15 @@ class Opening(PatchFixture):
 
 @unittest.skipUnless(sys.platform == "darwin", "Darwin process birth token")
 class ClaudeOpening(Opening):
+    def test_worker_edit_under_another_leader(self):
+        self.prepare(True, generation=1)
+        c = self.worker()
+        write(c.base / ".moru/hq/owner.json", dict(
+            schema=1, kind="leader", state="running", sessionId="other"))
+        self.env.update(MORU_SESSION_ID=SESSION)
+        self.worker_env.update(MORU_SESSION_ID=SESSION)
+        self.compare()
+
     def test_generated_openings(self):
         rng = random.Random(5147)
         for index in range(12):
@@ -313,6 +322,18 @@ class OpeningGit(Opening):
         self.assertEqual([1, 5, 6, 10, 11], [
             i for i, command in enumerate((self.home / "steps").read_text().splitlines(), 1)
             if command == "check-ignore"])
+
+    def test_leader_changes_during_preview(self):
+        c = self.begin()
+        self.env.update(MORU_SESSION_ID=SESSION)
+        owner = c.state / "hq/owner.json"
+        row = dict(schema=1, kind="leader", state="running", sessionId="other")
+        write(owner, row)
+        self.reset = self.save()
+        self.race(4, owner, encode(dict(row, sessionId=SESSION)))
+        self.assertEqual(SESSION, json.loads(owner.read_bytes())["sessionId"])
+        result = c.call(self.raw, backend="python", MORU_SESSION_ID=SESSION)
+        self.assertEqual("deny", json.loads(result[1])["hookSpecificOutput"]["permissionDecision"])
 
     def test_final_git_read(self):
         c = self.begin(True)

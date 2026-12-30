@@ -23,7 +23,8 @@ fn guard_differential() {
             scope::Scope::inspect(&cmd, &root, &global)
                 .is_some_and(|s| s.kind != "read_only" && s.projects.roots == [root.as_path()])
         };
-        let admitted = !gate::possible_leader(&root) && (read || bound && !guarded && writable());
+        let admitted = gate::LeaderCheck::outside(&root).is_some()
+            && (read || bound && !guarded && writable());
         println!(
             "guard {}",
             if !admitted {
@@ -107,6 +108,16 @@ fn fixture(root: &Path, session: &str, id: &str) -> Value {
 
 #[test]
 fn recheck_only_current_run_before_both_writes() {
+    // Isolate the process-wide session from other cargo tests.
+    if env::var("MORU_SESSION_ID").as_deref() != Ok("local") {
+        let status = std::process::Command::new(env::current_exe().unwrap())
+            .arg("recheck_only_current_run_before_both_writes")
+            .env("MORU_SESSION_ID", "local")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
     let temp = env::temp_dir()
         .canonicalize()
         .unwrap()
@@ -119,12 +130,21 @@ fn recheck_only_current_run_before_both_writes() {
     for name in [".state.lock.lock", ".run-registry.json.lock"] {
         fs::write(state.join(name), b"").unwrap();
     }
-    for change in ["cancel", "owner", "claims", "peer"] {
+    let owner = state.join("hq/owner.json");
+    fs::create_dir(state.join("hq")).unwrap();
+    let appoint = |id: &str| {
+        let row = json!({"schema":1,"kind":"leader","state":"running","sessionId":id});
+        fs::write(&owner, row.to_string()).unwrap();
+    };
+    for change in ["cancel", "owner", "claims", "leader", "handoff", "peer"] {
+        appoint("other");
         let mut rows = json!({"schema_version":1,"runs":[current,peer]});
         fs::write(&registry, rows.to_string()).unwrap();
         let result = record(&temp, &temp.join("global"), "claude", "local", || {
             let _guard = locked(&temp).unwrap();
             match change {
+                "leader" => appoint("local"),
+                "handoff" => appoint("new"),
                 "cancel" => rows["runs"][0]["state"] = json!("cancelled"),
                 "owner" => rows["runs"][0]["owner"] = json!("changed"),
                 "claims" => {
