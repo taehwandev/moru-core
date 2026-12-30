@@ -42,7 +42,8 @@ from support.path_inventory import ordered_paths
 LEASE_SECONDS = 30 * 60
 CLAIMED = "claimed"
 DELIVERED = "delivered"
-_HQ_DONE_KEY = re.compile(r"^hq:run:([A-Za-z0-9][A-Za-z0-9_-]{0,127}):done$")
+_HQ_RUN_ID = r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}"
+_HQ_DONE_KEY = re.compile(rf"^hq:run:({_HQ_RUN_ID}):done$")
 _MAX_HQ_JSON_BYTES = 256 * 1024
 
 # In-process adapters can abandon a callback without exiting. Deferred output
@@ -206,8 +207,7 @@ def _already_officially_read_hq_done(project: Path, packet: dict[str, object], c
     status = _read_hq_json(project, run_id, "status.json")
     if not status:
         return False
-    if (status.get("runId") != run_id or status.get("state") != "done"
-            or status.get("continuedBy") not in (None, "")):
+    if status.get("runId") != run_id or status.get("state") != "done":
         return False
     if status.get("decisionNeeded") or status.get("usagePause") or status.get("limitReached"):
         return False
@@ -220,9 +220,28 @@ def _already_officially_read_hq_done(project: Path, packet: dict[str, object], c
                 or core_finish.get("finishStatus") not in (None, "", "completed")):
             return False
     parent_session = status.get("parentSessionId")
-    if isinstance(parent_session, str) and parent_session.strip():
-        return parent_session.strip().lower() == target.lower()
-    return parent_session in (None, "") and status.get("origin") == "lead_sub"
+    parent_matches = isinstance(parent_session, str) and parent_session.strip().lower() == target.lower()
+    continued_by = status.get("continuedBy")
+    if continued_by in (None, ""):
+        return parent_matches or (parent_session in (None, "") and status.get("origin") == "lead_sub")
+
+    # Control adds continuedBy after the read. Require a finished original
+    # and a reciprocal link within the same requesting session.
+    if (not parent_matches or type(status.get("schema")) is not int or status.get("schema") != 1
+            or closeout != "finished" or core_finish is None or core_finish.get("finishStatus") != "completed"
+            or not isinstance(continued_by, str) or continued_by == run_id
+            or not re.fullmatch(_HQ_RUN_ID, continued_by)):
+        return False
+    successor = _read_hq_json(project, continued_by, "status.json")
+    if not successor:
+        return False
+    successor_parent = successor.get("parentSessionId")
+    successor_state = successor.get("state")
+    return (type(successor.get("schema")) is int and successor.get("schema") == 1
+            and successor.get("runId") == continued_by and successor.get("previousRunId") == run_id
+            and successor.get("replacesRunId") in (None, "") and successor.get("continuedBy") != run_id
+            and isinstance(successor_state, str) and bool(successor_state.strip())
+            and isinstance(successor_parent, str) and successor_parent.strip().lower() == target.lower())
 
 
 def _claim_from_store(

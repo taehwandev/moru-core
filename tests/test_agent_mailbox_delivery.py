@@ -993,6 +993,38 @@ class ExplicitDedupeKeyMailboxTests(unittest.TestCase):
         self.assertEqual(0, self.store.status("antigravity")["pending"])
         self.assertEqual(1, self.store.status("antigravity")["acked"])
 
+    def test_verified_continued_hq_done_is_silently_consumed_but_followup_is_delivered(self):
+        run_id, successor = "hqrun-original", "hqrun-successor"
+        key = f"hq:run:{run_id}:done"
+        self._write_hq_run(run_id, {
+            "schema": 1, "runId": run_id, "state": "done", "parentSessionId": self.TARGET_UUID,
+            "closeout": "finished", "coreFinish": {"verified": True, "finishStatus": "completed"},
+            "continuedBy": successor,
+        }, {
+            "schema": 1, "runId": run_id, "state": "done",
+            "sessionId": self.TARGET_UUID, "readAt": "2026-12-30T04:40:00Z",
+        })
+        self._write_hq_run(successor, {
+            "schema": 1, "runId": successor, "previousRunId": run_id, "state": "decision_needed",
+            "parentSessionId": self.TARGET_UUID,
+        })
+        self._send_hq("Original completion", dedupe_key=key)
+        self.assertEqual([], pending_hq_results(self.project, "claude", self.TARGET_UUID))
+        payload = {"session_id": "lead-stop", "cwd": str(self.project), "stop_hook_active": False}
+        env = {"MORU_SESSION_ID": self.TARGET_UUID, "MORU_STOP_RUNTIME": "claude"}
+        self.assertEqual({}, self._run_claude_stop(payload, env))
+        self.assertEqual(0, self.store.status("claude")["pending"])
+        self.assertEqual(1, self.store.status("claude")["acked"])
+
+        original = self._send_hq("Original completion", recipient="codex", dedupe_key=key)
+        followup = self._send_hq("Follow-up decision", recipient="codex",
+                                 dedupe_key=f"hq:run:{successor}:decision_needed")
+        with patch.dict(os.environ, env), redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(0, hook.deliver(payload, "codex"))
+        self.assertNotIn(original["message_id"], output.getvalue())
+        self.assertIn(followup["message_id"], output.getvalue())
+        self.assertEqual(1, self.store.status("codex")["acked"])
+
     def test_already_queued_hq_result_preserves_unread_other_session_failure_approval_abnormal_and_followup(self):
         base_status = {"schema": 1, "runId": "hqrun-base", "state": "done", "origin": "lead_sub",
                        "parentSessionId": None, "closeout": "finished"}
@@ -1032,6 +1064,33 @@ class ExplicitDedupeKeyMailboxTests(unittest.TestCase):
              {**base_status, "runId": "hqrun-nonlead", "origin": "manual"},
              {**base_receipt, "runId": "hqrun-nonlead"}),
         ]
+        finished = {"verified": True, "finishStatus": "completed"}
+        # Each linked case starts with complete evidence. Change one proof at a time.
+        for label, original_override, successor_override in (
+            ("invalid_link", {"continuedBy": "../hqrun-next"}, {}),
+            ("self_link", {"continuedBy": "hqrun-self_link"}, {}),
+            ("unavailable_successor", {"continuedBy": "hqrun-missing"}, {}),
+            ("independent_successor", {}, {"previousRunId": None}),
+            ("foreign_successor", {}, {"parentSessionId": self.OTHER_UUID}),
+            ("forged_successor_id", {}, {"runId": "hqrun-unrelated"}),
+            ("wrong_successor_schema", {}, {"schema": True}),
+            ("incomplete_successor", {}, {"state": None}),
+            ("replacement", {}, {"replacesRunId": "hqrun-replaced"}),
+            ("unverified_original", {"coreFinish": None}, {}),
+            ("unfinished_original", {"closeout": None}, {}),
+            ("unbound_original", {"parentSessionId": None}, {}),
+        ):
+            run_id = f"hqrun-{label}"
+            successor = f"{run_id}-next"
+            self._write_hq_run(successor, {
+                "schema": 1, "runId": successor, "previousRunId": run_id, "state": "running",
+                "parentSessionId": self.TARGET_UUID, **successor_override,
+            })
+            cases.append((label, run_id, "done", {
+                **base_status, "runId": run_id, "parentSessionId": self.TARGET_UUID,
+                "coreFinish": finished, "continuedBy": successor, **original_override,
+            }, {**base_receipt, "runId": run_id}))
+
         env = {"MORU_SESSION_ID": self.TARGET_UUID, "MORU_STOP_RUNTIME": "claude"}
         for idx, (label, run_id, state, status, receipt) in enumerate(cases):
             self._write_hq_run(run_id, status, receipt)
