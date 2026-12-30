@@ -18,6 +18,55 @@ import subprocess  # noqa: E402
 MESSAGE = "feat: add hello"
 
 
+def reported_stash_fixture(git, target, work):
+    """Build the reported 35 M + 1 A index and two successors touching 18 paths."""
+    (work / "hello.sh").unlink(missing_ok=True)
+    paths = [f"tracked-{number:02}.txt" for number in range(35)]
+    for path in paths:
+        (target / path).write_text("base\n")
+    git(target, "add", "--", *paths)
+    git(target, "commit", "-qm", "fixture base")
+    base = git(target, "rev-parse", "HEAD").strip()
+    git(work, "reset", "--hard", base)
+    for root in (target, work):
+        for path in paths:
+            (root / path).write_text("first\n")
+        (root / "added.sh").write_text("first addition\n")
+        (root / "added.sh").chmod(0o755)
+        git(root, "add", "--", *paths, "added.sh")
+    git(work, "commit", "-qm", "first")
+    first = git(work, "rev-parse", "HEAD").strip()
+    stash = git(target, "stash", "create", "synthetic report").strip()
+    for treeish in (f"{stash}^2", stash):
+        assert git(target, "rev-parse", f"{treeish}^{{tree}}") == git(target, "rev-parse", f"{first}^{{tree}}")
+    status = git(target, "status", "--porcelain").splitlines()
+    assert sorted(line[:2] for line in status) == ["A "] + ["M "] * 35
+    for number, group in enumerate((paths[:9], paths[9:18]), 2):
+        for path in group:
+            (work / path).write_text(f"successor {number}\n")
+        git(work, "commit", "-qam", f"successor {number}")
+    tip = git(work, "rev-parse", "HEAD").strip()
+    assert len(git(work, "diff", "--name-only", first, tip).splitlines()) == 18
+    return base, first, tip
+
+
+@contextmanager
+def fail_ref_commit(checkout_file, expected):
+    from agent_integrate_ff import prepared_ref
+
+    @contextmanager
+    def reject_after_install(*args):
+        with prepared_ref(*args):
+            def reject():
+                if checkout_file.read_text() != expected:
+                    raise AssertionError("successor files were never installed")
+                raise ValueError("ref transaction failed")
+            yield reject
+
+    with patch("agent_integrate_ff.prepared_ref", reject_after_install):
+        yield
+
+
 class LandCommitTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -62,7 +111,8 @@ class LandCommitTests(unittest.TestCase):
         return code, out.getvalue(), err.getvalue()
 
     def state(self):
-        return (self.git(self.project, "rev-parse", "HEAD"), self.git(self.project, "status", "--porcelain"))
+        return (self.git(self.project, "rev-parse", "HEAD"),
+                self.git(self.project, "--no-optional-locks", "status", "--porcelain"))
 
     def assert_refused(self, expected, *extra):
         before = self.state()
@@ -159,6 +209,75 @@ class LandCommitTests(unittest.TestCase):
         self.assertEqual("follow-up\n", (self.project / "README.md").read_text())
         self.assertEqual("", self.git(self.project, "stash", "list"))
 
+    def test_reported_staged_stash_lands_and_records_the_original_index(self):
+        base, first, tip = reported_stash_fixture(self.git, self.project, self.work)
+        code, out, error = self.cli("--keep-worktree")
+        self.assertEqual(0, code, error)
+        recovery = json.loads(out)["recoveryRef"]
+        self.assertIn("/staged/", recovery)
+        self.assertIn(f"original index tree: {first}", error)
+        self.assertEqual(first, self.git(self.project, "rev-parse", recovery).strip())
+        self.assertEqual(base, self.git(self.project, "rev-parse", recovery + "^").strip())
+        self.assertEqual((tip + "\n", ""), self.state())
+        self.assertEqual("successor 3\n", (self.project / "tracked-10.txt").read_text())
+
+    def test_staged_mismatches_and_non_fast_forward_are_refused_before_source_commit(self):
+        base, _, tip = reported_stash_fixture(self.git, self.project, self.work)
+        path = self.project / "tracked-00.txt"
+        (self.work / "pending.txt").write_text("worker edit\n")
+        self.assert_refused("already committed", "--message", MESSAGE)
+        self.assertEqual(tip, self.git(self.work, "rev-parse", "HEAD").strip())
+        self.assertEqual("?? pending.txt\n", self.git(self.work, "status", "--porcelain"))
+        (self.work / "pending.txt").unlink()
+
+        path.write_text("base\n")
+        self.assert_refused("content or mode")
+        path.write_text("first\n")
+        path.chmod(0o755)
+        self.assert_refused("content or mode")
+        path.chmod(0o644)
+        added = self.project / "added.sh"
+        added.unlink()
+        self.assert_refused("path spelling")
+        added.write_text("first addition\n")
+        added.chmod(0o755)
+        self.git(self.project, "reset", "-q", base, "--", path.name)
+        self.assert_refused("partially staged")
+        self.git(self.project, "add", path.name)
+        (self.project / "extra").write_text("elsewhere\n")
+        self.git(self.project, "add", "extra")
+        self.assert_refused("partially staged")
+        self.git(self.project, "reset", "-q", base, "--", "extra")
+        (self.project / "extra").unlink()
+
+        self.git(self.project, "commit", "-qm", "owner staged work")
+        path.write_text("diverged\n")
+        self.git(self.project, "add", path.name)
+        self.assert_refused("fast-forward")
+        self.assertEqual(tip, self.git(self.work, "rev-parse", "HEAD").strip())
+
+    def test_overlapping_pending_changes_cannot_be_committed_into_a_diverged_target(self):
+        self.git(self.project, "commit", "--allow-empty", "-qm", "owner")
+        (self.project / "README.md").write_text("local draft\n")
+        (self.work / "README.md").write_text("pending task edit\n")
+        tip = self.git(self.work, "rev-parse", "HEAD")
+        self.assert_refused("already committed", "--message", MESSAGE)
+        self.assertEqual(tip, self.git(self.work, "rev-parse", "HEAD"))
+        self.assertEqual("local draft\n", (self.project / "README.md").read_text())
+
+    def test_post_merge_hook_blocks_recovery_with_default_and_custom_paths(self):
+        reported_stash_fixture(self.git, self.project, self.work)
+        for folder in (".git/hooks", ".moru/custom-hooks"):
+            hooks = self.project / folder
+            hooks.mkdir(exist_ok=True)
+            hook = hooks / "post-merge"
+            hook.write_text("#!/bin/sh\nexit 1\n")
+            hook.chmod(0o755)
+            if folder != ".git/hooks":
+                self.git(self.project, "config", "core.hooksPath", folder)
+            self.assert_refused("post-merge hook")
+        self.assertEqual("", self.git(self.project, "for-each-ref", "refs/moru/integration-recovery"))
+
     def test_mismatch_partial_stage_and_lock_preserve_checkout(self):
         self.duplicate_first_commit()
         index = self.project / ".git/index"
@@ -184,21 +303,11 @@ class LandCommitTests(unittest.TestCase):
         self.assertEqual(original, index.read_bytes())
 
     def test_ref_failure_restores_original_files_and_index(self):
-        from agent_integrate_ff import prepared_ref
-
         _, first, _ = self.duplicate_first_commit()
         index = self.project / ".git/index"
         original = index.read_bytes()
 
-        @contextmanager
-        def fail_commit(*args):
-            with prepared_ref(*args):
-                def reject():
-                    self.assertEqual("follow-up\n", (self.project / "README.md").read_text())
-                    raise ValueError("ref transaction failed")
-                yield reject
-
-        with patch("agent_integrate_ff.prepared_ref", fail_commit):
+        with fail_ref_commit(self.project / "README.md", "follow-up\n"):
             self.assert_refused("original checkout verified", "--keep-worktree")
         self.assertEqual("first\n", (self.project / "README.md").read_text())
         self.assertEqual("0\n", (self.project / "file-0").read_text())
@@ -206,6 +315,19 @@ class LandCommitTests(unittest.TestCase):
         self.assertEqual(original, index.read_bytes())
         self.assertEqual(first, self.git(self.project, "for-each-ref", "--format=%(objectname)",
                                         "refs/moru/integration-recovery").strip())
+
+    def test_ref_failure_restores_the_staged_stash(self):
+        _, first, _ = reported_stash_fixture(self.git, self.project, self.work)
+        index = self.project / ".git/index"
+        state = self.state()
+        original = index.read_bytes()
+        with fail_ref_commit(self.project / "tracked-00.txt", "successor 2\n"):
+            self.assert_refused("original checkout verified", "--keep-worktree")
+        self.assertEqual(state, self.state())
+        self.assertEqual(original, index.read_bytes())
+        self.assertEqual("first\n", (self.project / "tracked-00.txt").read_text())
+        self.assertEqual(first, self.git(self.project, "for-each-ref", "--format=%(objectname)",
+                                        "refs/moru/integration-recovery/staged").strip())
 
     def test_edit_during_ref_prepare_is_preserved_and_refused(self):
         from agent_integrate_ff import prepared_ref

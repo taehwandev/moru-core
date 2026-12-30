@@ -87,8 +87,8 @@ sequence changes no push, remote PR merge, protected-branch, or permission rule.
 #### Recover a duplicate patch in the primary checkout
 
 When the owner explicitly approves local integration and the primary checkout
-already holds the full unstaged patch of the first reviewed commit, run this
-from the finished, clean task worktree:
+already holds the full patch of the first reviewed commit, run this from the
+clean task worktree after its same-session finish with `git_write` authority:
 
 ```text
 python3 <MORU_ROOT>/scripts/agent_integrate_ff.py <absolute-primary-checkout> <full-reviewed-tip-sha>
@@ -96,18 +96,24 @@ python3 <MORU_ROOT>/scripts/agent_integrate_ff.py <absolute-primary-checkout> <f
 
 Use the script from the trusted Moru rules checkout. Keep editors and other
 Git operations idle in the primary checkout for the duration. The helper
-requires a linear fast-forward and an index matching the original HEAD.
-It compares the actual file bytes, Git modes and full non-ignored file set
-against the first commit, including deletions and additions, before applying
-later commits. It refuses partial staging, hidden index entries, submodules
-and ambiguous or conflicting checkout state. The HQ `land --commit` command
-uses the same checks when owner-approved changes overlap a fast-forward.
+requires a linear fast-forward. The entire primary index must match either its
+original HEAD (unstaged patch) or the first reviewed commit (fully staged patch).
+In both cases the working files must match the first commit in bytes, Git modes
+and full non-ignored file set, including deletions and additions. Partial staging,
+index-only changes, hidden index entries, submodules and conflicting checkout
+state are refused. A repository with a `post-merge` hook at its effective hook
+path is refused before recovery begins so the hook is never silently skipped.
+HQ `land --commit` uses the same recovery checks. Recovery requires the task
+checkout to be clean and already committed. Owner approval and finish still
+apply to both entry points.
 
-Keep the printed `refs/moru/integration-recovery/…` ref. It pins the verified
-original working files, and its first parent records the original HEAD and
-index tree. To inspect the original patch, run `git diff <recovery-ref>^
-<recovery-ref>`. To recover the files for inspection without touching the
-primary checkout, run `git worktree add --detach <new-path> <recovery-ref>`.
+Keep the printed recovery ref. Its tree holds the original working files and
+its first parent holds the original HEAD. A ref under
+`refs/moru/integration-recovery/staged/` also holds the original index tree.
+For `refs/moru/integration-recovery/unstaged/` or older unclassified recovery
+refs, the original index tree is the first parent's tree. Inspect the original
+patch with `git diff <recovery-ref>^ <recovery-ref>`, or recover the files for
+inspection with `git worktree add --detach <new-path> <recovery-ref>`.
 On a refusal, check the original HEAD, index and working files before
 retrying. If the command reports uncertain state, inspect the recovery ref
 and current files first. Use a plain fast-forward for a clean destination.

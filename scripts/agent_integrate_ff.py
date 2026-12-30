@@ -9,6 +9,7 @@ import hashlib
 import os
 import re
 import select
+import shutil
 import stat
 import subprocess
 import sys
@@ -151,7 +152,7 @@ def prepared_ref(root, before, tip):
 
 
 def integrate(root: Path, tip: str) -> str:
-    """Compare an unstaged checkout to the first commit before applying its successors."""
+    """Compare a checkout to the first commit before applying its successors."""
     branch, before = destination(root)
     if not FULL_SHA.fullmatch(tip):
         raise ValueError("a full reviewed commit SHA is required")
@@ -176,50 +177,68 @@ def integrate(root: Path, tip: str) -> str:
     with lock.open("xb"):
         pass
     try:
-        saved = index.read_bytes()
-        if index_tree(root) != base:
+        indexed = index_tree(root)
+        if indexed == base:
+            index_commit, staging = before, "unstaged"
+        elif indexed == original:
+            index_commit, staging = first, "staged"
+        else:
             raise ValueError("staged changes or a partially staged index")
+        # ls-files includes intent-to-add entries even though they are not staged.
+        git(root, "diff", "--cached", "--ita-invisible-in-index", "--quiet", index_commit, "--")
         absent = (base.keys() | final.keys()) - original.keys()
-        verify_files(root, original, absent, base, algo)
+        verify_files(root, original, absent, indexed, algo)
+        post_merge = git(root, "rev-parse", "--path-format=absolute", "--git-path", "hooks/post-merge")
+        if os.path.lexists(os.fsdecode(post_merge.removesuffix(b"\n"))):
+            raise ValueError("duplicate-change recovery cannot run the repository's post-merge hook")
+        recovery = f"refs/moru/integration-recovery/{staging}/{uuid4().hex}"
         with tempfile.TemporaryDirectory(dir=index.parent) as temp:
-            return advance(root, tip, branch, before, first, original, final, absent, base, algo,
-                           index, saved, Path(temp))
+            return advance(root, tip, branch, before, first, original, final, absent, indexed, algo,
+                           index, index_commit, recovery, Path(temp))
     finally:
         lock.unlink()
 
 
-def advance(root, tip, branch, before, first, original, final, absent, base, algo, index, saved, temp):
+def same_index(index, backup):
+    with index.open("rb") as current, backup.open("rb") as saved:
+        for chunk in iter(lambda: saved.read(1024 * 1024), b""):
+            if current.read(len(chunk)) != chunk:
+                return False
+        return not current.read(1)
+
+
+def advance(root, tip, branch, before, first, original, final, absent, indexed, algo,
+            index, index_commit, recovery, temp):
     candidate = temp / "index"
     old_index = temp / "original-index"
-    old_index.write_bytes(saved)
+    shutil.copy2(index, old_index)
     git(root, "read-tree", first, index=candidate)
     git(root, "update-index", "--refresh", index=candidate)
     git(root, "read-tree", "--no-sparse-checkout", "-n", "-m", "-u", first, tip, index=candidate)
-    recovery = f"refs/moru/integration-recovery/{uuid4().hex}"
     git(root, "update-ref", recovery, first, "0" * len(tip))
-    print(f"Recovery ref: {recovery} ({first}), original index tree: {before}", file=sys.stderr, flush=True)
+    print(f"Recovery ref: {recovery} ({first}), original index tree: {index_commit}", file=sys.stderr, flush=True)
     installed = False
     with prepared_ref(root, before, tip) as commit:
-        if destination(root) != (branch, before) or index.read_bytes() != saved:
+        if destination(root) != (branch, before) or not same_index(index, old_index):
             raise ValueError("the target HEAD or index moved")
-        verify_files(root, original, absent, base, algo)
+        verify_files(root, original, absent, indexed, algo)
         try:
             git(root, "read-tree", "--no-sparse-checkout", "-m", "-u", first, tip, index=candidate)
             verify_files(root, final, original.keys() - final.keys(), final, algo, candidate)
-            if index_tree(root, candidate) != final or index.read_bytes() != saved:
+            if index_tree(root, candidate) != final or not same_index(index, old_index):
                 raise ValueError("the integration index changed")
             os.replace(candidate, index)
             installed = True
             commit()
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             if destination(root) == (branch, before):
-                if installed:
-                    os.replace(old_index, index)
                 try:
-                    restore_known_files(root, first, original, final, algo, temp / "rollback")
-                    verify_files(root, original, absent, base, algo)
-                    if index.read_bytes() != saved:
+                    if installed:
+                        os.replace(old_index, index)
+                    elif not same_index(index, old_index):
                         raise ValueError("the original index changed")
+                    restore_known_files(root, first, original, final, algo, temp / "rollback")
+                    verify_files(root, original, absent, indexed, algo)
                 except (OSError, ValueError, subprocess.SubprocessError):
                     raise ValueError(f"checkout needs recovery from {recovery}; inspect it before retrying") from error
                 raise ValueError(f"fast-forward refused; original checkout verified; recovery ref {recovery}") from error

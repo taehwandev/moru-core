@@ -17,7 +17,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -37,6 +37,7 @@ from agent_runtime_session import resolve_runtime_evidence
 from support.global_state import STATE_HOME_ENV
 
 from tests.test_claude_pretool_gate import _write_preflight
+from tests.test_agent_land_commit import fail_ref_commit, reported_stash_fixture
 
 _HOOK_SPEC = importlib.util.spec_from_file_location(
     "agent_hook_fast_forward_line", ROOT / "scripts" / "agent-hook.py"
@@ -353,12 +354,18 @@ class FinishedWorktreeIntegrationGateTests(unittest.TestCase):
     def finish_the_slice(self, *, runtime="claude") -> str:
         """Run the lifecycle the way the loop does: work, finish, commit."""
 
+        (self.worktree / "source").write_text("reviewed change")
+        self.attest_slice(runtime=runtime)
+        self.git(self.worktree, "add", "-A")
+        self.git(self.worktree, "commit", "-qm", "slice work")
+        return self.git(self.worktree, "rev-parse", "HEAD").strip()
+
+    def attest_slice(self, *, runtime="claude", effect="git_write", finish=True):
         _write_preflight(self.worktree, self.SESSION, runtime=runtime)
         evidence = resolve_runtime_evidence(
             self.worktree, {"runtime": runtime, "session_id": self.SESSION}
         )
         assert evidence is not None
-        (self.worktree / "source").write_text("reviewed change")
         payload = json.loads(evidence.read_text())
         payload["route"]["lifecycle_version"] = 2
         if getattr(self, "primary_rules", False):
@@ -366,9 +373,11 @@ class FinishedWorktreeIntegrationGateTests(unittest.TestCase):
             payload["rules"] = str(self.main)
         payload["route"]["request_classification"] = {"intent_envelope": {
             "authority": "envelope", "schema_valid": True, "failures": [],
-            "effective_effect": "git_write",
+            "effective_effect": effect,
         }}
         evidence.write_text(json.dumps(payload))
+        if not finish:
+            return
         # The fixture replaces the route after preflight. Bind the checkpoint to
         # the final bytes so checkout retention can verify delivery settlement.
         from agent_continuation_checkpoint import write_continuation_checkpoint
@@ -376,10 +385,7 @@ class FinishedWorktreeIntegrationGateTests(unittest.TestCase):
                                       run_id=evidence.parent.name, kind="lifecycle", phase="done", binding_path=evidence,
                                       work={"objective": "task workflow", "remaining_work": []})
         transition_run(self.worktree, evidence, "completed")
-        assert PublicationAdmission.record_finish(self.worktree, evidence)
-        self.git(self.worktree, "add", "-A")
-        self.git(self.worktree, "commit", "-qm", "slice work")
-        return self.git(self.worktree, "rev-parse", "HEAD").strip()
+        self.assertEqual(effect == "git_write", PublicationAdmission.record_finish(self.worktree, evidence))
 
     def decide(self, cwd: Path, command: str) -> tuple[int, str]:
         payload = {
@@ -437,6 +443,67 @@ class FinishedWorktreeIntegrationGateTests(unittest.TestCase):
         subprocess.run(shlex.split(command), cwd=self.worktree, check=True, capture_output=True)
         self.assertEqual(sha, self.git(self.main, "rev-parse", "HEAD").strip())
         self.assertEqual("", self.git(self.main, "status", "--porcelain"))
+
+    def recovery_command(self, sha):
+        return shlex.join(["python3", str(ROOT / "scripts/agent_integrate_ff.py"), str(self.main), sha])
+
+    def test_staged_stash_recovers_through_the_ordinary_command(self):
+        _, first, tip = reported_stash_fixture(self.git, self.main, self.worktree)
+        self.attest_slice()
+        command = self.recovery_command(tip)
+        _, out = self.decide(self.worktree, command)
+        self.assertEqual("allow", json.loads(out)["hookSpecificOutput"]["permissionDecision"], out)
+        result = subprocess.run(shlex.split(command), cwd=self.worktree, check=True, capture_output=True, text=True)
+        recovery = result.stdout.strip()
+        self.assertIn("/staged/", recovery)
+        self.assertIn(f"original index tree: {first}", result.stderr)
+        self.assertEqual(first, self.git(self.main, "rev-parse", recovery).strip())
+        self.assertEqual(tip, self.git(self.main, "rev-parse", "HEAD").strip())
+        self.assertEqual("", self.git(self.main, "status", "--porcelain"))
+
+    def test_recovery_command_requires_finish_even_with_git_write(self):
+        _, _, tip = reported_stash_fixture(self.git, self.main, self.worktree)
+        command = self.recovery_command(tip)
+        for phase in ("no run", "open run"):
+            with self.subTest(phase=phase):
+                if phase == "open run":
+                    self.attest_slice(finish=False)
+                _, out = self.decide(self.worktree, command)
+                self.assertEqual("deny", json.loads(out)["hookSpecificOutput"].get("permissionDecision"), out)
+
+    def test_recovery_command_requires_git_write_even_after_finish(self):
+        _, _, tip = reported_stash_fixture(self.git, self.main, self.worktree)
+        self.attest_slice(effect="local_write")
+        _, out = self.decide(self.worktree, self.recovery_command(tip))
+        self.assertEqual("deny", json.loads(out)["hookSpecificOutput"].get("permissionDecision"), out)
+
+    def test_recovery_command_rolls_back_both_original_index_states(self):
+        from agent_integrate_ff import main
+
+        base, first, tip = reported_stash_fixture(self.git, self.main, self.worktree)
+        self.attest_slice()
+        command = self.recovery_command(tip)
+        for staged in (True, False):
+            with self.subTest(staged=staged):
+                if not staged:
+                    self.git(self.main, "reset", "-q", "HEAD")
+                _, out = self.decide(self.worktree, command)
+                self.assertEqual("allow", json.loads(out)["hookSpecificOutput"]["permissionDecision"], out)
+                status = self.git(self.main, "status", "--porcelain")
+                index = (self.main / ".git/index").read_bytes()
+                diagnostics = io.StringIO()
+                with (
+                    patch.object(Path, "cwd", return_value=self.worktree),
+                    patch.object(sys, "argv", shlex.split(command)[1:]),
+                    fail_ref_commit(self.main / "tracked-00.txt", "successor 2\n"),
+                    redirect_stderr(diagnostics),
+                    self.assertRaisesRegex(ValueError, "original checkout verified"),
+                ):
+                    main()
+                self.assertEqual(index, (self.main / ".git/index").read_bytes())
+                self.assertEqual(status, self.git(self.main, "status", "--porcelain"))
+                self.assertEqual(base, self.git(self.main, "rev-parse", "HEAD").strip())
+                self.assertIn(f"original index tree: {first if staged else base}", diagnostics.getvalue())
 
     def test_head_from_the_worktree_is_refused_with_the_exact_command(self) -> None:
         """`HEAD` there names main's own HEAD; the refusal names the commit to use."""

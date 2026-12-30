@@ -19,6 +19,7 @@ from typing import Any
 import agent_sub_run as sub
 from agent_checkout_judgment import default_integration_ref
 from agent_integrate_ff import integrate
+from agent_linked_checkout import require_quiet
 from agent_run_states import SETTLED_RUN_STATES
 from agent_state_read import read_json_object, registry_path
 
@@ -64,8 +65,6 @@ def _require_target_ready(target: Path) -> None:
                          f"({', '.join(sorted(defaults))}); nothing was committed")
     if _run(target, "rev-parse", "--quiet", "--verify", "MERGE_HEAD").returncode == 0:
         raise ValueError("the project has a merge in progress; nothing was committed")
-    if _run(target, "diff", "--cached", "--quiet").returncode != 0:
-        raise ValueError("the project has staged changes that are not this request's; nothing was committed")
 
 
 def _commit_checkout(work: Path, message: str | None) -> None:
@@ -97,16 +96,28 @@ def land_commit(project: Path, run_id: str, *, message: str | None = None, remov
     _require_commit_approval(project, lineage)
     _require_finished_run(work, lineage)
     _require_target_ready(target)
+    before = sub._git(target, "rev-parse", "HEAD").decode().strip()
+    staged = _run(target, "diff", "--cached", "--quiet").returncode != 0
+    dirty = _dirty_paths(target)
+    if staged or dirty:
+        staged_paths = sub._git(work, "diff", "--cached", "--no-renames", "--name-only", "-z")
+        pending = _dirty_paths(work) | set(staged_paths.split(b"\0")[:-1])
+        if pending:
+            current = sub._git(work, "rev-parse", "HEAD").decode().strip()
+            planned = pending | _integration_paths(target, before, current)
+            if staged or _overlaps(dirty, planned):
+                raise ValueError("staged changes or overlapping edits require an already committed task checkout")
     _commit_checkout(work, message)
     tip = sub._git(work, "rev-parse", "HEAD").decode().strip()
-    before = sub._git(target, "rev-parse", "HEAD").decode().strip()
     if sub._git(target, "diff", "--name-only", f"{before}...{tip}", "--", ".moru"):
         raise ValueError("the sub run's commits carry `.moru/` state; the project is unchanged")
     files = sub._git(target, "diff", "--name-status", f"{before}...{tip}").decode().splitlines()
     mode = None
     if _run(target, "merge-base", "--is-ancestor", tip, before).returncode != 0:
         mode = "ff" if _run(target, "merge-base", "--is-ancestor", before, tip).returncode == 0 else "merge"
-    recovery = _merge_checkout(target, before, tip, mode, message) if mode else None
+    if staged and mode != "ff":
+        raise ValueError("staged changes require an exact linear fast-forward")
+    recovery = _merge_checkout(target, work, before, tip, mode, message) if mode else None
     removed = False
     if remove:
         try:
@@ -120,19 +131,31 @@ def land_commit(project: Path, run_id: str, *, message: str | None = None, remov
             "worktreeRemoved": removed, **({"recoveryRef": recovery} if recovery else {})}
 
 
-def _merge_checkout(target, before, tip, mode, message):
-    dirty = sub._git(target, "ls-files", "-z", "--modified", "--others", "--exclude-standard").split(b"\0")[:-1]
+def _dirty_paths(root):
+    return set(sub._git(root, "ls-files", "-z", "--modified", "--others", "--exclude-standard").split(b"\0")[:-1])
+
+
+def _overlaps(dirty, changed):
+    return any(path == other or path.startswith(other + b"/") or other.startswith(path + b"/")
+               for path in dirty for other in changed)
+
+
+def _integration_paths(target, before, tip):
     ends = [f"{before}...{tip}"]
-    if dirty and mode == "ff":
+    if before != tip and _run(target, "merge-base", "--is-ancestor", before, tip).returncode == 0:
         first = sub._git(target, "rev-list", "--first-parent", "--reverse", f"{before}..{tip}").splitlines()[0]
         ends.append(f"{before}..{first.decode()}")
-    changed = {name for span in ends
-               for name in sub._git(target, "diff", "--no-renames", "--name-only", "-z", span).split(b"\0")[:-1]}
-    overlaps = any(path == other or path.startswith(other + b"/") or other.startswith(path + b"/")
-                   for path in dirty for other in changed)
-    if overlaps:
+    return {name for span in ends
+            for name in sub._git(target, "diff", "--no-renames", "--name-only", "-z", span).split(b"\0")[:-1]}
+
+
+def _merge_checkout(target, work, before, tip, mode, message):
+    staged = _run(target, "diff", "--cached", "--quiet").returncode != 0
+    dirty = _dirty_paths(target)
+    if staged or (dirty and _overlaps(dirty, _integration_paths(target, before, tip))):
         if mode != "ff":
             raise ValueError("dirty overlapping changes require an exact linear fast-forward")
+        require_quiet(work)
         return integrate(target, tip)
     how = ["--ff-only"] if mode == "ff" else ["--no-ff", "--no-edit", *(["-m", message] if message else [])]
     done = _run(target, "merge", "--no-autostash", "--no-overwrite-ignore", *how, tip, timeout=HOOKED_GIT_TIMEOUT)

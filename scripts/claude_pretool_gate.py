@@ -3490,6 +3490,18 @@ def _removal_verdict(payload: dict, cwd: Path, scope: _CallScope) -> int | None:
     return deny(removal, code="checkout_removal_loses_work") if removal else None
 
 
+def _finished_recovery_verdict(payload: dict, scope: _CallScope) -> int | None:
+    if _BROKEN_INSTALL or not _integration.recovery_invocation(scope.tokens):
+        return None
+    if scope.syntax_is_simple and publishes_finished_command(
+        scope.root, str(payload.get("session_id") or ""), bash_command(payload), scope.command_cwd,
+    ):
+        return _approve("A successful finish with git_write authority admits this exact recovery.")
+    return deny("Duplicate-change recovery requires the clean task checkout's exact commit and a "
+                "successful finish with git_write authority in this session.",
+                code="finished_recovery_required")
+
+
 def _decide(payload: dict) -> int:
     if not gate_enabled():
         return allow()
@@ -3529,6 +3541,8 @@ def _decide(payload: dict) -> int:
     )
     if read_denial:
         return _read_only_verdict(read_denial, scope.unknown_reason)
+    if tool in BASH_TOOLS and (verdict := _finished_recovery_verdict(payload, scope)) is not None:
+        return verdict
     if tool in BASH_TOOLS and (verdict := _cleanup_verdict(payload, cwd, scope)) is not None:
         return verdict
     if not _BROKEN_INSTALL and bash_kind in HQ_RECEIPT_KINDS:
