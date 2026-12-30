@@ -6,7 +6,7 @@ clean, attested HEAD, the exact dirty-checkout recovery command, the plain
 `git push` of that same commit from another
 checkout of the repository, and the run-evidence lookups every finished
 admission receives from the gate.
-Allowed imports: the standard library, claude_bash_git, and
+Allowed imports: the standard library, claude_bash_git, local retirement and delivery evidence, and
 agent_linked_checkout, agent_publication_admission and agent_repository_checkouts (lazily).
 Forbidden imports: claude_pretool_gate; run evidence arrives through
 ``FinishedRuns`` so that the gate's own lookups, and patches of them, decide.
@@ -124,6 +124,44 @@ def autostash_disabled(root: Path, verb: str, flags: set[str]) -> bool:
     keys = ("merge.autostash", "pull.autostash") if verb == "pull" else ("merge.autostash",)
     return all(_git_read(root, ["config", "--type=bool", "--get", key]) in {(0, "false\n"), (1, "")}
                for key in keys)
+
+
+def admits_local_retirement(root, session, command, tokens, runs):
+    """Admit only the trusted local helper for this session's integrated checkout."""
+    script = Path(__file__).resolve().with_name("agent_retire_delivery.py")
+    if (not session or len(tokens) != 5 or tokens[:2] != ["python3", str(script)]
+            or tokens[-1] != "--local-only" or command != " ".join(tokens)
+            or not re.fullmatch(r"[\w.-]+/[\w./-]+", tokens[2])
+            or not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", tokens[3])):
+        return False
+    from agent_linked_checkout import registered_task
+    from agent_retire_delivery import registered_checkout
+    from agent_checkout_closeout import _read
+    from agent_pending_publication import declared_deferrable, outstanding
+    from agent_publication_admission import PublicationAdmission
+
+    branch, tip = tokens[2:4]
+    try:
+        work = registered_checkout(root, branch, tip)
+        if (registered_task(root, work) != (branch, tip)
+                or _git_read(root, ["merge-base", "--is-ancestor", tip, "HEAD"]) != (0, "")):
+            return False
+        evidence = runs.evidence(work, session)
+        if not evidence or not runs.is_fresh(evidence):
+            return False
+        receipt = _read(evidence.with_name("publication.json"))
+        source = receipt.get("local_checkout", {})
+        if (source.get("branch") != branch or receipt.get("effect") != "git_write"
+                or receipt.get("project_content") != PublicationAdmission._capture(work)
+                or outstanding(work, evidence, declared_deferrable(work, evidence))
+                or _git_read(work, ["status", "--porcelain"]) != (0, "")):
+            return False
+        parents = _git_read(work, ["rev-list", "--parents", "-1", "HEAD"])
+        if tip != source.get("base") and parents != (0, f"{tip} {source.get('base')}\n"):
+            return False
+        return PublicationAdmission.allows(work, evidence, "git_write")
+    except (OSError, ValueError, RuntimeError, KeyError, AttributeError, TypeError, subprocess.SubprocessError):
+        return False
 
 
 def admits_recovery(session_id: str, tokens: list[str], runs: FinishedRuns, cwd: Path) -> bool:

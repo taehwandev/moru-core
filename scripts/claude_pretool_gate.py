@@ -3417,6 +3417,10 @@ def _cleanup_verdict(payload: dict, cwd: Path, scope: _CallScope) -> int | None:
     if not isinstance(command, str) or _BROKEN_INSTALL:
         return None
     tokens = scope.tokens
+    if (scope.syntax_is_simple and len(tokens) == 5 and tokens[-1] == "--local-only"
+            and _integration.admits_local_retirement(
+                cwd, str(payload.get("session_id") or ""), command, tokens, _finished_runs())):
+        return _approve("Verified local retirement of the integrated checkout from this session.")
     if tokens[:1] == ["rm"] and scope.syntax_is_simple:
         from agent_cleanup_path import approved_removal
         if approved_removal(cwd, str(payload.get("session_id") or ""), command, tokens,

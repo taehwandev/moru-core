@@ -430,6 +430,27 @@ class FinishedWorktreeIntegrationGateTests(unittest.TestCase):
                 self.assertEqual("allow", decision)
                 self.assertIn("a successful finish", self.reason(out))
 
+    def test_local_retirement_requires_exact_integrated_session_pair(self):
+        self.git(self.worktree, "branch", "-m", "tester/fix/slice")
+        sha = self.finish_the_slice()
+        script = ROOT / "scripts/agent_retire_delivery.py"
+        command = shlex.join(["python3", str(script), "tester/fix/slice", sha, "--local-only"])
+        def verdict(cmd):
+            return json.loads(self.decide(self.main, cmd)[1])["hookSpecificOutput"].get("permissionDecision")
+        self.assertNotEqual("allow", verdict(command))
+        self.git(self.main, "merge", "--ff-only", sha)
+        self.assertEqual("allow", verdict(command))
+        with patch.object(gate, "finished_evidence_is_fresh", return_value=False):
+            self.assertNotEqual("allow", verdict(command))
+        for invalid in (command.replace(sha, "0" * 40), command.replace("fix/slice", "fix/other"),
+                        command.replace("--local-only", "--delete-remote"), command + " && touch side",
+                        command.replace(str(script), "/tmp/agent_retire_delivery.py")):
+            self.assertNotEqual("allow", verdict(invalid))
+        with patch.object(self, "SESSION", "foreign"):
+            self.assertNotEqual("allow", verdict(command))
+        (self.worktree / "source").write_text("later")
+        self.assertNotEqual("allow", verdict(command))
+
     def test_recovery_uses_the_source_finish_and_runs_from_the_registered_worktree(self) -> None:
         sha = self.finish_the_slice()
         (self.main / "source").write_text("reviewed change")
