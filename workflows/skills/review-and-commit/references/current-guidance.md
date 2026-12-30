@@ -61,9 +61,9 @@ necessary change to it.
 
 A fast-forward of a finished, clean, unchanged worktree HEAD into the same
 repository's main checkout is admitted by that run's finish; do not open a
-commit route for it. Every other local merge changes the destination checkout
-and is not that exception, so keep the authorized integration run active until
-the merge and its verification are complete:
+commit route for it. The duplicate-patch recovery below also reuses the source
+finish. For other authorized local integrations, keep the destination run active
+until the merge and its verification are complete:
 
 1. Reuse the source unit's completed review and verification as evidence. In the
    destination, resolve immutable base/head SHAs, confirm clean state and the
@@ -83,6 +83,34 @@ the merge and its verification are complete:
 Do not close a destination preparation run, attempt the merge against its
 closed binding, then start another run to repeat the same preparation. This
 sequence changes no push, remote PR merge, protected-branch, or permission rule.
+
+#### Recover a duplicate patch in the primary checkout
+
+When the owner explicitly approves local integration and the primary checkout
+already holds the full unstaged patch of the first reviewed commit, run this
+from the finished, clean task worktree:
+
+```text
+python3 <MORU_ROOT>/scripts/agent_integrate_ff.py <absolute-primary-checkout> <full-reviewed-tip-sha>
+```
+
+Use the script from the trusted Moru rules checkout. Keep editors and other
+Git operations idle in the primary checkout for the duration. The helper
+requires a linear fast-forward and an index matching the original HEAD.
+It compares the actual file bytes, Git modes and full non-ignored file set
+against the first commit, including deletions and additions, before applying
+later commits. It refuses partial staging, hidden index entries, submodules
+and ambiguous or conflicting checkout state. The HQ `land --commit` command
+uses the same checks when owner-approved changes overlap a fast-forward.
+
+Keep the printed `refs/moru/integration-recovery/…` ref. It pins the verified
+original working files, and its first parent records the original HEAD and
+index tree. To inspect the original patch, run `git diff <recovery-ref>^
+<recovery-ref>`. To recover the files for inspection without touching the
+primary checkout, run `git worktree add --detach <new-path> <recovery-ref>`.
+On a refusal, check the original HEAD, index and working files before
+retrying. If the command reports uncertain state, inspect the recovery ref
+and current files first. Use a plain fast-forward for a clean destination.
 
 ### Conditional references
 

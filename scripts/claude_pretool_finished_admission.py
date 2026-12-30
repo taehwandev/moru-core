@@ -31,8 +31,10 @@ from claude_command_effect import (
 )
 from claude_pretool_worktree_integration import (
     FinishedRuns,
+    admits_recovery,
     integrates_finished_worktree,
     pushes_finished_checkout_commit,
+    recovery_invocation,
 )
 from claude_worktree_gate import bash_command_kind, project_publication_kind
 
@@ -111,6 +113,8 @@ def publishes_finished_work(
     # and the reached-into-project check -- inherits one answer.
     if Path(command[0]).name == "git" and git_subcommand(command)[0] == "merge":
         return integrates_finished_worktree(root, session_id, command, runs, cwd)
+    if recovery_invocation(command):
+        return command == tokens and admits_recovery(session_id, command, runs, cwd or root)
     from agent_publication_admission import PublicationAdmission
 
     if Path(command[0]).name == "git" and git_subcommand(command)[0] == "rebase":
@@ -150,6 +154,8 @@ def _publication_effect(root: Path, command: list[str], cwd: Path) -> str:
         if subcommand not in PUBLICATION_GIT_SUBCOMMANDS:
             return ""
         return "external_write" if subcommand == "push" else "git_write"
+    if recovery_invocation(command):
+        return "git_write"
     kind = project_publication_kind(root, command, cwd)
     if (github_publication(command) or vercel_deployment(command) or apple_notarization(command)
             or kind == "publishes"):
@@ -255,7 +261,8 @@ def publishes_finished_command(
         return False
     # A rebase may change the attested bytes. Never pre-authorize a following
     # push/commit using the receipt captured before that rebase executes.
-    if len(segments) != 1 and any(git_subcommand(segment)[0] == "rebase" for segment in segments):
+    if len(segments) != 1 and any(git_subcommand(segment)[0] == "rebase" or recovery_invocation(segment)
+                                  for segment in segments):
         return False
     published = False
     for segment in segments:

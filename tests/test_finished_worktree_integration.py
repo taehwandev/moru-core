@@ -221,24 +221,16 @@ class FinishedWorktreeIntegrationTests(unittest.TestCase):
 
         self.assertFalse(self.admits(command))
 
-    def test_autostash_over_leftovers_the_commit_already_holds_is_admitted(self) -> None:
-        """A run that began in main leaves its own edits there; they are in the commit."""
-
-        (self.main / "source").write_text("original\nsecond\n")
-        self.git(self.main, "commit", "-qam", "two lines")
-        self.git(self.worktree, "merge", "-q", "--ff-only", "main")
-        (self.worktree / "source").write_text("changed\nsecond\nthird\n")
-        assert self.finish()
-        self.git(self.worktree, "commit", "-qam", "slice work")
-        sha = self.git(self.worktree, "rev-parse", "HEAD").strip()
-        # Part of the reviewed change, left behind before the move.
-        (self.main / "source").write_text("changed\nsecond\n")
+    def test_raw_autostash_is_refused_even_for_exact_leftovers(self) -> None:
+        sha = self.slice_commit()
+        (self.main / "source").write_text("reviewed change")
         command = f"git -C {shlex.quote(str(self.main))} merge --ff-only --autostash {sha}"
 
-        self.assertTrue(self.admits(command))
-        self.assertTrue(self.admits_command(command))
-        self.git(self.main, "merge", "-q", "--ff-only", "--autostash", sha)
-        self.assertEqual("", self.git(self.main, "status", "--porcelain", "--untracked-files=no"))
+        self.assertFalse(self.admits(command))
+        self.assertFalse(self.admits_command(command))
+        self.git(self.main, "config", "merge.autostash", "true")
+        self.assertFalse(self.admits(command.replace(" --autostash", "")))
+        self.assertTrue(self.admits(command.replace("--autostash", "--no-autostash")))
 
     def test_autostash_over_a_change_the_commit_lacks_is_refused(self) -> None:
         sha = self.slice_commit()
@@ -431,6 +423,20 @@ class FinishedWorktreeIntegrationGateTests(unittest.TestCase):
                 decision = json.loads(out)["hookSpecificOutput"]["permissionDecision"]
                 self.assertEqual("allow", decision)
                 self.assertIn("a successful finish", self.reason(out))
+
+    def test_recovery_uses_the_source_finish_and_runs_from_the_registered_worktree(self) -> None:
+        sha = self.finish_the_slice()
+        (self.main / "source").write_text("reviewed change")
+        script = ROOT / "scripts/agent_integrate_ff.py"
+        command = shlex.join(["python3", str(script), str(self.main), sha])
+        for invalid in (command.replace(sha, "HEAD"), command + " && touch extra"):
+            _, out = self.decide(self.worktree, invalid)
+            self.assertNotEqual("allow", json.loads(out)["hookSpecificOutput"].get("permissionDecision"), out)
+        _, out = self.decide(self.worktree, command)
+        self.assertEqual("allow", json.loads(out)["hookSpecificOutput"]["permissionDecision"], out)
+        subprocess.run(shlex.split(command), cwd=self.worktree, check=True, capture_output=True)
+        self.assertEqual(sha, self.git(self.main, "rev-parse", "HEAD").strip())
+        self.assertEqual("", self.git(self.main, "status", "--porcelain"))
 
     def test_head_from_the_worktree_is_refused_with_the_exact_command(self) -> None:
         """`HEAD` there names main's own HEAD; the refusal names the commit to use."""

@@ -1,12 +1,13 @@
 """Admit a fast-forward of a finished linked worktree into its repository.
 
-Owner: the one integration a finished run admits without a new lifecycle --
+Owner: the integrations a finished run admits without a new lifecycle --
 `git [-C <repo>] merge --ff-only <ref>` of exactly a registered worktree's
-clean, attested HEAD -- the plain `git push` of that same commit from another
+clean, attested HEAD, the exact dirty-checkout recovery command, the plain
+`git push` of that same commit from another
 checkout of the repository, and the run-evidence lookups every finished
 admission receives from the gate.
 Allowed imports: the standard library, claude_bash_git, and
-agent_publication_admission and agent_repository_checkouts (lazily).
+agent_linked_checkout, agent_publication_admission and agent_repository_checkouts (lazily).
 Forbidden imports: claude_pretool_gate; run evidence arrives through
 ``FinishedRuns`` so that the gate's own lookups, and patches of them, decide.
 Callers/tests: claude_pretool_finished_admission, claude_pretool_gate;
@@ -16,8 +17,8 @@ Verification: that module.
 
 from __future__ import annotations
 
+import re
 import subprocess
-import tempfile
 from pathlib import Path
 from typing import Callable, NamedTuple
 
@@ -27,12 +28,7 @@ from claude_bash_git import git_subcommand, names_unsafe_git_option
 # carry. `--ff-only` is what makes it a reference move rather than a merge;
 # the rest only quieten it. Anything else -- `--no-ff`, `-m`, `--squash`, a
 # strategy option -- builds a commit nobody reviewed, so it is not this shape.
-FAST_FORWARD_MERGE_FLAGS = frozenset({"--ff-only", "-q", "--quiet", "--no-edit"})
-# Stashes the target's uncommitted tracked changes around the move and puts
-# them back. Admitted only when every one of them is already in the commit
-# (see `_leftovers_already_in`), so the move still brings in nothing unattested
-# and the put-back leaves the target clean instead of touching other work.
-AUTOSTASH_FLAG = "--autostash"
+FAST_FORWARD_MERGE_FLAGS = frozenset({"--ff-only", "-q", "--quiet", "--no-edit", "--no-autostash"})
 
 
 class FinishedRuns(NamedTuple):
@@ -106,70 +102,42 @@ def _names_exact_fast_forward(arguments: list[str]) -> str:
         return ""
     flags = [argument for argument in arguments if argument.startswith("-")]
     words = [argument for argument in arguments if not argument.startswith("-")]
-    if "--ff-only" not in flags or set(flags) - FAST_FORWARD_MERGE_FLAGS - {AUTOSTASH_FLAG}:
+    if "--ff-only" not in flags or set(flags) - FAST_FORWARD_MERGE_FLAGS:
         return ""
     if len(words) != 1 or not words[0] or words[0].split() != [words[0]]:
         return ""
     return words[0]
 
 
-def _git_bytes(root: Path, arguments: list[str]) -> "bytes | None":
-    """One short binary read of a repository, or None when it fails."""
-
-    try:
-        result = subprocess.run(
-            ["git", "-C", str(root), *arguments],
-            check=False,
-            capture_output=True,
-            timeout=5,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return result.stdout if result.returncode == 0 else None
+def recovery_invocation(tokens: list[str]) -> bool:
+    script = Path(__file__).resolve().with_name("agent_integrate_ff.py")
+    return (len(tokens) == 4 and tokens[:2] == ["python3", str(script)]
+            and Path(tokens[2]).is_absolute()
+            and re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", tokens[3]) is not None)
 
 
-def _contains_leftover(target: Path, base: bytes, commit: bytes, leftover: bytes) -> bool:
-    """Whether merging the leftover edit of `base` into `commit` changes nothing."""
-
-    if leftover == commit:
-        return True
-    with tempfile.TemporaryDirectory() as folder:
-        files = []
-        for name, content in (("commit", commit), ("base", base), ("leftover", leftover)):
-            path = Path(folder) / name
-            path.write_bytes(content)
-            files.append(str(path))
-        merged = _git_bytes(target, ["merge-file", "-p", *files])
-    return merged == commit
-
-
-def _leftovers_already_in(target: Path, sha: str) -> bool:
-    """Whether every uncommitted tracked change in the target is already in `sha`.
-
-    A run that began in the main checkout before moving to its worktree can
-    leave its own edits behind there; git then refuses the fast-forward, and
-    every way of clearing them is a write the main checkout's guard refuses.
-    `--autostash` clears them only for the move. When each leftover file merges
-    into the commit's version without changing it, the put-back is a no-op and
-    the target ends clean at the commit; anything else -- a deleted file, a
-    path the commit does not hold, an edit the commit lacks -- may be someone
-    else's work, so the ordinary refusal stays.
-    """
-
-    listed = _git_bytes(target, ["diff", "--name-only", "-z", "HEAD"])
-    if listed is None:
+def autostash_disabled(root: Path, verb: str, flags: set[str]) -> bool:
+    if any(flag.startswith("--a") and "--autostash".startswith(flag) for flag in flags):
         return False
-    for raw in filter(None, listed.split(b"\0")):
-        path = raw.decode("utf-8", "surrogateescape")
-        base = _git_bytes(target, ["show", f"HEAD:{path}"])
-        commit = _git_bytes(target, ["show", f"{sha}:{path}"])
-        try:
-            leftover = (target / path).read_bytes()
-        except OSError:
-            return False
-        if base is None or commit is None or not _contains_leftover(target, base, commit, leftover):
-            return False
-    return True
+    if "--no-autostash" in flags:
+        return True
+    keys = ("merge.autostash", "pull.autostash") if verb == "pull" else ("merge.autostash",)
+    return all(_git_read(root, ["config", "--type=bool", "--get", key]) in {(0, "false\n"), (1, "")}
+               for key in keys)
+
+
+def admits_recovery(session_id: str, tokens: list[str], runs: FinishedRuns, cwd: Path) -> bool:
+    if not session_id:
+        return False
+    from agent_linked_checkout import registered_task
+
+    target, tip = Path(tokens[2]), tokens[3]
+    try:
+        work = cwd.resolve()
+        return (registered_task(target, work)[1] == tip
+                and _holds_exactly_the_finished_commit(work, session_id, tip, runs))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
 
 
 def _registered_worktrees(target: Path) -> list[Path]:
@@ -246,7 +214,7 @@ def integrates_finished_worktree(
     registered worktree's HEAD, and that worktree must be clean and unchanged
     since its receipt. Anything else -- a plain `merge`, `--no-ff`, a rebase,
     a second ref, a dirty or advanced worktree, a diverged target, a
-    read-route finish, `--autostash` over a change the commit lacks -- fails
+    read-route finish, or `--autostash` -- fails
     closed and keeps the ordinary refusal.
     """
 
@@ -265,6 +233,8 @@ def integrates_finished_worktree(
         target = target.resolve()
     except OSError:
         return False
+    if not autostash_disabled(target, "merge", set(arguments)):
+        return False
     resolved = _git_read(target, ["rev-parse", "--verify", f"{ref}^{{commit}}"])
     if resolved is None or resolved[0] != 0:
         return False
@@ -276,8 +246,6 @@ def integrates_finished_worktree(
     # integrate bytes no finish attested -- and which git refuses anyway.
     ancestry = _git_read(target, ["merge-base", "--is-ancestor", "HEAD", sha])
     if ancestry is None or ancestry[0] != 0:
-        return False
-    if AUTOSTASH_FLAG in arguments and not _leftovers_already_in(target, sha):
         return False
     return any(
         _holds_exactly_the_finished_commit(worktree, session_id, sha, runs)

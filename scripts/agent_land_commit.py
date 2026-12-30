@@ -2,8 +2,8 @@
 
 Owner: `agent_sub_run.py land --commit`. The HQ leader may not run Git itself, so this command carries the whole
 step: it checks the recorded approval and the sub run's finished Moru run, commits what the checkout left
-uncommitted, then fast-forwards (or merges) the primary checkout. It never pushes, never rewrites history, never
-skips Git hooks, and leaves the primary checkout as it was when any check or the merge fails.
+uncommitted, then fast-forwards (or merges) the primary checkout. An overlapping fast-forward uses the exact
+checkout recovery path. It never pushes or rewrites history.
 Allowed imports: standard library, agent_sub_run, and the read-only run registry and checkout judgment modules.
 Forbidden imports: lifecycle writers, provider runtimes.
 Callers/tests: agent_sub_run.main; tests/test_agent_land_commit.py.
@@ -18,6 +18,7 @@ from typing import Any
 
 import agent_sub_run as sub
 from agent_checkout_judgment import default_integration_ref
+from agent_integrate_ff import integrate
 from agent_run_states import SETTLED_RUN_STATES
 from agent_state_read import read_json_object, registry_path
 
@@ -105,13 +106,7 @@ def land_commit(project: Path, run_id: str, *, message: str | None = None, remov
     mode = None
     if _run(target, "merge-base", "--is-ancestor", tip, before).returncode != 0:
         mode = "ff" if _run(target, "merge-base", "--is-ancestor", before, tip).returncode == 0 else "merge"
-        how = ["--ff-only"] if mode == "ff" else ["--no-ff", "--no-edit", *(["-m", message] if message else [])]
-        done = _run(target, "merge", *how, branch, timeout=HOOKED_GIT_TIMEOUT)
-        if done.returncode != 0:
-            if _run(target, "rev-parse", "--quiet", "--verify", "MERGE_HEAD").returncode == 0:
-                _run(target, "merge", "--abort")
-            raise RuntimeError(f"the sub run's commits do not merge into the project as it is now; the project is "
-                               f"unchanged: {(done.stderr or done.stdout).strip()[:300]}")
+    recovery = _merge_checkout(target, before, tip, mode, message) if mode else None
     removed = False
     if remove:
         try:
@@ -122,4 +117,28 @@ def land_commit(project: Path, run_id: str, *, message: str | None = None, remov
         sub._sweep_archives(target)
     return {"runId": landing["runId"], "landed": mode is not None, "mode": mode,
             "commit": sub._git(target, "rev-parse", "HEAD").decode().strip(), "files": files,
-            "worktreeRemoved": removed}
+            "worktreeRemoved": removed, **({"recoveryRef": recovery} if recovery else {})}
+
+
+def _merge_checkout(target, before, tip, mode, message):
+    dirty = sub._git(target, "ls-files", "-z", "--modified", "--others", "--exclude-standard").split(b"\0")[:-1]
+    ends = [f"{before}...{tip}"]
+    if dirty and mode == "ff":
+        first = sub._git(target, "rev-list", "--first-parent", "--reverse", f"{before}..{tip}").splitlines()[0]
+        ends.append(f"{before}..{first.decode()}")
+    changed = {name for span in ends
+               for name in sub._git(target, "diff", "--no-renames", "--name-only", "-z", span).split(b"\0")[:-1]}
+    overlaps = any(path == other or path.startswith(other + b"/") or other.startswith(path + b"/")
+                   for path in dirty for other in changed)
+    if overlaps:
+        if mode != "ff":
+            raise ValueError("dirty overlapping changes require an exact linear fast-forward")
+        return integrate(target, tip)
+    how = ["--ff-only"] if mode == "ff" else ["--no-ff", "--no-edit", *(["-m", message] if message else [])]
+    done = _run(target, "merge", "--no-autostash", "--no-overwrite-ignore", *how, tip, timeout=HOOKED_GIT_TIMEOUT)
+    if done.returncode != 0:
+        if _run(target, "rev-parse", "--quiet", "--verify", "MERGE_HEAD").returncode == 0:
+            _run(target, "merge", "--abort")
+        raise RuntimeError(f"the sub run's commits do not merge into the project: "
+                           f"{(done.stderr or done.stdout).strip()[:300]}")
+    return None

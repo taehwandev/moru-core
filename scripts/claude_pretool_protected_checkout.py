@@ -5,7 +5,7 @@ committing or discarding, approve routine reference maintenance, defer what
 belongs to the runtime's own permission flow -- and the deletion forms that
 flow keeps.
 Allowed imports: the standard library, claude_bash_git, claude_git_artifact and
-claude_pretool_git_hazards.
+claude_pretool_git_hazards and the Git configuration check in claude_pretool_worktree_integration.
 Forbidden imports: claude_pretool_gate and any run-evidence or policy reader;
 the caller supplies the protected branch names.
 Callers/tests: claude_pretool_gate (which re-exports these names);
@@ -20,6 +20,7 @@ from pathlib import Path
 from claude_bash_git import git_command_kind, git_subcommand, names_unsafe_git_option
 from claude_git_artifact import git_index_patch
 from claude_pretool_git_hazards import shared_repository_hazard
+from claude_pretool_worktree_integration import autostash_disabled
 
 
 # Writing new content into the working tree is the one thing the protected
@@ -222,6 +223,8 @@ def protected_checkout_verdict(
         # looks like inspection.
         return ""
     flags = {argument.split("=", 1)[0] for argument in arguments}
+    if subcommand in {"merge", "pull"} and not autostash_disabled(cwd or Path.cwd(), subcommand, flags):
+        return ""
     if subcommand in {"merge", "pull"} and "--ff-only" in flags:
         return "allow"
     if subcommand == "merge" and not flags & {"--abort", "--quit"}:
