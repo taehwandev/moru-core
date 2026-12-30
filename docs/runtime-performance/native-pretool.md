@@ -261,10 +261,20 @@ worker inspection. These exceptions leave the other guards in place.
 
 With a session ID, check the working directory selected for the callback
 and up to eleven parents. The nearest regular HQ owner record can
-stay native when it names a different running leader. Matching sessions,
-uncertain paths and invalid records require Python. Bound Bash and edit
-paths recheck the record under lock before recording activity. The source
-checks for both aliases include the four Python guards and the queue classifier.
+stay native when it names a different running leader. Uncertain paths and
+invalid records require Python. Bound Bash and edit paths recheck the record
+under lock before recording activity. The source checks for both aliases
+include the four Python guards, the leader rule and the queue classifier.
+
+A record that names this session, under `moru_project_leader`'s exact rule,
+makes it the leader. A leader's Bash call is native only with two proofs: the
+silent read sequence above, and the closed grammar in `pretool_leader_shell`,
+a subset of `shell_allowed`. The grammar takes plain stages joined by `;`,
+`&&`, `||`, `|` or newlines, with `2>&1` and `/dev/null` redirections. It
+admits listed readers and read-only Git subcommands. It takes no expansions,
+globs, comments, loops, assignments, program paths or `[`. The record is read
+again after the source check. Edits, Monitor, AGY, quoted-stage exceptions,
+recorded activity and every refusal still replay.
 
 On a local macOS ARM64 build, 170 distinct commands plus three repeated
 with a leader marker exposed 173 silent passes for Claude and 160 for Codex

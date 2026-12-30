@@ -1,4 +1,4 @@
-//! owner: pretool HQ leader exclusion; allowed imports: callback_state, PythonText, serde, std;
+//! owner: pretool HQ leader identity; allowed imports: callback_state, PythonText, serde, std;
 //! forbidden imports: mutators and command execution; callers/tests: Bash, edit, AGY callbacks;
 //! verification: Python parity, interpreter trap and locked owner changes.
 use crate::{callback_state::LocalState, python_text::PythonText};
@@ -8,12 +8,31 @@ use std::{
 };
 
 #[derive(PartialEq)]
-pub(crate) struct LeaderCheck(Option<(PathBuf, String)>);
+pub(crate) struct LeaderCheck {
+    record: Option<(PathBuf, String)>,
+    leads: bool,
+}
 
 impl LeaderCheck {
+    /// Proves this session is not the running leader. A leader and every
+    /// uncertain record are None.
     pub(crate) fn outside(cwd: &Path) -> Option<Self> {
+        Self::read(cwd).filter(|check| !check.leads)
+    }
+
+    pub(crate) fn leads(&self) -> bool {
+        self.leads
+    }
+
+    /// Outside the nearest leadership, or exactly its running leader under
+    /// `moru_project_leader.leader_project`. None is uncertain.
+    pub(crate) fn read(cwd: &Path) -> Option<Self> {
+        let none = Self {
+            record: None,
+            leads: false,
+        };
         let Some(session) = env::var_os("MORU_SESSION_ID") else {
-            return Some(Self(None));
+            return Some(none);
         };
         // Python walks expanduser() lexically after Codex workdir selection.
         // Leave relative, tilde, symlink and parent traversal paths to it.
@@ -35,24 +54,38 @@ impl LeaderCheck {
             }
             let text = LocalState::read(&path, 16 * 1024)?;
             let owner: serde_json::Value = serde_json::from_str(&text).ok()?;
-            let id = owner
-                .get("sessionId")?
-                .as_str()?
-                .trim_matches(PythonText::whitespace);
+            let stored = owner.get("sessionId")?.as_str()?;
+            let id = stored.trim_matches(PythonText::whitespace);
             if owner.get("schema")?.as_u64()? != 1
                 || owner.get("kind")? != "leader"
                 || owner.get("state")? != "running"
                 || id.is_empty()
-                || id == session
             {
                 return None;
             }
-            return Some(Self(Some((path, text))));
+            // Python strips the environment value but not the stored one.
+            let leads = id == session;
+            if leads && !(stored == session && safe_session(session)) {
+                return None;
+            }
+            return Some(Self {
+                record: Some((path, text)),
+                leads,
+            });
         }
-        Some(Self(None))
+        Some(none)
     }
 
     pub(crate) fn confirm(&self, cwd: &Path) -> Option<()> {
-        (Self::outside(cwd)? == *self).then_some(())
+        (Self::read(cwd)? == *self).then_some(())
     }
+}
+
+// moru_project_leader._SAFE_SESSION.
+fn safe_session(id: &str) -> bool {
+    id.len() <= 128
+        && id.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b))
 }
