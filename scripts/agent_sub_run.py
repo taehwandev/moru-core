@@ -48,6 +48,7 @@ import subprocess
 import sys
 import time
 import uuid
+from collections.abc import Mapping
 from contextlib import nullcontext, redirect_stdout
 from datetime import datetime, timezone
 from pathlib import Path
@@ -283,7 +284,7 @@ def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[s
         "schema": 1, "reqId": req_id, "runtime": runtime, "prompt": prompt, "isolation": isolation,
         "display": "terminal" if terminal else "background",
         "requestingProject": str(project),
-        "parentSessionId": _id_or_none(environ.get("MORU_SESSION_ID")) or _id_or_none(lead.get("sessionId")),
+        "parentSessionId": _parent_session_id(project, environ, lead),
         "parentRunId": _id_or_none(environ.get("MORU_RUN_ID")),
         "moruTaskId": _id_or_none(environ.get("MORU_TASK_ID")) or _id_or_none(lead.get("taskId")),
         "requestedAt": _now(), "contextUsage": context_usage, "usageBudget": limits,
@@ -404,7 +405,7 @@ def request_followup(project: Path, run_id: str, prompt: str, *, environ: dict[s
         "schema": 1, "reqId": req_id, **selection, "prompt": prompt,
         "isolation": original.get("isolation") or "worktree", "previousRunId": last,
         "requestingProject": str(project),
-        "parentSessionId": _id_or_none(environ.get("MORU_SESSION_ID")) or _id_or_none(lead.get("sessionId")),
+        "parentSessionId": _parent_session_id(project, environ, lead),
         "requestedAt": _now(), "contextUsage": context_usage,
     }
     if usage_budget is not None:
@@ -665,6 +666,50 @@ def _processed_matches_unparented(
     return True
 
 
+_LEADER_RUNTIME_ENV = {
+    "codex": "CODEX_THREAD_ID",
+    "claude": "CLAUDE_CODE_SESSION_ID",
+    "agy": "ANTIGRAVITY_CONVERSATION_ID",
+    "antigravity": "ANTIGRAVITY_CONVERSATION_ID",
+    "grok": "GROK_SESSION_ID",
+}
+_SUB_RUN_ENV_KEYS = ("MORU_SUB_RUN_SESSION_ID", "MORU_HQ_ATTEMPT_RUN_ID", "MORU_HQ_SUB_REQUEST_ID")
+
+
+def _parent_session_id(project: Path, env: Mapping[str, str], lead: Mapping[str, Any]) -> str | None:
+    return (_id_or_none(env.get("MORU_SESSION_ID"))
+            or _verified_leader_session(project, env)
+            or _id_or_none(lead.get("sessionId")))
+
+
+def _verified_leader_session(project: Path, env: Mapping[str, str]) -> str | None:
+    """Resolve the running project leader's sessionId when a runtime's shell policy strips MORU_SESSION_ID."""
+    if (str(env.get("MORU_SESSION_ID") or "").strip()
+            or any(str(env.get(key) or "").strip() for key in _SUB_RUN_ENV_KEYS)):
+        return None
+    from moru_project_leader import _read_owner
+
+    try:
+        resolved = project.expanduser().resolve()
+    except (OSError, RuntimeError):
+        return None
+    owner = _read_owner(resolved)
+    if (not owner or type(owner.get("schema")) is not int or owner.get("schema") != 1
+            or owner.get("kind") != "leader" or owner.get("state") != "running"):
+        return None
+    session = _id_or_none(owner.get("sessionId"))
+    runtime = str(owner.get("runtime") or "").strip().lower()
+    env_key = _LEADER_RUNTIME_ENV.get(runtime)
+    conversation = _id_or_none(owner.get("conversationId"))
+    if not session or not env_key or not conversation:
+        return None
+    if str(env.get(env_key) or "").strip() != conversation:
+        return None
+    if any(str(env.get(other) or "").strip() for other in set(_LEADER_RUNTIME_ENV.values()) - {env_key}):
+        return None
+    return session
+
+
 def _leader_owns_unparented_run(project: Path, run_id: str, status: dict[str, Any], session: str) -> bool:
     """Allow recording result-read without parentSessionId only for this project's running leader on a linked lead_sub."""
     from moru_project_leader import leader_project
@@ -673,9 +718,10 @@ def _leader_owns_unparented_run(project: Path, run_id: str, status: dict[str, An
         resolved = project.expanduser().resolve()
     except (OSError, RuntimeError):
         return False
-    if (os.environ.get("MORU_SESSION_ID", "").strip() != session
-            or leader_project(os.environ, resolved) != resolved
-            or status.get("origin") != "lead_sub"):
+    direct_leader = (os.environ.get("MORU_SESSION_ID", "").strip() == session
+                     and leader_project(os.environ, resolved) == resolved)
+    runtime_leader = not direct_leader and _verified_leader_session(resolved, os.environ) == session
+    if (not direct_leader and not runtime_leader) or status.get("origin") != "lead_sub":
         return False
     hq_task_id = status.get("hqTaskId")
     if hq_task_id is not None:
@@ -698,7 +744,8 @@ def _leader_owns_unparented_run(project: Path, run_id: str, status: dict[str, An
 def mark_result_read(project: Path, result: dict[str, Any], *, request_snapshot: dict | None = None) -> None:
     """Records that this session read a finished run's result, so Moru Control does not deliver the same report into
     the session again (a duplicate turn and its context). Best effort; only the run's requesting session counts."""
-    session = _id_or_none(os.environ.get("MORU_SESSION_ID"))
+    raw_moru_session = os.environ.get("MORU_SESSION_ID", "").strip()
+    session = _id_or_none(raw_moru_session) if raw_moru_session else _verified_leader_session(project, os.environ)
     run_id = result.get("runId")
     if (not session or not isinstance(run_id, str) or _id_or_none(run_id) != run_id
             or result.get("state") not in TERMINAL_STATES or result.get("timedOut")

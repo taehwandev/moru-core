@@ -2748,6 +2748,102 @@ class SubRunTests(unittest.TestCase):
         self.assertEqual("done", json.loads(status_path.read_text(encoding="utf-8"))["state"])
         self.assertFalse(marker.exists())
 
+    def test_leader_with_stripped_moru_session_id_verifies_via_runtime_conversation_id(self):
+        run_id = "hqrun-a66cc508-2411-462b-a17b-f512eac6bdca"
+        req_id = "subreq-d97ce5dd-e4cf-45d9-941a-7b745b65b766"
+        inbox_id = "leadreq-98fecdb8-aa0c-49e8-8550-5349cf294bd5"
+        lead_session = "9BA903E3-2D3D-4C57-87EA-2E628AEE28EB"
+        codex_thread = "01a2b1b0-db13-7692-95ea-7a6fbc168d36"
+        owner_path = self.hq / "owner.json"
+        status_path = self.hq / "runs" / run_id / "status.json"
+        marker = status_path.with_name("result-read.json")
+        processed_path = self.hq / "sub-requests" / f"{req_id}.processed.json"
+        inbox_path = self.hq / "lead-inbox" / f"{inbox_id}.json"
+        base_owner = {
+            "schema": 1, "kind": "leader", "state": "running", "runtime": "codex",
+            "sessionId": lead_session, "conversationId": codex_thread,
+        }
+        base_status = {
+            "schema": 1, "runId": run_id, "hqTaskId": req_id, "state": "done", "origin": "lead_sub",
+            "parentSessionId": None, "inboxId": inbox_id, "summary": "x" * 500, "closeout": "finished",
+        }
+        base_processed = {
+            "schema": 1, "reqId": req_id, "runId": run_id, "parentSessionId": None,
+            "requestingProject": str(self.project), "inboxId": inbox_id,
+        }
+        sub._write_atomic(inbox_path, {"id": inbox_id, "title": "fix", "request": "fix result-read"})
+        clean_base = {k: v for k, v in os.environ.items()
+                      if k not in (*HQ_ENV, "MORU_SESSION_ID", "CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID",
+                                   "ANTIGRAVITY_CONVERSATION_ID", "GROK_SESSION_ID",
+                                   "MORU_SUB_RUN_SESSION_ID", "MORU_HQ_ATTEMPT_RUN_ID", "MORU_HQ_SUB_REQUEST_ID")}
+
+        def reset(owner=base_owner, status=base_status, processed=base_processed):
+            marker.unlink(missing_ok=True)
+            if owner is None:
+                owner_path.unlink(missing_ok=True)
+            else:
+                sub._write_atomic(owner_path, owner)
+            sub._write_atomic(status_path, status)
+            if processed is None:
+                processed_path.unlink(missing_ok=True)
+            else:
+                sub._write_atomic(processed_path, processed)
+
+        # Codex shell_environment_policy.inherit="core" strips MORU_SESSION_ID while preserving CODEX_THREAD_ID.
+        for cli_args in (
+            ["status", "--run-id", run_id],
+            ["status", "--req-id", req_id],
+            ["wait", "--run", run_id, "--timeout", "0"],
+            ["wait", "--for", inbox_id, "--timeout", "0"],
+        ):
+            reset()
+            with self.subTest(cli_args=cli_args), \
+                    patch.dict(os.environ, {**clean_base, "CODEX_THREAD_ID": codex_thread}, clear=True), \
+                    redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                self.assertEqual(0, sub.main(["--project", str(self.project), *cli_args]))
+            self.assertTrue(marker.exists(), cli_args)
+            saved = json.loads(marker.read_text(encoding="utf-8"))
+            self.assertEqual({"schema": 1, "runId": run_id, "state": "done", "sessionId": lead_session},
+                             {k: saved[k] for k in ("schema", "runId", "state", "sessionId")})
+
+        # Parented run owned by the same leader also marks read when MORU_SESSION_ID is stripped.
+        reset(status={**base_status, "parentSessionId": lead_session})
+        with patch.dict(os.environ, {**clean_base, "CODEX_THREAD_ID": codex_thread}, clear=True), \
+                redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            self.assertEqual(0, sub.main(["--project", str(self.project), "status", "--run-id", run_id]))
+        self.assertTrue(marker.exists())
+
+        # New sub-run requests from the verified leader populate parentSessionId even when MORU_SESSION_ID is stripped.
+        reset()
+        req = sub.request_sub_run(self.project, "agy", "check", wait_seconds=0,
+                                  environ={**clean_base, "CODEX_THREAD_ID": codex_thread})
+        written = json.loads((self.hq / "sub-requests" / f"{req['reqId']}.json").read_text(encoding="utf-8"))
+        self.assertEqual(lead_session, written["parentSessionId"])
+
+        # Negative controls: wrong/missing thread, explicit other MORU_SESSION_ID, sub-run env, conflicting runtime, stopped leader.
+        negatives = [
+            ("missing_thread_id", base_owner, {}),
+            ("wrong_thread_id", base_owner, {"CODEX_THREAD_ID": "other-thread"}),
+            ("explicit_other_moru_session", base_owner,
+             {"MORU_SESSION_ID": "OTHER-SESSION", "CODEX_THREAD_ID": codex_thread}),
+            ("sub_run_attempt_env", base_owner,
+             {"CODEX_THREAD_ID": codex_thread, "MORU_HQ_ATTEMPT_RUN_ID": "hqrun-sub"}),
+            ("sub_run_session_env", base_owner,
+             {"CODEX_THREAD_ID": codex_thread, "MORU_SUB_RUN_SESSION_ID": "sub-sess"}),
+            ("conflicting_runtime_env", base_owner,
+             {"CODEX_THREAD_ID": codex_thread, "CLAUDE_CODE_SESSION_ID": "claude-child"}),
+            ("stopped_leader", {**base_owner, "state": "stopped"}, {"CODEX_THREAD_ID": codex_thread}),
+            ("missing_owner_conversation", {k: v for k, v in base_owner.items() if k != "conversationId"},
+             {"CODEX_THREAD_ID": codex_thread}),
+            ("wrong_owner_runtime", {**base_owner, "runtime": "claude"}, {"CODEX_THREAD_ID": codex_thread}),
+        ]
+        for label, owner, extra in negatives:
+            reset(owner=owner)
+            with self.subTest(negative=label), patch.dict(os.environ, {**clean_base, **extra}, clear=True), \
+                    redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                self.assertEqual(0, sub.main(["--project", str(self.project), "status", "--run-id", run_id]))
+            self.assertFalse(marker.exists(), label)
+
     def test_isolation_is_recorded_and_defaults_to_worktree(self):
         default = sub.request_sub_run(self.project, "claude", "x", environ={}, wait_seconds=0)
         chosen = sub.request_sub_run(self.project, "codex", "x", environ={}, wait_seconds=0, isolation="readonly")
