@@ -109,7 +109,12 @@ def local_checkout_notice(project, evidence):
             and receipt["project_content"] == PublicationAdmission._capture(root)
         ):
             return ""
-        atomic_write_json(marker, {"branch": branch, "tip": tip})
+        if evidence.with_name("checkout-closeout.json").is_file():
+            from agent_checkout_closeout import preservation
+            if preservation(project, evidence, branch):
+                return ""
+        else:
+            atomic_write_json(marker, {"branch": branch, "tip": tip})
     except (OSError, ValueError, KeyError, TypeError):
         return ""
     return (f"Integrated checkout {project} ({branch}, {tip}) remains. From the primary checkout "

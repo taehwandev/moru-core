@@ -504,11 +504,12 @@ def _pending_checkout_reason(project: Path, identity: dict[str, str]) -> str:
 
 
 def _retirement_notice(project: Path, evidence: Path) -> str:
-    """One bounded stop continuation after verified local integration, never a deletion grant."""
+    """Keep local closeout visible until removed or preserved. Legacy receipts notify once."""
     from agent_checkout_retirement import inspect_checkout
 
     marker = evidence.with_name("retirement-notified.json")
-    if marker.exists() or not (project / ".git").is_file():
+    required = evidence.with_name("checkout-closeout.json").is_file()
+    if (marker.exists() and not required) or not (project / ".git").is_file():
         return ""
     record, _ = _load(evidence)
     if not record or not all(item["state"] == "observed" for item in record["items"]):
@@ -522,12 +523,20 @@ def _retirement_notice(project: Path, evidence: Path) -> str:
     local = all(kind(i["checkpoint"]) in ("publication.commit", LocalDeliveryProof.INTEGRATION)
                 for i in record["items"])
     mode = " --local-only" if local else ""
-    atomic_write_json(marker, {"branch": branch})
+    if required and local:
+        from agent_checkout_closeout import preservation
+        if preservation(project, evidence, branch):
+            return ""
+    elif marker.exists():
+        return ""
+    else:
+        atomic_write_json(marker, {"branch": branch})
     return (f"Integrated checkout {project} ({branch}) remains. Run "
             f"python3 <MORU_ROOT>/scripts/agent_retire_delivery.py <branch> <full-tip>{mode} "
             "under Branch Cleanup rules from the "
             "primary checkout, verify both local entries are absent or report the preservation reason. "
-            "Honor explicit keep requests. Never force removal or push for cleanup.")
+            "Honor explicit keep requests. For a necessary hold use git worktree lock --reason "
+            "\"<reason>\" <path> and report it. Never force removal or push for cleanup.")
 
 
 def _upstream_config(project: Path) -> tuple[str, str]:

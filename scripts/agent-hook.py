@@ -1249,6 +1249,13 @@ def finish_hook(args: argparse.Namespace) -> int:
                                           "Keep this run active; resolve the reported staging/target or receipt-write failure and rerun finish."])
             return 3
         details.extend(pending_lines)
+        from agent_checkout_closeout import record_checkout
+        try:
+            if checkout := record_checkout(args.project, preflight_evidence_path(args)):
+                details.append(checkout)
+        except (OSError, ValueError, TypeError, AttributeError) as error:
+            print_status("finish", False, ["Checkout closeout could not be recorded", type(error).__name__])
+            return 3
         # Complete the registry first. If the process dies between these two
         # writes, the run is already terminal and cannot be resumed from a
         # packet that still displays the pre-finish checkpoint.
