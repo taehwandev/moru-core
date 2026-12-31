@@ -3245,6 +3245,22 @@ class ClaudePreToolGateSetupTests(unittest.TestCase):
             groups = config["hooks"]["PreToolUse"]
             group = next(g for g in groups if g.get("matcher") == _PRETOOL_GATE_MATCHER)
             self.assertEqual(command, group["hooks"][0]["command"])
+            self.assertEqual("block", group["hooks"][0]["onFailure"])
+
+    def test_merge_upgrades_a_gate_that_lets_a_timeout_through(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "settings.json"
+            command = f"MORU_HOOK_SOFT_FAIL=1 launcher {_PRETOOL_GATE_ALIAS}"
+            other = {"hooks": [{"type": "command", "command": "other-hook"}]}
+            old = {"matcher": _PRETOOL_GATE_MATCHER,
+                   "hooks": [{"type": "command", "command": command, "timeout": 10}]}
+            target.write_text(json.dumps({"hooks": {"PreToolUse": [other, old]}}), encoding="utf-8")
+            self.assertEqual("would_update", _merge_claude_pre_tool_gate(target, command, dry_run=True))
+            self.assertEqual("installed", _merge_claude_pre_tool_gate(target, command, dry_run=False))
+            groups = read_json(target)["hooks"]["PreToolUse"]
+            self.assertEqual([other, {"matcher": _PRETOOL_GATE_MATCHER, "hooks": [
+                {**old["hooks"][0], "onFailure": "block"}]}], groups)
+            self.assertEqual("ok", _merge_claude_pre_tool_gate(target, command, dry_run=True))
 
     def test_merge_is_idempotent(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

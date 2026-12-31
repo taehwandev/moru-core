@@ -192,6 +192,11 @@ pre-tool`) enforce the shared gate the same way Claude's hook does.
   `--dangerously-skip-permissions`; its hook documentation does not state how a
   `deny` behaves there, so confirm that live after an AGY update.
 - Both runtimes fail open when the hook process itself crashes or times out.
+- Claude Code also runs the tool after a `PreToolUse` timeout by default. Setup
+  installs the Claude gate with `onFailure: "block"` (Claude Code 2.1.295 or
+  later), so a timeout or a launcher that cannot start refuses that call and it
+  can be retried. A crash inside the gate stays an allow through
+  `MORU_HOOK_SOFT_FAIL=1`.
 
 ## Status Line
 
