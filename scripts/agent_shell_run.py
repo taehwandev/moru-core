@@ -23,6 +23,8 @@ from pathlib import Path
 import agent_build_memory as memory
 from agent_build_queue import admission, lane
 from agent_build_guard import command_kind
+from agent_observed_tests import is_direct_test_argv
+from agent_shell_observation import ShellTestObservation
 from agent_state_lock import state_lock
 from agent_sub_run import MAX_JSON_BYTES, _now, _read, _write_atomic
 
@@ -80,6 +82,7 @@ def execute(args, path, log):
     if _stop_requested(control_path):
         return "stopped", 130
     env = {**os.environ, "MORU_SHELL_RUN_DIR": str(path.parent)}
+    observation = ShellTestObservation.begin(args.project, getattr(args, "cwd", None), args.command)
     workload = command_kind(args.command)
     kind = lane(args.command, getattr(args, "heavy", False))
     if workload == "single":
@@ -119,11 +122,11 @@ def execute(args, path, log):
                 return "stopped", 130
             env["MORU_CHECK_TICKET" if kind == "check" else "MORU_BUILD_TICKET"] = token
             update(path, phase="Running build or tests", waitReason=None, diskHeadroom=None)
-            return _launch(args, path, log, env)
-    return _launch(args, path, log, env)
+            return _launch(args, path, log, env, observation)
+    return _launch(args, path, log, env, observation)
 
 
-def _launch(args, path, log, env):
+def _launch(args, path, log, env, observation):
     control_path = path.with_name("control.json")
     limit = args.memory_limit
     next_sample = time.monotonic() + memory.SAMPLE_SECONDS
@@ -156,7 +159,10 @@ def _launch(args, path, log, env):
                 code = child.wait(timeout=wait)
                 if code == args.quota_exit_code:
                     return "quota_limited", code
-                return ("done" if code == 0 else "failed"), (128 - code if code < 0 else code)
+                exit_code = 128 - code if code < 0 else code
+                if observation:
+                    observation.complete(exit_code)
+                return ("done" if code == 0 else "failed"), exit_code
             except subprocess.TimeoutExpired:
                 if deadline is not None and time.monotonic() >= deadline:
                     return "timed_out", 124
@@ -499,7 +505,8 @@ def main():
             parser.error("quota exit code must be in 1..255")
         # shell-run-v1 has no execution directory separate from its evidence root.
         if (not args.cwd and not args.heavy and not args.passthrough and not lane(args.command, False)
-                and not command_kind(args.command) and args.project.is_dir() and (args.timeout or 0) <= 0xffffffff):
+                and not command_kind(args.command) and not is_direct_test_argv(args.command)
+                and args.project.is_dir() and (args.timeout or 0) <= 0xffffffff):
             if not os.environ.get("MORU_HQ_ATTEMPT_RUN_ID"):
                 execute_native([args.action, str(args.project), args.name, str(args.timeout or 0),
                                 str(args.quota_exit_code or 0), *args.command])

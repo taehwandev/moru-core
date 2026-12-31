@@ -1,7 +1,7 @@
 """Observed shell test-execution tracking and finish-gate enforcement.
 
 Owner: runtime-observed test verification for the `tests` gate.
-Allowed imports: stdlib, agent_execution_capsule_state.atomic_write_json,
+Allowed imports: stdlib, agent_execution_capsule_state.atomic_write_json, agent_state_lock,
 agent_finish_gate_doc_test_validators and guarded local native probes.
 Forbidden imports: shell execution of user tests, network access, or mutation
 of project source files.
@@ -9,8 +9,8 @@ Callers/tests: claude_continuation_hook.post_mutation, agent-finish-check,
 tests/test_agent_observed_tests.py.
 
 Runtime coverage: shell PostToolUse/PostToolUseFailure observation covers
-Claude Code; `moru-hook verify` covers execution-attested unittest across
-runtimes. Codex and AGY do not currently expose a shell PostToolUse hook.
+Claude Code. agent_shell_run observes direct child exits. `moru-hook verify`
+covers execution-attested unittest across runtimes. Codex and AGY do not currently expose a shell PostToolUse hook.
 """
 
 from __future__ import annotations
@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from agent_execution_capsule_state import atomic_write_json
+from agent_state_lock import state_lock
 from support.native_probe_transport import NativeProbe
 
 
@@ -125,17 +126,24 @@ def _segment_is_test_command(tokens: list[str]) -> bool:
     exe, args = os.path.basename(core[0]).lower(), core[1:]
     if any(a in _NON_EXECUTING_FLAGS for a in args):
         return False
+    if exe == "swift" and any(a in {"list", "--list-tests", "-l", "--show-codecov-path"} for a in args):
+        return False
     if exe in _DIRECT_RUNNERS:
         return True
     if exe in _SUBCOMMAND_RUNNERS:
         return bool(args) and args[0].lower() in _SUBCOMMAND_RUNNERS[exe]
     if exe.startswith("python"):
-        for idx, arg in enumerate(args):
-            if arg == "-m" and idx + 1 < len(args):
-                mod = args[idx + 1].lower()
-                if mod in _PYTHON_MOD_RUNNERS or (mod == "ruff" and "check" in [a.lower() for a in args[idx + 2:]]):
-                    return True
-        return any(os.path.basename(a) == "workflow.py" for a in args) and "validate" in args
+        if not re.fullmatch(r"python(?:[0-9]+(?:[.][0-9]+)?)?", exe):
+            return False
+        # A script or -c body can receive arbitrary test-looking arguments.
+        while args and args[0] in {"-B", "-I", "-E", "-s", "-u", "-O"}:
+            args = args[1:]
+        if not args:
+            return False
+        if args[0] == "-m" and len(args) >= 2:
+            return args[1] in _PYTHON_MOD_RUNNERS or (args[1] == "ruff" and args[2:3] == ["check"])
+        return os.path.basename(args[0]) == "workflow.py" and args[1:2] == ["validate"]
+
     if exe in _PKG_MANAGERS:
         return bool(args) and (
             args[0].lower() == "test"
@@ -148,6 +156,13 @@ def _segment_is_test_command(tokens: list[str]) -> bool:
     if exe == "git":
         return len(args) >= 2 and args[0] == "diff" and "--check" in args[1:]
     return False
+
+
+def is_direct_test_argv(argv: list[str]) -> bool:
+    """A runner invoked directly, without inferring execution from argument text."""
+    if not argv or os.path.basename(argv[0]) in _WRAPPER_PREFIXES or _ENV_ASSIGN_RE.match(argv[0]):
+        return False
+    return _segment_is_test_command(argv)
 
 
 def is_test_or_check_command(command: str) -> bool:
@@ -261,34 +276,49 @@ def _claude_exit_code(payload: dict[str, Any]) -> int:
     return 0
 
 
+def record_child_exit(evidence: Path, argv: list[str], exit_code: int, *, project: Path, fingerprint: str) -> None:
+    """Record the supervisor's result only against the bytes present at launch."""
+    if not is_direct_test_argv(argv):
+        return
+    _persist_observed_entry(
+        evidence, command_truncated=shlex.join(argv)[:500], exit_code=exit_code, is_test=True,
+        project=project, source="agent_shell_run", expected_fingerprint=fingerprint,
+    )
+
+
 def _persist_observed_entry(
-    evidence_path: Path, *, command_truncated: str, exit_code: int, is_test: bool, project: Path, source: str
+    evidence_path: Path, *, command_truncated: str, exit_code: int, is_test: bool, project: Path, source: str,
+    expected_fingerprint: str | None = None,
 ) -> None:
     if not evidence_path.parent.is_dir():
         return
     path = observed_tests_path(evidence_path)
-    entries: list[dict[str, Any]] = []
-    if path.is_file():
-        try:
-            loaded = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict) and isinstance(loaded.get("entries"), list):
-                entries = [i for i in loaded["entries"] if isinstance(i, dict) and i.get("is_test_command")]
-        except (OSError, json.JSONDecodeError):
-            entries = []
-    if is_test:
-        entries.append({
-            "command": command_truncated,
-            "exit_code": int(exit_code),
-            "is_test_command": True,
-            "worktree_fingerprint": worktree_fingerprint(project),
-            "source": source,
-            "recorded_at": datetime.now(timezone.utc).isoformat(),
+    fingerprint = worktree_fingerprint(project) if is_test else ""
+    if expected_fingerprint is not None and (not fingerprint or fingerprint != expected_fingerprint):
+        return
+    with state_lock(path):
+        entries: list[dict[str, Any]] = []
+        if path.is_file():
+            try:
+                loaded = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict) and isinstance(loaded.get("entries"), list):
+                    entries = [i for i in loaded["entries"] if isinstance(i, dict) and i.get("is_test_command")]
+            except (OSError, json.JSONDecodeError):
+                entries = []
+        if is_test:
+            entries.append({
+                "command": command_truncated,
+                "exit_code": int(exit_code),
+                "is_test_command": True,
+                "worktree_fingerprint": fingerprint,
+                "source": source,
+                "recorded_at": datetime.now(timezone.utc).isoformat(),
+            })
+        atomic_write_json(path, {
+            "schema_version": OBSERVED_TESTS_SCHEMA_VERSION,
+            "observer_active": True,
+            "entries": entries[-MAX_OBSERVED_ENTRIES:],
         })
-    atomic_write_json(path, {
-        "schema_version": OBSERVED_TESTS_SCHEMA_VERSION,
-        "observer_active": True,
-        "entries": entries[-MAX_OBSERVED_ENTRIES:],
-    })
 
 
 def record_claude_post_tool(payload: dict[str, Any], *, root: Path, evidence: Path) -> None:

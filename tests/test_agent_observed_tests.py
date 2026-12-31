@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 SCRIPTS_DIR = Path(__file__).resolve().parents[1] / "scripts"
@@ -17,6 +19,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 from agent_observed_tests import (  # noqa: E402
     enforce_observed_test_execution,
     is_test_or_check_command,
+    promote_observed_test_evidence,
     observed_tests_path,
     record_claude_post_tool,
     record_observed_shell_result,
@@ -68,6 +71,118 @@ with NativeProbe.python_only():
         self.assertIn("no test or check command execution was observed", done.stdout)
 
 
+class ShellObservationTests(unittest.TestCase):
+    def setUp(self):
+        from agent_run_registry import register_run
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.project = Path(tmp.name).resolve()
+        _init_git_repo(self.project)
+        self.evidence = self.project / ".moru" / "runs" / ("a" * 32) / "preflight.json"
+        self.evidence.parent.mkdir(parents=True)
+        self.path = observed_tests_path(self.evidence)
+        self.env = {"CODEX_THREAD_ID": "shell-observation-test", "PATH": os.environ["PATH"],
+                    "HOME": str(self.project / ".moru" / "home"), "CI": "1"}
+        with patch.dict(os.environ, self.env, clear=True):
+            run = register_run(self.project, self.evidence, {"command": "feature"}, None)
+        self.payload = {
+            "project": str(self.project), "agent_run_id": run["run_id"],
+            "runtime_session": {"runtime": "codex", "session_id": self.env["CODEX_THREAD_ID"]},
+            "route": {"command": "feature", "gates": ["tests", "review hook"]},
+        }
+        self.evidence.write_text(json.dumps(self.payload))
+        self.test = self.project / "test_example.py"
+        self.test.write_text("import unittest\nclass Case(unittest.TestCase):\n    def test_value(self): pass\n")
+        self.command = [sys.executable, "-B", "-m", "unittest", "test_example"]
+
+    def shell(self, *command, action="run", cwd=None, options=(), expected=0):
+        result = subprocess.run(
+            [sys.executable, "-B", str(SCRIPTS_DIR / "agent_shell_run.py"), action, "--name", "swift test",
+             *options, "--", *command], cwd=cwd or self.project, env=self.env,
+            text=True, capture_output=True, timeout=30,
+        )
+        self.assertEqual(expected, result.returncode, result.stderr)
+        return Path(result.stdout.splitlines()[0].split(" · ")[1])
+
+    def test_supervisor_exit_promotes_before_wait_and_wait_cannot_refresh_or_replay(self):
+        from agent_review_hook import record_review_prerequisite_readiness
+        from agent_shell_run import wait_run
+
+        folder = self.shell(*self.command)
+        original = self.path.read_bytes()
+        entries = json.loads(original)["entries"]
+        self.assertEqual([("agent_shell_run", 0)], [(r["source"], r["exit_code"]) for r in entries])
+        errors, gates = [], {}
+        args = SimpleNamespace(project=self.project, rules=SCRIPTS_DIR.parent, evidence=self.evidence,
+                               max_changed_paths=10)
+        record_review_prerequisite_readiness(args, {}, errors)
+        enforce_observed_test_execution(
+            route=self.payload["route"], project=self.project, evidence_path=self.evidence,
+            gate_evidence=gates, gate_evidence_ledger={"sources": {}}, failures=errors,
+        )
+        self.assertEqual([], errors)
+        self.assertIn("unittest", gates["tests"])
+        self.test.write_text("# changed after exit\n")
+        self.assertEqual(0, wait_run(self.project, folder.name)[1])
+        self.assertEqual(original, self.path.read_bytes())
+        self.assertTrue(validate_observed_test_execution(self.evidence, self.project, "1 test passed"))
+
+    def test_failure_uses_real_exit_and_forged_wait_receipt_cannot_promote(self):
+        from agent_shell_run import wait_run
+
+        self.test.write_text("import unittest\nclass Case(unittest.TestCase):\n    def test_value(self): self.fail()\n")
+        folder = self.shell(*self.command, expected=1)
+        original = self.path.read_bytes()
+        self.assertEqual(1, json.loads(original)["entries"][-1]["exit_code"])
+        status = folder / "status.json"
+        status.write_text(json.dumps({**json.loads(status.read_text()), "state": "done", "exitCode": 0,
+                                      "command": "swift test"}))
+        (folder / "output.log").write_text("Executed 1 test with 0 failures")
+        wait_run(self.project, folder.name)
+        self.assertEqual(original, self.path.read_bytes())
+        self.assertIsNone(promote_observed_test_evidence(self.evidence, self.project)[0])
+        self.assertTrue(validate_observed_test_execution(self.evidence, self.project, "1 test passed"))
+
+    def test_non_execution_foreign_cwd_and_changed_inputs_cannot_promote(self):
+        self.shell("echo", "swift test", "exit 0")
+        self.shell(sys.executable, "-c", "pass", "-m", "unittest")
+        self.shell(sys.executable, "-B", "-m", "unittest", options=["--project", str(self.project)],
+                   cwd=self.project.parent)
+        self.assertFalse(self.path.exists())
+        self.test.write_text("from pathlib import Path\nPath('app.py').write_text('changed')\n")
+        self.shell(*self.command)
+        self.assertFalse(self.path.exists())
+        self.payload["agent_run_id"] = "b" * 32
+        self.evidence.write_text(json.dumps(self.payload))
+        self.shell(*self.command)
+        self.assertFalse(self.path.exists())
+
+    def test_detached_pending_and_stopped_receipts_never_certify_success(self):
+        from agent_shell_run import stop_run, wait_run
+
+        self.test.write_text("import time\ntime.sleep(20)\n")
+        folder = self.shell(*self.command, action="start")
+        try:
+            self.assertEqual(124, wait_run(self.project, folder.name, timeout=0)[1])
+            self.assertFalse(self.path.exists())
+        finally:
+            stop_run(self.project, folder.name)
+        self.assertFalse(self.path.exists())
+
+    def test_run_replaced_before_exit_and_interrupted_child_are_not_success(self):
+        self.test.write_text(
+            "import json, pathlib\np = pathlib.Path(" + repr(str(self.evidence)) + ")\n"
+            "p.write_text(json.dumps(dict(json.loads(p.read_text()), agent_run_id='b'*32)))\n"
+        )
+        self.shell(*self.command)
+        self.assertFalse(self.path.exists())
+        self.evidence.write_text(json.dumps(self.payload))
+        self.test.write_text("import time\ntime.sleep(20)\n")
+        self.shell(*self.command, options=["--timeout", "1"], expected=124)
+        self.assertFalse(self.path.exists())
+
+
 class AgentObservedTestsCase(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
@@ -98,6 +213,9 @@ class AgentObservedTestsCase(unittest.TestCase):
             "ls -la",
             "moru-hook finish",
             "echo pytest",
+            "python3 scripts/agent_shell_run.py start --name tests -- python3 -m unittest",
+            "python3 -c 'pass' -m unittest",
+            "swift test list",
             "true # pytest",
             "grep -r eslint .",
             "cat tsc.log",
