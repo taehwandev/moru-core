@@ -2148,6 +2148,23 @@ def _worktree_policy_verdict(
             )
     if landing and deletes_protected_remote_branch(tokens, protected_branch_names(root)):
         return _protected_remote_deletion_ask()
+    # A push leaves this machine, so it is not local reference maintenance.
+    # Only this session's verified finish answers for it; otherwise the user
+    # does. Deleting an unprotected topic branch keeps its routine approval.
+    if (
+        landing == "allow"
+        and git_subcommand(tokens)[0] == "push"
+        and not _is_git_deletion(tokens)
+        and not publishes_finished_work(
+            root, str(payload.get("session_id") or ""), tokens, command_cwd
+        )
+    ):
+        return ask(
+            "This publishes commits from the protected checkout, and this session "
+            "has no finished Moru run that covers them. Allow it only if you asked "
+            "for this push.",
+            tokens=tokens,
+        )
     if landing == "allow":
         return _approve(
             "This authors nothing in the protected checkout: it moves or "

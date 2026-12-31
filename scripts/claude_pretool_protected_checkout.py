@@ -44,7 +44,8 @@ COMMITTING_OR_DISCARDING_SUBCOMMANDS = frozenset(
 # Reference maintenance: moving or removing things that already exist, without
 # touching the working tree. These are what a task's last step is made of, so
 # they are approved outright -- and the list is positive, so a subcommand
-# nobody has read still asks.
+# nobody has read still asks. `push` is routine only for the checkout itself:
+# the gate still asks when no finished run of this session covers it.
 ROUTINE_PROTECTED_SUBCOMMANDS = frozenset(
     {"branch", "config", "fetch", "gc", "push", "remote", "switch", "tag", "worktree"}
 )

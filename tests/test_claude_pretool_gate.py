@@ -979,6 +979,30 @@ class ClaudePreToolGateTests(unittest.TestCase):
                                 else "silent")
                     self.assertEqual(expected, decision(command), command)
 
+    def test_a_push_from_the_protected_checkout_needs_a_finished_run_or_the_user(self) -> None:
+        """It was approved outright as reference maintenance, skipping even the native prompt."""
+
+        with tempfile.TemporaryDirectory() as tmp:
+            project = _opt_in_project(Path(tmp))
+            _require_linked_worktree(project)
+
+            def decision(command: str) -> str:
+                code, out = _decide({"tool_name": "Bash", "cwd": str(project),
+                                     "session_id": "no-evidence", "tool_input": {"command": command}})
+                self.assertEqual(0, code)
+                return json.loads(out)["hookSpecificOutput"].get("permissionDecision", "note") if out else "silent"
+
+            for command in ("git push", "git push origin main", "git push -u origin topic",
+                            "git push origin HEAD:main", "git push --tags", f"git -C {project} push origin main"):
+                with self.subTest(command=command):
+                    self.assertEqual("ask", decision(command))
+            with patch.object(gate, "publishes_finished_work", return_value=True):
+                self.assertEqual("allow", decision("git push origin main"))
+            # Local maintenance and topic cleanup keep their approval.
+            for command in ("git branch newtopic", "git push origin --delete topic"):
+                with self.subTest(command=command):
+                    self.assertEqual("allow", decision(command))
+
     def test_deletion_defers_without_granting_permission(self) -> None:
         """An explicit deletion request must not face a second Moru ask."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -1095,7 +1119,6 @@ class ClaudePreToolGateTests(unittest.TestCase):
                 "git branch -D topic",
                 "git tag v2",
                 "git remote add up git@e:x.git",
-                "git push origin topic",
                 "git switch main",
                 "git gc",
                 "git config user.email a@b.c",
