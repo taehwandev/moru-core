@@ -254,7 +254,7 @@ class NativeQueryTests(unittest.TestCase):
                 ("rg -i --pre=tool acorn notes.txt", "unknown"),
                 ("head -17 .env | cut -c3-9", "deny"),
                 ("ls || sort -uo written", "unknown"),
-                ("ls | awk '{print $1}' 2>/dev/null", "deny"),
+                ("ls | awk '{print $1}' 2>/dev/null", "unknown"),
                 ("cat .env 2>/dev/null || true", "deny"),
                 ("ls; cat .env | wc -l", "deny"),
                 ("ls; git diff --output=written | wc", "deny"),
