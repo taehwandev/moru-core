@@ -64,6 +64,35 @@ class CleanupTests(unittest.TestCase):
         self.assertEqual("deny", self.decision())
         self.assertIn("--approved-path", self.reason)
 
+    def test_external_cache_and_recording_require_exact_grant_and_native_consent(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        home = Path(temp.name).resolve()
+        cache = home / "Library/Developer/Xcode/DerivedData/App Demo"
+        video = home / ".gemini/antigravity-cli/brain/job/screen.webm"
+        cache.mkdir(parents=True)
+        video.parent.mkdir(parents=True)
+        video.write_bytes(b"test")
+        gradle = home / ".gradle/caches"
+        gradle.mkdir(parents=True)
+        with patch.dict(os.environ, self.run_info["env"]), patch("pathlib.Path.home", return_value=home), patch(
+                "claude_scratch_effect.effect_beyond_scratch", return_value=None):
+            for target, verb in ((cache, "rm -r"), (video, "rm"), (gradle, "rm -r")):
+                with self.subTest(target=target):
+                    self.marker.write_text(json.dumps(dict(self.binding, approvedPath=str(target))))
+                    command = f'{verb} -- "{target}"'
+                    self.assertEqual("ask", self.decision(command))
+                    self.assertEqual("deny", self.decision(command + " && true"))
+                    self.assertEqual("deny", self.decision(command, session="other"))
+                    self.assertEqual("deny", self.decision(f'{verb} -- "{target.parent}"'))
+            for target in (home, video.parent, home / ".gradle", home / ".ssh"):
+                target.mkdir(exist_ok=True)
+                self.marker.write_text(json.dumps(dict(self.binding, approvedPath=str(target))))
+                self.assertEqual("deny", self.decision(f'rm -r -- "{target}"'))
+            self.marker.write_text(json.dumps(dict(self.binding, approvedPath=str(cache))))
+            (cache / "link").symlink_to(home)
+            self.assertEqual("deny", self.decision(f'rm -r -- "{cache}"'))
+
     def test_commands(self):
         for command in [self.command + suffix for suffix in (" && true", "; true", " | cat", "\ntrue", " /tmp")] + [
                 f"rm -r -- {self.target.parent}", f"rm -r -- {self.target}/*",

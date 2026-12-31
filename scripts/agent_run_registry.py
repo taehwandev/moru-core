@@ -972,7 +972,7 @@ RETENTION_LIVE_OWNER_WINDOW_SECONDS = 30 * 60
 RETENTION_SETTLED_REASON = "retention_expired"
 
 
-def settle_checkout_runs(project: Path, hq_attempts: dict[str, str]) -> None:
+def settle_checkout_runs(project: Path, hq_attempts: dict[str, str], *, dead_claim: str | None = None) -> None:
     """Settle local records for exact terminal HQ attempts whose processes exited."""
     from agent_aux_worktrees import _cwd_paths
 
@@ -990,6 +990,12 @@ def settle_checkout_runs(project: Path, hq_attempts: dict[str, str]) -> None:
                       and row.get("hq_run_id") in hq_attempts]
         if not candidates:
             return
+        if dead_claim is not None:
+            from agent_run_owner import owner_death_is_proven
+            if (len(candidates) != 1 or candidates[0].get("run_id") != dead_claim
+                    or candidates[0].get("state") != "claiming"
+                    or not owner_death_is_proven(candidates[0].get("claim_owner"))):
+                raise ValueError("no proven dead claim for this finished checkout")
         if any(cwd.is_relative_to(project) for cwd in _cwd_paths()) or any(
             not owner_is_gone(row.get(owner)) for row in candidates for owner in ("owner", "claim_owner")
         ):

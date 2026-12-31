@@ -1304,7 +1304,7 @@ def _retire_landed_checkout(root: Path, work: Path, branch: str, base: str, patc
         return False
     from agent_checkout_judgment import automatic_retirement_proof, default_integration_ref, local_release_is_integrated
     ref = default_integration_ref(root)
-    release = branch.startswith("release/")
+    release = branch.startswith(("release/", "chore/release-"))
     allow_local = receipt_current is not None and not patch
     found = automatic_retirement_proof(root, base, ref, branch, allow_local=allow_local)
     if (not found
@@ -1335,7 +1335,7 @@ def _retire_landed_checkout(root: Path, work: Path, branch: str, base: str, patc
             return False
         _git(work, "apply", "--reverse", "--index", "--whitespace=nowarn", "-", stdin=patch)
     leftovers = _checkout_leftovers(work, renames=False)
-    if leftovers and (patch or local_only or not _leftovers_published(work, ref, leftovers)):
+    if leftovers and (release or patch or local_only or not _leftovers_published(work, ref, leftovers)):
         return False
     if receipt_current is not None and not receipt_current():
         return False
@@ -1655,6 +1655,9 @@ def retire_finished_checkout(project: Path, run_id: str, *, inspect_only: bool =
 
         def receipt_current() -> bool:
             # A deletion needs an independent observation before any evidence is moved.
+            if branch.startswith("chore/release-") and finished_release(
+                    project, target_root, work_dir, _git, expected=record) != branch:
+                return False
             return _checkout_receipt(project, run_id) == (ordered_chain, record)
 
         chain = set(ordered_chain)
@@ -1669,7 +1672,13 @@ def retire_finished_checkout(project: Path, run_id: str, *, inspect_only: bool =
         if not work_dir.is_dir() and inspect_checkout(target_root, work_dir, branch, _git) == "absent":
             return kept("already removed")
         if not _hq_checkout_matches(target_root, work_dir, branch, record):
-            return kept("locked, mismatched or partially removed checkout")
+            from agent_hq_cleanup import finished_release
+            if record.get("runId") != ordered_chain[-1]:
+                return kept("locked, mismatched or partially removed checkout")
+            try:
+                branch = finished_release(project, target_root, work_dir, _git, expected=record)
+            except (ValueError, OSError, RuntimeError):
+                return kept("locked, mismatched or partially removed checkout")
         if work_dir.parent != target_root / ".moru/worktrees":
             from agent_linked_checkout import require_quiet
             from agent_approved_recovery import _idle_sibling
@@ -1686,10 +1695,14 @@ def retire_finished_checkout(project: Path, run_id: str, *, inspect_only: bool =
                 attempt = _read(_history_path(project, f"runs/{attempt_id}/status.json")) or {}
                 if attempt.get("state") in ("done", "failed", "stopped", "superseded", "cancelled"):
                     attempts[attempt_id] = attempt["state"]
-            settle_checkout_runs(work_dir, attempts)
+            if branch.startswith("chore/release-"):
+                from agent_hq_cleanup import settle_finished_claim
+                settle_finished_claim(project, target_root, work_dir)
+            else:
+                settle_checkout_runs(work_dir, attempts)
         head = _git(work_dir, "rev-parse", "HEAD").decode().strip()
         from agent_checkout_judgment import automatic_retirement_proof, default_integration_ref, local_release_is_integrated
-        release = branch.startswith("release/")
+        release = branch.startswith(("release/", "chore/release-"))
         if release and not local_release_is_integrated(target_root, branch, head):
             return kept("release branch is remote-backed or lacks verified integration")
         ref = default_integration_ref(target_root)
@@ -2416,7 +2429,7 @@ def _add_start_parser(sub, parse_usage_budget) -> None:
     start.add_argument("--approved-effect", choices=EFFECTS, help="explicitly approved effect for this request only")
     start.add_argument("--approved-main-integration", action="store_true",
                        help="record explicit owner approval and require a verified SHA on main at inbox-done")
-    start.add_argument("--approved-path", help="one exact absolute directory for destructive cleanup")
+    start.add_argument("--approved-path", help="one exact absolute cleanup directory or agent recording")
     start.add_argument("--approved-discard", action="append", metavar="PATH_OR_WORKTREE",
                        help="exact task worktree the owner approved to discard with its uncommitted work "
                             "(repeatable; path or name under <target>/.moru/worktrees)")

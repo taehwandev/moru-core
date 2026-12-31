@@ -118,11 +118,16 @@ def _target(project: Path, raw: str) -> Path:
     return target
 
 
-def _bound(root: Path, value: str) -> tuple[Path, dict[str, str]]:
+def _bound(root: Path, value: str, project: Path | None) -> tuple[Path, dict[str, str]]:
     try:
         path = Path(value) if "/" in value else root / ".moru/worktrees" / value
         branch, head = registered_task(root, path)
-        require_owned(root, branch)
+        if project and branch.startswith("chore/release-"):
+            from agent_hq_cleanup import finished_release
+            if finished_release(project, root, path, _git) != branch:
+                raise ValueError("release branch moved")
+        else:
+            require_owned(root, branch)
         return path, {"branch": branch, "head": head}
     except (ValueError, OSError, subprocess.SubprocessError) as error:
         raise ValueError("--worktree requires an unlocked registered task checkout on your own "
@@ -192,16 +197,24 @@ def retire_worktree(project: Path, target: str, worktree: str, *, discard: bool 
     if leader_project(os.environ, project) != project:
         raise ValueError("only this project's running HQ leader session may retire a worktree directly")
     root = _target(project, target)
-    work, bound = _bound(root, worktree)
+    owner = None if discard else project
+    work, bound = _bound(root, worktree, owner)
     if discard:
         approved_worktrees([worktree], root, "destructive", "cleanup", "worktree")
+    elif (work / ".moru/run-registry.json").is_file() and not _idle_sibling(root, work):
+        from agent_hq_cleanup import settle_finished_claim
+        try:
+            _require_nothing_lost(root, work, bound["head"])
+            settle_finished_claim(project, root, work)
+        except (ValueError, OSError, RuntimeError) as error:
+            raise ValueError("the worktree is in use or has no verifiable dead claim") from error
     _require_idle(root, work)
     if not discard:
         _require_nothing_lost(root, work, bound["head"])
     changes = checkout_leftovers(work, _git)
     size = _size(work)
     # Measuring takes time: prove the same tip, the same files and no new user right before the removal.
-    if _bound(root, worktree) != (work, bound) or checkout_leftovers(work, _git) != changes:
+    if _bound(root, worktree, owner) != (work, bound) or checkout_leftovers(work, _git) != changes:
         raise ValueError("the worktree changed during inspection")
     _require_idle(root, work)
     if not discard:

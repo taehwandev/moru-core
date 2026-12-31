@@ -1,4 +1,4 @@
-"""Owner: exact sibling directory cleanup admission; allowed imports: stdlib;
+"""Owner: exact sibling and external cleanup admission; allowed imports: stdlib;
 forbidden imports: mutation and lifecycle writers; callers/tests: sub-run entry,
 Claude pretool gate and test_agent_cleanup_path; verification: unittest.
 """
@@ -89,9 +89,45 @@ def _safe_target(actor, target):
     return target.stat().st_dev == device and _plain_tree(target, device) and _idle(target)
 
 
+def _external_target(target, recursive):
+    """Limit external grants to cache trees and individual agent recordings."""
+    home = Path.home()
+    if target.resolve(strict=True) != target or any(p.is_symlink() for p in (target, *target.parents)):
+        return False
+    relative = target.relative_to(home)
+    if any(p.casefold() in (".git", ".moru") for p in relative.parts):
+        return False
+    info = target.stat()
+    if info.st_uid != os.getuid() or info.st_dev != home.stat().st_dev:
+        return False
+    for parent in target.parents:
+        if os.path.lexists(parent / ".git"):
+            return False
+        if parent == home:
+            break
+    if recursive:
+        if not any(relative.is_relative_to(root) for root in (
+                "Library/Developer/Xcode/DerivedData", ".gradle/caches")):
+            return False
+        return target.is_dir() and _plain_tree(target, info.st_dev) and _idle(target)
+    return (relative.is_relative_to(".gemini") and target.suffix.lower() in {".mp4", ".webm", ".mov"}
+            and stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and _idle(target.parent))
+
+
+def has_cleanup_binding(evidence):
+    if not evidence:
+        return False
+    try:
+        marker = Path(evidence).with_name("sub-run-binding.json")
+        return not marker.is_symlink() and bool(json.loads(marker.read_text()).get("approvedPath"))
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 def approved_removal(cwd, session, command, tokens, lookup, fresh):
     try:
-        if (not session or len(tokens) != 4 or tokens[:3] != ["rm", "-r", "--"]
+        recursive = tokens[:-1] == ["rm", "-r", "--"]
+        if (not session or not (recursive or tokens[:-1] == ["rm", "--"])
                 or not re.fullmatch(r"""[\w./@+ '"-]+""", command) or shlex.split(command) != tokens):
             return False
         actor = Path(_git(cwd, "rev-parse", "--show-toplevel"))
@@ -107,13 +143,18 @@ def approved_removal(cwd, session, command, tokens, lookup, fresh):
         envelope = route["request_classification"]["intent_envelope"]
         path = grant["approvedPath"]
         validate_path(path, envelope["effective_effect"], route["command"], "worktree")
-        validate_path(tokens[3], "destructive", "cleanup", "worktree")
-        return (grant["coreRunId"] == record["agent_run_id"] == evidence.parent.name
+        validate_path(tokens[-1], "destructive", "cleanup", "worktree")
+        if not (grant["coreRunId"] == record["agent_run_id"] == evidence.parent.name
                 and grant["workDir"] == record["project"] == str(actor)
                 and record["runtime_session"]["session_id"] == session
                 and not record.get("execution_mode", {}).get("read_only")
                 and envelope["authority"] == "envelope" and envelope["schema_valid"] is True
-                and envelope["failures"] == [] and Path(path) == Path(tokens[3])
-                and _safe_target(actor, Path(path)))
+                and envelope["failures"] == [] and Path(path) == Path(tokens[-1])):
+            return False
+        target = Path(path)
+        if target.is_relative_to(Path.home() / ".gemini") or target.is_relative_to(Path.home() / ".gradle") or (
+                target.is_relative_to(Path.home() / "Library/Developer/Xcode")):
+            return "external" if _external_target(target, recursive) else False
+        return recursive and _safe_target(actor, target)
     except (KeyError, TypeError, AttributeError, ValueError, RuntimeError, OSError, subprocess.SubprocessError):
         return False

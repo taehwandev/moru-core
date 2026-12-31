@@ -86,6 +86,7 @@ _WORKTREE_RECEIPTS: dict[str, tuple[frozenset[str], frozenset[str], frozenset[st
 def _cleanup_start(args: list[str]) -> bool:
     """Recognize only the leader's stdin cleanup request. The server verifies each registered checkout."""
     options: dict[str, str] = {}
+    path_grant = any(arg.partition("=")[0] == "--approved-path" for arg in args)
     no_ticket = False
     tokens = iter(args)
     for token in tokens:
@@ -98,13 +99,21 @@ def _cleanup_start(args: list[str]) -> bool:
         if not equals:
             value = next(tokens, "")
         if option == "--approved-discard":
-            if not re.fullmatch(r"hq-subreq-[A-Za-z0-9][A-Za-z0-9_-]*", value):
+            if path_grant or not re.fullmatch(r"hq-subreq-[A-Za-z0-9][A-Za-z0-9_-]*", value):
                 return False
         elif option in options or not value:
             return False
         else:
             options[option] = value
     target = options.pop("--target", "")
+    if path_grant:
+        from agent_cleanup_path import validate_path
+        try:
+            validate_path(options.pop("--approved-path", ""), "destructive", "cleanup", "worktree")
+        except ValueError:
+            return False
+        if options.get("--command") != "cleanup":
+            return False
     return (
         re.fullmatch(r"/[\w./@+ -]+", target) is not None
         and target == str(Path(target)) and not target.startswith("//") and ".." not in Path(target).parts
@@ -118,7 +127,7 @@ def _cleanup_start(args: list[str]) -> bool:
 
 
 def _control_effect(action: str, args: list[str], *, fed: bool) -> str | None:
-    if any(arg.partition("=")[0] == "--approved-discard" for arg in args):
+    if any(arg.partition("=")[0] in {"--approved-discard", "--approved-path"} for arg in args):
         return HQ_LEAD_CONTROL if action == "start" and fed and _cleanup_start(args) else None
     flags, valued, stdin_option = _CONTROL_ACTIONS[action]
     checked: list[str] = []

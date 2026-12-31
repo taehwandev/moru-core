@@ -106,7 +106,7 @@ Choose the right target for each unit of work. Pass every brief on stdin with
     and approvals, including destructive approval for deletion. Never create a
     temporary branch for these operations or edit project files in an ops run.
   - Source changes default to `--isolation worktree` (one isolated worktree per run).
-    Separate implementation from follow-on operations. Scoped sibling cleanup
+    Separate implementation from follow-on operations. Scoped sibling or external cleanup
     with `--approved-path` or `--approved-discard` still needs its guarded worker.
     Assign independent changes to different workers on the same ticket in separate
     worktrees. Coordinate overlapping paths and serialize integration into main.
@@ -124,8 +124,16 @@ Choose the right target for each unit of work. Pass every brief on stdin with
     route, which needs no tests. Always pass `--target <TARGET_REPO>` naming the repo whose items it removes.
     For worktrees whose uncommitted drafts the owner approved discarding, add one `--approved-discard
     <PATH_OR_WORKTREE>` each. Worktrees in use and branches with unmerged commits are still kept.
+  - For an explicitly approved external path, use one guarded worker per literal absolute path.
+    Use `$CLI start --for <REQUEST_ID> --runtime codex --target <TARGET_REPO> --command cleanup --requested-effect destructive --approved-effect destructive --approved-path "<PATH>" --brief-file -`.
+    Supported targets are idle directories at or below Xcode DerivedData or `~/.gradle/caches`,
+    and individual MP4, WebM or MOV recordings under `~/.gemini`. Keep native permission checks.
+    Verify absence before reporting success. Never widen a refused path or combine with discard.
   - Clean up one idle worktree yourself, without a sub run: `$CLI retire-worktree --target <TARGET_REPO> --worktree <NAME_OR_PATH>`
     removes it and its merged branch. Add `--discard` only for the exact worktree the owner approved discarding; a branch with unmerged commits stays.
+    Try normal retirement first for finished HQ work in registered members, including a local
+    `chore/release-YY.WW.N` with a verified HQ branch transition and remote integration.
+    Keep live claims, ambiguous ownership and unverified releases.
   - Retire cleanup archives yourself, without a sub run: `$CLI retire-archives --target <TARGET_REPO> [--minimum-age <SEC>] [--discard <NAME> ...] [--discard-all] [--dry-run]`
     retires proven items directly under `<TARGET_REPO>/.moru/cleanup-archives` and `<TARGET_REPO>/.moru/recovery-*`. Add `--discard <NAME>` or `--discard-all` only after explicit owner approval; symlinks, receipts, `.git`, source files, and other `.moru` directories are never removed.
   - A run whose finish names an exhaustive manifest resolves each listed item with the command that failure

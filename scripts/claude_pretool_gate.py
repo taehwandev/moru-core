@@ -3430,9 +3430,17 @@ def _cleanup_verdict(payload: dict, cwd: Path, scope: _CallScope) -> int | None:
         return _approve("Verified local retirement of the integrated checkout from this session.")
     if tokens[:1] == ["rm"] and scope.syntax_is_simple:
         from agent_cleanup_path import approved_removal
-        if approved_removal(cwd, str(payload.get("session_id") or ""), command, tokens,
-                            session_evidence, evidence_is_fresh):
+        removal = approved_removal(cwd, str(payload.get("session_id") or ""), command, tokens,
+                                   session_evidence, evidence_is_fresh)
+        if removal == "external":
+            return ask(f"Confirm removal of only the approved external cleanup target: {tokens[-1]}")
+        if removal:
             return _approve("Verified exact destructive cleanup in a sibling worktree.")
+    if tokens[:1] == ["rm"]:
+        from agent_cleanup_path import has_cleanup_binding
+        if has_cleanup_binding(os.environ.get("MORU_SUB_RUN_EVIDENCE")):
+            return deny("Use only the exact --approved-path in this cleanup session. Check scope, links and activity.",
+                        "cleanup_path_mismatch")
     if tokens[:1] in (["mv"], ["rm"], ["git"]) and scope.syntax_is_simple:
         from agent_approved_recovery import approved_recovery
         recovered = approved_recovery(cwd, str(payload.get("session_id") or ""), command, tokens,

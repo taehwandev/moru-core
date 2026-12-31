@@ -203,6 +203,12 @@ def format_worker_prompt(prompt: str, handoff: dict[str, Any]) -> str:
         lines.extend(["Use only the bound discard paths, one literal command at a time from this worker.",
                       'git worktree remove --force "<absolute approved path>"',
                       "Keep branches and stashes. Finish checks the archive and worktree listing."])
+    elif handoff.get("approvedPath"):
+        target = Path(handoff["approvedPath"])
+        verb = "rm" if target.is_file() else "rm -r"
+        lines.extend(["Confirm the owner's exact cleanup scope and native permission. Only this target is bound:",
+                      f"{verb} -- {shlex.quote(str(target))}",
+                      "Verify its absence. If blocked, preserve it and report the reason. Never broaden the path."])
     elif handoff.get("route") == "cleanup" and handoff["approvedEffect"] == "destructive":
         lines.extend([
             "For each authorized, clean, settled and integrated Git-registered linked checkout, "

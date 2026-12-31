@@ -265,6 +265,12 @@ class TargetProtectionTests(unittest.TestCase):
                  "--requested-effect destructive --approved-effect destructive --approved-discard ")
         brief = " --brief-file - <<'END'\ncleanup\nEND"
         one = start + "hq-subreq-one"
+        scoped = start.replace("--approved-discard ", "--command cleanup --approved-path ") + "'/Users/test/.gradle/caches'"
+        self.assertEqual(("hq_lead_control", target.resolve()), gate.hq_lead_effect(scoped + brief))
+        for bad in (scoped + " --approved-path /tmp", scoped + " --approved-discard hq-subreq-one",
+                    scoped.replace("/caches", "/../caches"), scoped.replace("--command cleanup", "--command build"),
+                    scoped.replace("--approved-effect destructive", "--approved-effect read")):
+            self.assertIsNone(gate.hq_lead_effect(bad + brief))
         many = one + " --approved-discard hq-subreq-two"
         local = (f"{prefix} start --for leadreq-test --runtime codex --model gpt-6.3-astra "
                  f"--target {shlex.quote(str(other))} --no-madang-ticket --requested-effect destructive "

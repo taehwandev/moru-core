@@ -110,6 +110,59 @@ class _Leader(unittest.TestCase):
 
 
 class RetireTests(_Leader):
+    def finished(self, root, work):
+        shared = dict(runId="hqrun-1", coreRunId="core1", targetRepo=str(root), workDir=str(work))
+        hq = self.project / ".moru/hq"
+        request = hq / "sub-requests/subreq-1.processed.json"
+        request.parent.mkdir()
+        request.write_text(json.dumps(dict(shared, requestingProject=str(self.project), reqId="subreq-1",
+                                           branch="dev/feat/hq-subreq-1")))
+        status = hq / "runs/hqrun-1/status.json"
+        status.parent.mkdir(parents=True)
+        status.write_text(json.dumps(dict(shared, hqTaskId="subreq-1", origin="lead_sub", state="done",
+                                          closeout="finished")))
+
+    def release(self, root, work, *, create=False):
+        origin = str(self.base / "origin.git")
+        self.git("clone", "--bare", "--single-branch", "--branch", "main", ".", origin, cwd=root)
+        self.git("remote", "add", "origin", origin, cwd=root)
+        self.git("fetch", "origin", cwd=root)
+        self.git("remote", "set-head", "origin", "main", cwd=root)
+        if create:
+            self.git("switch", "-c", "chore/release-26.53.1", cwd=work)
+        else:
+            self.git("branch", "-m", "chore/release-26.53.1", cwd=work)
+
+    def test_finished_member_release(self):
+        work = self.worktree("hq-subreq-1", self.member)
+        self.release(self.member, work)
+        self.assertIsNone(self.run_cli(work, target=self.member))
+        self.finished(self.member, work)
+        self.assertIsNone(self.run_cli(work, "--discard", target=self.member))
+        (work / "draft").touch()
+        self.assertIsNone(self.run_cli(work, target=self.member))
+        (work / "draft").unlink()
+        result = self.run_cli(work, target=self.member)
+        self.assertTrue(result and result["branchRemoved"] and not work.exists(), self.error)
+
+    def test_dispatcher_release(self):
+        self.release(self.project, self.work, create=True)
+        self.finished(self.project, self.work)
+        result = sub.retire_finished_checkout(self.project, "hqrun-1")
+        self.assertTrue(result["worktreeRemoved"], result)
+        self.assertNotIn("chore/release-26.53.1", self.branches())
+
+    def test_only_exact_dead_finished_claim(self):
+        self.finished(self.project, self.work)
+        registry = self.work / ".moru/run-registry.json"
+        registry.parent.mkdir()
+        row = dict(run_id="core1", hq_run_id="hqrun-1", state="claiming")
+        for owner in ({}, {"pid": os.getpid()}):
+            registry.write_text(json.dumps({"runs": [dict(row, claim_owner=owner)]}))
+            self.assertIsNone(self.run_cli())
+        registry.write_text(json.dumps({"runs": [dict(row, claim_owner={"pid": 99999999})]}))
+        self.assertTrue(self.run_cli(), self.error)
+
     def test_merged_clean_worktree_and_branch_are_removed(self):
         cache = self.work / "__pycache__"
         cache.mkdir()
