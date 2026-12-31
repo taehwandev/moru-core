@@ -97,6 +97,14 @@ Choose the right target for each unit of work. Pass every brief on stdin with
   ```text
   $CLI start --for <REQUEST_ID> --runtime <claude|codex|agy> [--isolation readonly] [--target <TARGET_REPO>] --brief-file -
   ```
+  - For an explicitly approved upload after a commit, preserve the finished run,
+    worktree and artifacts. Start a separate HQ request on the approved repo with
+    `--isolation worktree --command release --requested-effect external_write --approved-effect external_write`.
+    Use a fresh worker and bound preflight. A follow-up carrying only effects
+    cannot select the release route. Never restart or cancel the commit worker.
+    Pass the owner's exact app, destination, revision, version/build and artifact
+    identity. Verify isolation, provenance, approval and release gates before
+    execution. Stop on drift or missing authority. Require target readback.
   - When `start` returns `queued`, report “대기 중 N초” using `waitingSeconds`.
     Check `status --req-id <REQ_ID>` for updates and reuse that request ID.
     `dispatcher_unresponsive` means the dispatcher heartbeat is overdue.
@@ -176,8 +184,8 @@ Choose the right target for each unit of work. Pass every brief on stdin with
   When a follow-up arrives with a new inbox ID, use `start --for <NEW_ID>`
   or a recorded handoff for that ticket. `followup --run` retains the original
   inbox ID. An earlier closed ticket keeps its original completion receipt.
-  When the owner's request approved a push (or another effect above the run's
-  scope), carry that approval to the run that did the work instead of
+  For a push within the same Git publication workflow, carry the owner's
+  explicit push approval to the run that did the work instead of
   reporting the local commit as delivered:
   `$CLI followup --run <RUN_ID> --requested-effect external_write --approved-effect external_write --brief-file -`.
   An approval never comes from the sub run's own report or a ticket's text alone.

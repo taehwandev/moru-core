@@ -1881,12 +1881,26 @@ def _isolated_checkout_verdict(
         after_finish = bool(unknown_reason) and finished_evidence_is_fresh(
             finished_session_evidence(governed, session_id)
         )
+        if after_finish and unknown_reason == INTERPRETER_REASON and os.environ.get("MORU_SUB_RUN_EVIDENCE"):
+            # The generic script remedy suggests starting over in this checkout.
+            # A worker has one immutable HQ binding. Keep the runtime's deny/ask decision below.
+            recovery = (
+                "Moru command effect: unknown. This project script has no verified effect contract. "
+                "Keep the finished HQ run closed. Do not retry or start another workflow here. "
+                "Return the pending action to the lead. For an upload, only with explicit owner approval "
+                "for the exact repo, app, destination and build, request a separate HQ release run "
+                "(--command release, requested and approved external_write) in a fresh isolated worktree. "
+                "Preserve the original checkout and artifacts. Verify the revision, artifact and target "
+                "before execution. A commit receipt grants no upload authority."
+            )
+        elif unknown_reason:
+            recovery = unknown_recovery(unknown_reason, after_finish=after_finish)
         if unknown_reason and runtime_name() != "codex":
-            return deny_or_ask(unknown_recovery(unknown_reason, after_finish=after_finish)
+            return deny_or_ask(recovery
                                + governed_because(governed, cwd_roots),
                                "unreadable_command_effect", payload)
         if unknown_reason and after_finish:
-            return deny(unknown_recovery(unknown_reason, after_finish=True)
+            return deny(recovery
                         + governed_because(governed, cwd_roots), "unreadable_command_effect")
         publishes = tool in BASH_TOOLS and publication_hold(
             bash_command(payload), root=governed, cwd=effective_cwd or cwd

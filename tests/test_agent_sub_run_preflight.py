@@ -70,6 +70,21 @@ class SubRunTargetRequestTests(unittest.TestCase):
         self.assertEqual("local_write", saved["requestedEffect"])
         self.assertNotIn("approvedEffect", saved)
 
+    def test_lead_routes_approved_upload_as_new_isolated_request(self):
+        self._accept_first()
+        result = sub.request_sub_run(
+            self.project, "codex", "Upload approved fixture build 42 to TestFlight only.",
+            target=self.target, command="release", requested_effect="external_write",
+            approved_effect="external_write", environ={}, wait_seconds=3, poll=0.02,
+        )
+        record = json.loads((self.hq / "sub-requests" / f"{result['reqId']}.json").read_text())
+        self.assertEqual("release", record["moruCommand"])
+        self.assertEqual("worktree", record["isolation"])
+        self.assertEqual(str(self.target), record["targetRepo"])
+        self.assertEqual("external_write", record["requestedEffect"])
+        self.assertEqual("external_write", record["approvedEffect"])
+        self.assertNotIn("previousRunId", record)
+
     def test_request_sub_run_refuses_unapproved_or_widened_effects(self):
         with self.assertRaisesRegex(ValueError, "readonly sub run cannot request"):
             sub.request_sub_run(self.project, "claude", "Check", isolation="readonly", requested_effect="local_write")
@@ -181,6 +196,35 @@ class SubRunRouteDefaultTests(unittest.TestCase):
 
 
 class SubRunPreflightTests(unittest.TestCase):
+    def test_separate_release_binds_authorized_target_without_push_instructions(self):
+        request = dict(requesting_project=self.requesting, target_repo=self.target,
+                       work_dir=self.work_dir, rules=ROOT, runtime="codex", isolation="worktree",
+                       req_id=self.req_id, command="release", requested_effect="external_write",
+                       prompt="Owner approved TestFlight upload of synthetic app build 42 only, from fixture revision HEAD.",
+                       session_id="release-fixture", base_env=dict(os.environ))
+        with self.assertRaisesRegex(ValueError, "requires explicit approval"):
+            preflight.prepare_sub_run_preflight(**request)
+        request["approved_effect"] = "external_write"
+        with self.assertRaisesRegex(ValueError, "target worktree"):
+            preflight.prepare_sub_run_preflight(**dict(request, target_repo=self.requesting))
+        bound = preflight.prepare_sub_run_preflight(**request)
+        evidence = json.loads(Path(bound["evidencePath"]).read_text())
+        self.assertEqual("release", evidence["route"]["command"])
+        decision = evidence["route"]["request_classification"]["intent_envelope"]
+        self.assertEqual("envelope", decision["authority"])
+        self.assertTrue(decision["schema_valid"])
+        self.assertEqual([], decision["failures"])
+        self.assertEqual("external_write", decision["effective_effect"])
+        self.assertEqual("release-fixture", evidence["runtime_session"]["session_id"])
+        self.assertEqual(str(self.work_dir), evidence["project"])
+        self.assertEqual("external_write", bound["approvedEffect"])
+        self.assertIn("TestFlight", bound["prompt"])
+        self.assertIn("bound release workflow", bound["prompt"])
+        self.assertNotIn("--command commit", bound["prompt"])
+        self.assertNotIn("publication.push", bound["prompt"])
+        commit = preflight.format_worker_prompt("Commit only", dict(bound, route="commit"))
+        self.assertIn("separate authorized release run", commit)
+
     def test_worker_header_shows_publication_sequence_only_with_external_write(self):
         handoff = dict(targetRepo="/repo", workDir="/worktree", coreRunId="abc",
                        evidencePath="/evidence/preflight.json", sessionId="xyz")

@@ -137,6 +137,21 @@ class FinishedEntryRefusalTests(unittest.TestCase):
         })
         return output
 
+    def test_bound_finished_commit_returns_upload_to_hq_without_reopening(self):
+        payload = json.loads(self.evidence.read_text())
+        payload["route"]["command"] = "commit"
+        payload["route"]["request_classification"]["intent_envelope"]["effective_effect"] = "external_write"
+        self.evidence.write_text(json.dumps(payload))
+        self.assertTrue(PublicationAdmission.record_finish(self.project, self.evidence))
+        original = self.evidence.read_bytes()
+        with patch.dict(os.environ, MORU_SUB_RUN_EVIDENCE=str(self.evidence)):
+            for command in ("iosApp/scripts/testflight.sh", "bash iosApp/scripts/testflight.sh"):
+                output = self.deployment_verdict(command)
+                self.assertEqual("deny", _decision_of(output))
+                self.assertIn("separate HQ", _reason(output))
+                self.assertNotIn("publication_commands", _reason(output))
+        self.assertEqual(original, self.evidence.read_bytes())
+
     def test_vercel_deployments_are_held_until_finish_and_admitted_afterward(self):
         for command in ("vercel deploy --prod", "vercel --prod", "vercel deploy"):
             with self.subTest(command=command):

@@ -222,10 +222,18 @@ def format_worker_prompt(prompt: str, handoff: dict[str, Any]) -> str:
             "Preserve dirty, active, locked or unverified work and required recovery evidence. "
             "Continue independent targets and verify both listings.",
         ])
-    if handoff["approvedEffect"] == "external_write":
+    if handoff["approvedEffect"] == "external_write" and handoff.get("route") in {"release", "ship"}:
+        lines.append("Use only this bound release workflow. Verify current owner approval for the exact repo, "
+                     "app, destination and build. Check the revision and artifact provenance in this isolated "
+                     "checkout and follow release gates and target readback. Stop on mismatch or missing approval. "
+                     "Preserve prior artifacts and worktrees. Never reuse a commit receipt for upload.")
+    elif handoff["approvedEffect"] == "external_write":
         from agent_pending_publication import PUSH_CLOSEOUT_GUIDANCE
 
         lines.extend(PUSH_CLOSEOUT_GUIDANCE)
+        lines.append("The commit continuation covers approved Git publication only. For an upload or deployment "
+                     "outside this route, preserve artifacts and the worktree and return the pending step to "
+                     "the HQ lead for a separate authorized release run. Never restart this checkout for upload.")
     if handoff.get("liveVerification"):
         lines.append(LiveVerification.instruction(handoff["liveVerification"]))
     lines.extend(["", prompt])
