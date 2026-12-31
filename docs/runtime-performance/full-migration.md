@@ -4,19 +4,25 @@ status: review
 type: ai-generated
 ---
 
-# Full native migration Goal
+# Native runtime scope and migration history
+
+Keep Rust on frequently used paths and frequently changing policy in Python.
+Further migration is paused until the user explicitly requests it. The ledger
+tracks ownership and evidence. Its open entries do not authorize new work.
 
 ## Scope and source of progress
 
 On 2026-11-06 the user explicitly requested a Goal covering all remaining
 migration work. The [execution inventory](../native-runtime-migration.md)
-currently contains 84 units across 33 primary entry boundaries and 51 ancillary CLIs.
+currently contains 86 units across 33 primary entry boundaries and 53 ancillary CLIs.
 Units 65 and 66 cover the app worker and headless sub-run CLIs.
 Units 67–72 cover the Grok hook and status line, context bundle, finish status,
 Lab worker CLI, and Claude scope firewall. Unit 73 covers the Claude prompt hook.
 Units 74–77 cover the Muse hook, shell-run supervisor, HQ sub-run preflight, and background worker CLI.
 Units 78–83 cover auxiliary worktrees, context byte counts, exhaustive manifest records,
 HQ archive management, recovery archive retirement and delivery cleanup.
+Unit 84 covers skill delivery. Units 85 and 86 cover checkout closeout and
+fast-forward integration.
 Exact main-guard checks found owners absent from the 56-row
 snapshot; they are appended as 57–64 without changing existing IDs or excluding
 their already-owned Python responsibilities.
@@ -32,7 +38,7 @@ Earlier implementation coverage remains useful evidence. It does not establish
 that an entire unit has stopped depending on Python. The initial 17 boundaries
 with native work included substantial partial migrations. Existing accepted native
 engines are revalidated or reuse matching evidence; they are not rewritten to
-create new progress. The Goal stays active until its complete contract is met.
+create new progress. Existing unit statuses retain their original evidence requirements.
 
 The ledger uses stable source-owner IDs; numeric inventory positions may move
 when the product gains a new entry. Newly discovered public entries and owned
@@ -62,25 +68,26 @@ Linux ARM64 from current acceptance; their prior evidence remains historical:
    proof, or explicitly reference-only with a native owner and verification.
    Completing an entry does not erase another entry's remaining dependencies.
 
-The entire Goal additionally requires no pending owned Python responsibility
-and no unverified public unit. External/vendor code has a separate ownership,
-license and replacement boundary. It cannot become an implicit exclusion or a
-completed port because a Rust wrapper invokes it. Wikimap's pinned upstream
+The original goal required every owned Python responsibility to move to Rust
+and every public unit to be verified. That global requirement is retired.
+External/vendor code has a separate ownership, license and replacement boundary.
+It cannot become an implicit exclusion or a completed port because a Rust
+wrapper invokes it. Wikimap's pinned upstream
 source is outside the owned Rust port. Moru's adapter remains in scope, and
 the Wikimap search path still requires the upstream Python interpreter.
 
-## Delivery waves
+## Historical delivery waves
 
 | Wave | Units | Work |
 | --- | ---: | --- |
 | Frequent callbacks | 17 | Pretool, prompt/mailbox, Stop, continuation, status lines and ingress paths |
 | State and observability | 13 | Mailboxes, cards, memory, snapshots, recovery, context bundles, finish status and HQ reports |
 | Lifecycle and dispatch | 16 | Admission, hooks, finish, loops, routing, discovery and setup |
-| Owned tooling | 36 | Remaining direct CLIs and their owned supporting code |
+| Owned tooling | 39 | Remaining direct CLIs and their owned supporting code |
 | External boundary | 1 | Wikimap ownership and native replacement/adapter decision |
 
-These waves partition the current inventory and order investigation; they do
-not waive lower-frequency targets. Related stable responsibilities may be
+These waves describe the original investigation order. They do not schedule
+further ports. Related stable responsibilities may be
 batched. Each implementation remains within the repository's review limits;
 shared engines can satisfy several entry boundaries with their own acceptance.
 No new paid model/service use, device effect, deployment or destructive action
@@ -117,12 +124,12 @@ its remaining verification. Report static checks separately from executed
 native tests, transported-bundle checks and installed-runtime acceptance. Do not
 mark an uncompiled or uninstalled unit as accepted on that evidence alone.
 
-## Per-batch work
+## Per-batch work after a new request
 
 Use the durable performance checkout and existing performance branch. Keep the
 main checkout as acceptance boundary and preserve unrelated sessions' work.
 Maintain one bounded implementation action per cohesive batch; reuse unchanged
-guidance, measurements and checks. Record the complete Goal here and in the
+guidance, measurements and checks. Record the requested scope here and in the
 ledger while each action closes only its declared batch.
 
 Implement and run the affected checks within the current approval, then
@@ -132,7 +139,7 @@ native compilation, bundling, hosted build or activation. Record deferred
 verification explicitly; source completion alone never establishes a verified
 native unit. Refresh publication attestation only for an authorized publication
 whose rules or inputs require it. Keep CI and other-host results explicit.
-Do not report the Goal complete after one batch.
+Report only the units verified by the available evidence.
 
 Existing comparisons establish the Rust direction. Do not repeat wall/CPU/RSS
 or cost calculations for each file or syntax extension. Measure again only for

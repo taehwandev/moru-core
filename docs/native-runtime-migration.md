@@ -6,7 +6,7 @@ type: ai-generated
 
 # Native runtime migration inventory
 
-Track **84 execution units** across **33 primary runtime units and 51 ancillary
+Track **86 execution units** across **33 primary runtime units and 53 ancillary
 direct CLIs**. Preserve the original 56 row IDs. Units 65 and 66 track the app
 worker and headless sub-run CLIs. The exact current main-guard
 coverage check found additional owned entrypoints, now appended as 57–64;
@@ -15,7 +15,8 @@ Units 67–72 cover the Grok hook and status line, context bundle and finish
 status, visible worker-terminal CLI, and Claude scope firewall. Unit 73 covers the unified Claude prompt hook.
 Units 74–77 cover the Muse hook, shell-run supervisor, HQ sub-run preflight, and background worker CLI.
 Units 78–83 cover worktrees, context budgets, manifest outcomes, HQ history and delivery cleanup.
-Unit 84 covers the read-only skill delivery report.
+Unit 84 covers the read-only skill delivery report. Units 85 and 86 cover
+checkout closeout and fast-forward integration.
 At baseline
 `1a61f4be`, the stable launcher exposed 45 alias names backed by 28 distinct
 Python entry scripts. Add one common launcher and the checkout-identity unit:
@@ -36,25 +37,20 @@ workflow_dispatch_cli.py has no execution dispatch and is not a separate CLI.
 The other 270 baseline files have no discovered standalone entry boundary;
 resolve their supporting ownership with callers when a unit is selected.
 
-The [full migration Goal](runtime-performance/full-migration.md), requested on
-2026-11-06, now selects all owned targets in this inventory and their supporting
-runtime responsibilities. The [ledger](runtime-performance/migration-ledger.json)
-records the complete remaining scope. Current Python/partial states below are
-implementation status, not final exceptions. Vendor boundaries remain explicit.
+The [current scope](runtime-performance/full-migration.md) keeps Rust on
+frequently used paths and frequently changing policy in Python. The
+[ledger](runtime-performance/migration-ledger.json) records ownership and
+evidence. Further migration requires a new user request. Historical plans
+and planned statuses do not authorize new ports.
 
 Later units need behavioral parity, a rollback
 path and a verified performance-branch commit, with related units batched.
 Existing comparisons establish the migration direction; follow the
 [programme's selective measurement policy](runtime-performance/prd.md#behavior-acceptance-and-selective-measurement)
 rather than benchmarking or calculating cost for every remaining script.
-Prioritize frequent callbacks, then finish the lower-frequency owned targets
-under that Goal. A unit can require several small commits. Internal helper or
+A unit can require several small commits. Internal helper or
 policy splits do not silently increase this inventory; update its scope and
 acceptance explicitly. Tests check complete, unique entry-owner coverage.
-
-The product target is convergence of ordinary installed execution on Rust,
-starting with frequent callbacks. Python remains transitional compatibility and
-verification support; owned developer tools remain in the full Goal scope.
 
 Primary and ancillary labels preserve the inventory's responsibility groups.
 Adding a native launcher alias for an existing ancillary tool does not create a
@@ -92,8 +88,8 @@ listed file on each call.
 The ancillary manifest checker and offline Figma validator engines add
 implementation coverage for units 36–37 and 40. The native session aggregation
 used by the overhead reporter adds partial supporting coverage for unit 46.
-The ledger records native implementation coverage for 81 of 84 units. Eighty
-are partial and one needs revalidation. Another 2 are planned and one has an
+The ledger records native implementation coverage for 81 of 86 units. Eighty
+are partial and one needs revalidation. Another 4 are planned and one has an
 unresolved external ownership boundary. The earlier
 [startup batch](runtime-performance/startup-paths.md) remains below the frequent-path
 20% target. The [mailbox batch](runtime-performance/mailbox-paths.md) reaches that
@@ -222,18 +218,16 @@ records whole-command measurements, slower paths and rejected candidates.
 
 ## Ancillary direct CLI coverage
 
-These 40 entries include
-tools now exposed through installed aliases. The full Goal selects all owned
-implementations for conversion. Their existing runtime effects still need the
+These entries include tools now exposed through installed aliases. Their existing runtime effects still need the
 appropriate invocation authority; the migration does not authorize device
 actions, data deletion, paid calls or vendor replacement. Existing performance
 evidence is reused; no per-unit profiling prerequisite is imposed.
 
 | ID | Source owner | Entry | State | Disposition |
 | --- | --- | --- | --- | --- |
-| 32 | `scripts/agent-structure-check.py` | Direct CLI | Python retained | Owned tooling; native conversion required by full Goal |
+| 32 | `scripts/agent-structure-check.py` | Direct CLI | Python retained | Owned tooling under the original migration plan |
 | 33 | `scripts/agent_experience_eval.py` | `experience-eval` and direct CLI | Partial native | Default source-bound evaluation runs in Rust. Historical, exceptional, and installed-platform acceptance remain. |
-| 34 | `scripts/agent_unittest_result.py` | Direct CLI | Python retained | Owned tooling; native conversion required by full Goal |
+| 34 | `scripts/agent_unittest_result.py` | Direct CLI | Python retained | Owned tooling under the original migration plan |
 | 35 | `scripts/build_native_runtime.py` | Direct CLI | Planned native | Port owned build orchestration; Rust SDK remains developer-only |
 | 36 | `scripts/check_android_external_skill_manifest.py` | check-android-skill-manifest | Partial native | Local snapshot comparison and bounded Git identity; exceptional inputs remain open |
 | 37 | `scripts/check_react_rn_external_skill_manifest.py` | check-react-rn-skill-manifest | Partial native | Local provenance and source hashes; remote and exceptional inputs remain open |
@@ -254,8 +248,8 @@ evidence is reused; no per-unit profiling prerequisite is imposed.
 | 52 | `scripts/support/codex_statusline_setup.py` | `codex-statusline-setup`, setup import and direct Python CLI | Native ordinary regular-file setup, including plan and apply in the installer | Legacy direct CLI and exceptional compatibility remain owned scope; actual config setup requires matching authority |
 | 53 | `scripts/third_party/wikimap/wikimap.py` | Direct CLI | Python retained | Upstream dependency; retain ownership/license boundary and optimize adapters separately |
 | 54 | `scripts/native-runtime-bundle.py` | Direct CLI | Python delivery tooling | Explicit local pack/install, host/source/hash checks; no compiler on consumer |
-| 55 | `scripts/page_verify/judge_service.py` | Direct CLI | Python retained | Owned tooling; native conversion required by full Goal |
-| 56 | `scripts/page_verify/verify.py` | Direct CLI | Partial native | Owned tooling; native conversion required by full Goal |
+| 55 | `scripts/page_verify/judge_service.py` | Direct CLI | Python retained | Owned tooling under the original migration plan |
+| 56 | `scripts/page_verify/verify.py` | Direct CLI | Partial native | Owned tooling under the original migration plan |
 | 57 | `scripts/agent_behavior_eval.py` | `behavior-eval` and direct CLI | Partial native | Ordinary source-bound grading without Python startup; direct and exceptional compatibility and installed evidence remain |
 | 58 | `scripts/agent_behavior_trace.py` | Python argparse; source-bound private native export | Partial native | Fused bounded record IO, validation and normalization; direct library/alternate executable/raw profile and delivery closure remain |
 | 59 | `scripts/agent_pending_publication.py` | Direct CLI | Python retained | Pending-publication inspection/settlement, exact Git verification and effect boundaries |
@@ -283,16 +277,17 @@ evidence is reused; no per-unit profiling prerequisite is imposed.
 | 82 | `scripts/agent_retire_archives.py` | Direct Python CLI | Partial native | Check integration or explicit discard authority before retiring recovery archives. |
 | 83 | `scripts/agent_retire_delivery.py` | Direct Python CLI | Python retained | Verify delivery, archive evidence and retire only the approved checkout and branch. |
 | 84 | `scripts/agent_skill_delivery.py` | `skill-delivery` | Partial native | Run `<MORU_LAUNCHER> skill-delivery --branch main` from the integration root. Rust reports verified bytes from bounded first-parent Git history. Python retains hook binding and fallback. |
+| 85 | `scripts/agent_checkout_closeout.py` | Direct Python CLI | Python retained | Python owns checkout delivery state and closeout decisions. |
+| 86 | `scripts/agent_integrate_ff.py` | Direct Python CLI | Python retained | Python verifies fast-forward eligibility and manages the recovery ref. |
 
-## Delivery order
+## Historical delivery order
 
 1. Checkout lookup: native implementation, direct invocation and compatibility.
 2. Common ingress: stable launcher fast path and unchanged legacy delegation.
 3. Complete repeated entrypoints next (pretool, status line and mailbox),
    moving policy with its negative tests and reusing existing measurements.
 4. Complete installers, maintenance, owned tools and larger state machines in
-   cohesive batches. The full Goal covers all owned units and support code;
-   ordering by call frequency changes priority, not the completion scope.
+   cohesive batches. The original goal covered all owned units and support code.
 
 Performance work now follows the [dedicated performance programme](runtime-performance/prd.md):
 isolated change, focused verification, final staged review and a local commit

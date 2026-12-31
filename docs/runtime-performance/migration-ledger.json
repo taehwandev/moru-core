@@ -2,8 +2,8 @@
   "schema_version": 1,
   "inventory": "docs/native-runtime-migration.md",
   "baseline_revision": "d4296f6b8e365b16bc1b86a5332d2df7438af755",
-  "goal_status": "active",
-  "completion_rule": "All owned public execution and supporting runtime logic are native; each unit has complete parity, negative-authority, portable and installed evidence. External exclusions require an explicit user decision.",
+  "goal_status": "paused",
+  "completion_rule": "Keep Rust on frequently used paths and frequently changing policy in Python. Start further migration only on a new user request. Each completed native unit still requires parity, negative-authority, portable and installed evidence. External exclusions require an explicit user decision.",
   "waves": {
     "frequent_callbacks": [
       1,
@@ -94,7 +94,9 @@
       81,
       82,
       83,
-      84
+      84,
+      85,
+      86
     ],
     "external_boundary": [
       53
@@ -1168,6 +1170,24 @@
         "behavior": "tests/test_native_skill_delivery.py compares the macOS ARM64 launcher with the Python CLI using temporary state and Git-only PATH.",
         "negative_authority": "Symlink, invalid record, discarded merge, replacement, history limit and unchanged file checks."
       }
+    },
+    {
+      "id": "scripts/agent_checkout_closeout.py",
+      "inventory_id": 85,
+      "kind": "ancillary",
+      "status": "planned",
+      "entry_aliases": "Direct Python CLI",
+      "remaining": "Python owns checkout delivery state and closeout decisions.",
+      "verification": {}
+    },
+    {
+      "id": "scripts/agent_integrate_ff.py",
+      "inventory_id": 86,
+      "kind": "ancillary",
+      "status": "planned",
+      "entry_aliases": "Direct Python CLI",
+      "remaining": "Python verifies fast-forward eligibility and manages the recovery ref.",
+      "verification": {}
     }
   ],
   "unmigrated_python_sources": [
@@ -1178,6 +1198,7 @@
     "scripts/agent_build_memory.py",
     "scripts/agent_build_queue.py",
     "scripts/agent_checkout_archive.py",
+    "scripts/agent_checkout_closeout.py",
     "scripts/agent_checkout_discard.py",
     "scripts/agent_checkout_judgment.py",
     "scripts/agent_checkout_usage.py",
@@ -1248,6 +1269,7 @@
     "scripts/agent_review_journal.py",
     "scripts/agent_review_acp.py",
     "scripts/agent_intake_context.py",
+    "scripts/agent_integrate_ff.py",
     "scripts/workflow_dispatch_retry.py",
     "native/checkout-identity/figma_contract.py",
     "native/checkout-identity/json_contract.py",
