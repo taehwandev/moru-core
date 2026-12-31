@@ -1,6 +1,7 @@
 """Reject fan-out signals before ordinary writable-run admission.
 
-owner: shell termination policy; allowed imports: stdlib and claude_bash_syntax;
+owner: shell termination policy; allowed imports: stdlib, claude_bash_syntax
+and claude_heredoc_bodies;
 forbidden imports: execution and lifecycle writers; callers/tests: claude_pretool_gate
 and test_claude_process_guard; verification: unittest test_claude_process_guard.
 """
@@ -15,6 +16,7 @@ from claude_bash_syntax import (
     CLAUSE_WORDS, SUBSTITUTION_PLACEHOLDER, SUBSTITUTION_RE,
     command_behind_wrappers, shell_c_payload, single_quote_masked,
 )
+from claude_heredoc_bodies import code_is_risky, split_heredocs
 
 DENIAL = ("Broad process termination blocked. Use one recorded PID you started "
           "(verify cwd and parent first) or agent_shell_run.py stop.")
@@ -25,6 +27,10 @@ _LOOKUP = re.compile(r"\b(?:pgrep|lsof|ps)\b")
 
 def unsafe_termination(command: str) -> bool:
     """Inspect executable positions, including nested shell text, never run it."""
+    # Split before joining lines: `\` at the end of a quoted body joins nothing.
+    split = split_heredocs(command)
+    if split is not None and not any(code_is_risky(code) for code in split[1]):
+        command = split[0]
     command = command.replace("\\\n", "")
     normalized = command.translate(str.maketrans("", "", "\\'\""))
     if "kill" not in normalized:

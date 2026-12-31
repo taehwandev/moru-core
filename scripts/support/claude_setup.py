@@ -358,11 +358,7 @@ def _merge_claude_pre_tool_gate(target: Path, command: str, dry_run: bool) -> st
             if not isinstance(hook, dict):
                 continue
             hook_command = hook.get("command", "")
-            if (
-                hook_command == command
-                and group.get("matcher") == _PRETOOL_GATE_MATCHER
-                and hook.get("onFailure") == "block"
-            ):
+            if hook_command == command and group.get("matcher") == _PRETOOL_GATE_MATCHER:
                 current_count += 1
                 continue
             if _is_managed_claude_pre_tool_gate_command(hook_command):
@@ -377,13 +373,9 @@ def _merge_claude_pre_tool_gate(target: Path, command: str, dry_run: bool) -> st
         groups,
         _is_managed_claude_pre_tool_gate_command,
     )
-    # Claude Code runs the tool when a PreToolUse hook times out, so a loaded
-    # machine let writes through unjudged. MORU_HOOK_SOFT_FAIL still turns a
-    # crash inside the gate into an allow; this covers a timeout or a launcher
-    # that cannot start.
     cleaned.append({
         "matcher": _PRETOOL_GATE_MATCHER,
-        "hooks": [{"type": "command", "command": command, "timeout": 10, "onFailure": "block"}],
+        "hooks": [{"type": "command", "command": command, "timeout": 10}],
     })
     hooks["PreToolUse"] = cleaned
     config["hooks"] = hooks

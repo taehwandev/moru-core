@@ -4,7 +4,7 @@ Owner: the publication hold -- whether any segment of a command line pushes,
 tags, opens or merges a pull request, or runs a project publication, and
 whether a wrapper hides the program so that cannot be read.
 Allowed imports: the standard library, claude_bash_syntax,
-claude_bash_raw_lines, claude_bash_git, claude_bash_xargs,
+claude_bash_raw_lines, claude_bash_git, claude_bash_xargs, claude_heredoc_bodies,
 claude_command_effect and claude_worktree_gate.
 Forbidden imports: claude_pretool_gate and run evidence; a hold is decided
 from the command alone.
@@ -35,6 +35,7 @@ from claude_bash_syntax import (
 )
 from claude_bash_xargs import xargs_runs_local_program
 from claude_command_effect import github_pr_merge, github_publication, vercel_deployment
+from claude_heredoc_bodies import code_is_risky, split_heredocs
 from claude_worktree_gate import project_publication_kind
 
 PUBLICATION_LEAVES_THIS_MACHINE = frozenset({"push", "tag"})
@@ -52,6 +53,68 @@ _PUBLICATION_SIGNAL = re.compile(
     r"|\bxargs\b[^\n;&|]*\bgit\b"
 )
 
+# The words above also turn up in search patterns, file names and prose. A line
+# is released again unless they sit where a command that publishes is spelled.
+_VERB = r"(?<![\w-])(?:push|publish|release|deploy|upload|tag|merge(?!-))\b"
+_GIT = r"(?<![\w.-])git(?=[\s\"']|$)"  # the program, never a `~/git/...` path
+_REST = r"(?:\"[^\"\n]*\"|'[^'\n]*'|[^\n;&|\"']){0,1000}"  # the rest of the same command, bounded
+_COMPUTED = r"\s*[\"']?[$`]"
+_PUBLICATION_SPELLED = re.compile(
+    rf"{_GIT}{_REST}{_VERB}"
+    # `git $action`, past global options and their values.
+    rf"|{_GIT}(?:\s+(?:-C|-c|--git-dir|--work-tree)\s+(?:\"[^\"\n]*\"|\S+)"
+    rf"|\s+(?!(?:-C|-c|--git-dir|--work-tree)\s)-[\w=./-]+)*\s{_COMPUTED}"
+    r"|\bgh\s+(?!(?:pr|issue|run|release|repo|workflow)\s+(?:view|list|status|checks|diff|watch)\b"
+    r"|auth\s+status\b)[\w$\"'-]"
+    rf"|\b(?:npm|pnpm|yarn|bun|npx|cargo|twine|poetry|gem|pod|fastlane|docker|mvn|gradlew?|make)\s{_REST}{_VERB}"
+    r"|\b(?:vercel|wrangler|netlify|firebase|supabase|flyctl|railway|notarytool)\b"
+    r"|(?:deploy|release|publish|upload)[\w-]{0,80}\.(?:sh|py|js|mjs|ts|rb)\b"
+    r"|(?<![\w.])eval\b"
+    # `env -S` splits a string into a program; `sh -c "... $x"` splices in code.
+    r"|\benv\s(?:[^\n;&|]{0,1000}\s)?-\w*[SP]"
+    r"|\b(?:ba|z|da|k)?sh\s+(?:-\w+\s+)*-\w*c\s+\"(?:\\.|[^\"\\$`])*[$`]"
+    r"|\bxargs\b[^\n;&|]{0,1000}\bgh\b"
+    r"|\bxargs\b[^\n;&|]{0,1000}\bgit\b(?!\s+(?:add|blame|cat-file|check-ignore|diff|grep|log|ls-files|show|status)\b)"
+    r"|(?:^|[;&|({\n]|\b(?:do|then|else|xargs|exec|command|env|nohup|sudo|time|nice|timeout)\b"
+    r"|\b(?:ba|z|da|k)?sh\s+(?:-\w+\s+)*-\w*c\b|\bagent_shell_run\.py\b[^\n;&|]{0,1000}\s--)"
+    + _COMPUTED
+)
+_LITERAL_ASSIGNMENT_RE = re.compile(
+    r"(?:^|[;&|\n(]|\b(?:do|then|export|local)\b)[ \t]*([A-Za-z_]\w*)=(\"[^\"$`\\\n]*\"|'[^'\n]*'|[^\s\"'$`\\;&|()]*)(?=[\s;&|)]|$)"
+)
+
+
+def _with_literal_variables(command: str) -> str:
+    """Spell out `$NAME` where every assignment to NAME is one same literal."""
+
+    values: dict[str, list[str]] = {}
+    for name, value in _LITERAL_ASSIGNMENT_RE.findall(command):
+        values.setdefault(name, []).append(value.strip("\"'"))
+    for name, found in values.items():
+        assigned = len(re.findall(rf"(?<![\w$]){name}\+?=", command))
+        rebound = re.search(rf"\b(?:for|read|printf\s+-v|mapfile|select)\b[^\n;]*\b{name}\b", command)
+        if len(set(found)) == 1 and assigned == len(found) and not rebound:
+            command = re.sub(rf"\$(?:\{{{name}\}}|{name}(?!\w))", lambda _m: found[0], command)
+    return command
+
+
+def _spells_publication(command: str) -> bool:
+    """Whether an unreadable line shows a publication or hides its program.
+
+    Text the shell only hands to a program is set aside first; interpreter code
+    keeps the hold when it names a publication or deletion itself. Splices that
+    would hide a word from the pattern are undone before it is read.
+    """
+
+    split = split_heredocs(command)
+    if split is not None:
+        if any(code_is_risky(code) for code in split[1]):
+            return True
+        command = split[0]
+    command = _with_literal_variables(command.replace("\\\n", " "))
+    spelled = command.translate(str.maketrans("", "", "\\'\""))
+    return bool(_PUBLICATION_SPELLED.search(command) or _PUBLICATION_SPELLED.search(spelled))
+
 
 def open_run_publication_hold(
     command: str, root: Path | None = None, cwd: Path | None = None
@@ -68,7 +131,9 @@ def open_run_publication_hold(
 
     command = without_passive_heredocs(command)
     held = publication_hold(command, root=root, cwd=cwd)
-    if held == "unreadable" and not _PUBLICATION_SIGNAL.search(command):
+    if held == "unreadable" and not (
+        _PUBLICATION_SIGNAL.search(command) and _spells_publication(command)
+    ):
         return ""
     return held
 

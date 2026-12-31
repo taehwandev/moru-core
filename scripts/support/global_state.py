@@ -133,9 +133,20 @@ def is_project_state_dir(path: Path) -> bool:
     Used by the opt-in checks in both Claude gates. Keeping it here stops the
     two gates from drifting into disagreeing about what a project is.
     """
-    if not path.is_dir():
+    if not path.is_dir() or in_shared_temp_root(path):
         return False
     return not is_global_state_dir(path)
+
+
+def in_shared_temp_root(state_dir: Path) -> bool:
+    """True for a ``.moru`` lying directly in the machine-wide temp directory.
+
+    A shell job started from there leaves one behind, and counting it as a
+    project governed every session's scratch files. ``TMPDIR`` is not included:
+    it can name a directory inside a real project.
+    """
+    parent = _resolved(state_dir.parent)
+    return parent is not None and parent in {_resolved(Path(p)) for p in ("/tmp", "/private/tmp")}
 
 
 

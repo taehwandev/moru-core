@@ -2773,6 +2773,13 @@ def _call_scope(payload: dict, tool: str, cwd: Path) -> _CallScope:
             "runtime": runtime_name(), "session_id": str(payload.get("session_id") or "")}):
         kind = "bootstrap" if {"-f", "--force"}.intersection(tokens) else MERGED_WORKTREE_REMOVAL_KIND
         detail = ""
+    # What stays after proven scratch writes decides: `cat > <scratch>/x` followed
+    # by a read is that read, and a program of unknown effect stays unknown.
+    # Read as typed: `command` has already lost the text a saved script would run.
+    if kind == "mutating" and isinstance(typed, str) and not _BROKEN_INSTALL:
+        from claude_scratch_effect import effect_beyond_scratch
+
+        kind, detail = effect_beyond_scratch(typed, cwd) or (kind, detail)
     # A helper script kept in the session scratchpad lands in no project, so
     # running it needs no run in any project -- unless the line visibly
     # reaches one (an argument, assignment or redirect), which keeps its verdict.

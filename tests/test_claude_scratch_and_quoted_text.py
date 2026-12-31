@@ -130,7 +130,11 @@ class ScratchWriteTests(_Fixture):
         scratch = self._verdict(f"npm run build > {self.scratch}/unit.log 2>&1")
 
         self.assertNotEqual("", scratch)
-        self.assertEqual(self._verdict("npm run build > /dev/null 2>&1"), scratch)
+        # The refusal quotes the command to resubmit, so only its target differs.
+        self.assertEqual(
+            self._verdict("npm run build > /dev/null 2>&1"),
+            scratch.replace(f"{self.scratch}/unit.log", "/dev/null"),
+        )
 
     def test_writes_that_land_in_a_project_stay_writes(self) -> None:
         link = self.scratch / "link"

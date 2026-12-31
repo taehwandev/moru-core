@@ -322,7 +322,7 @@ def _fixed_runtime_tmp_roots() -> list[Path]:
 
 def _directory_has_project_marker(directory: Path) -> bool:
     """Whether `directory` carries any project marker (`.moru` excludes $HOME host config)."""
-    from support.global_state import is_host_config_dir
+    from support.global_state import in_shared_temp_root, is_host_config_dir
 
     for marker in PROJECT_MARKERS:
         candidate = directory / marker
@@ -330,6 +330,8 @@ def _directory_has_project_marker(directory: Path) -> bool:
             return True
     if not is_host_config_dir(directory):
         moru_dir = directory / ".moru"
+        if in_shared_temp_root(moru_dir):
+            return False
         if moru_dir.exists() or moru_dir.is_symlink():
             return True
     return False
