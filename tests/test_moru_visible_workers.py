@@ -199,6 +199,7 @@ class VisibleWorkerGateTests(unittest.TestCase):
             self.assertEqual(0, code)
             self.assertEqual("deny", _decision_of(out))
             self.assertIn("tracked background worker", _reason(out))
+            self.assertIn("every runtime runs in the background", _reason(out))
             self.assertIn("agent_lab_worker.py start --runtime", _reason(out))
             outside = {**base, "MORU_SESSION_ID": "", "MORU_ADE_BIN": ""}
             with patch.dict(os.environ, outside, clear=False):

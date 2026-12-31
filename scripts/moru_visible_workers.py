@@ -1,4 +1,4 @@
-"""Inside the Moru app, delegated agents open as visible agent terminals instead of hidden processes.
+"""Inside the Moru app, delegated agents run as tracked workers instead of hidden processes.
 
 owner: VisibleWorkers; allowed imports: Python stdlib and guarded native JSON probe;
 forbidden imports: workflow mutators, subprocess execution, network;
@@ -9,7 +9,7 @@ verification: python3 -m unittest tests.test_moru_visible_workers.
 A session the Moru app started carries MORU_SESSION_ID and MORU_ADE_BIN. There, an in-process subagent
 (Claude's Agent/Task/Workflow tools, Codex's spawn_agent family, AGY's invoke_subagent/run_subagent) or an agent CLI sent to the background (`agy -p … &`, `nohup codex exec …`,
 Bash run_in_background) would run where the user cannot see it, so the gate refuses it and names
-`moru-hook worker start`, which opens the same work as an agent terminal in the session's own Task (or gives it to an idle one it opened).
+`moru-hook worker start`, which runs the same work as a tracked background worker; `--visible` opens a terminal in the session's own Task.
 The same holds when the agent CLI sits inside a script the backgrounded command runs (`zsh run.sh neon &`,
 `./write.sh brief.md` with run_in_background): the script file is read and checked the same way.
 MORU_ALLOW_BACKGROUND_AGENTS=1 lifts the rule for a run the user asked to keep hidden.
@@ -129,8 +129,7 @@ def _message(what: str) -> str:
     return (
         f"{what} would run untracked and hidden from Moru. Use the tracked background worker instead: "
         f"`{run} start --runtime <claude|codex|agy|grok> --prompt-file <file|-> [--folder <dir>] [--once]` "
-        "(a claude worker runs tracked in the background; codex/agy/grok, or `--visible`, open a terminal in this "
-        "Task). "
+        "(every runtime runs in the background; add `--visible` only when the user asks for a terminal in this Task). "
         f"It prints its runId; `{run} status --run <runId>` shows progress and conversationId; "
         f"`{run} wait --run <runId>` returns its whole answer; until the work is fully done, give the "
         f"same worker its follow-ups with `{run} send --run <runId> --prompt-file <file|->` (resumes the same "
