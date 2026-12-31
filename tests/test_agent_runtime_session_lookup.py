@@ -171,6 +171,37 @@ class RegisteredEvidenceLookupTests(unittest.TestCase):
         with patch.object(runtime.os, "walk", side_effect=AssertionError("recursive walk")):
             self.assertEqual(active, runtime.resolve_runtime_evidence(self.project, self.session))
 
+    def test_pruned_canonical_records_do_not_walk_the_state_tree(self):
+        active, _ = self.add_run("runs/" + "a" * 32 + "/preflight.json")
+        file_gone, _ = self.add_run("runs/" + "b" * 32 + "/preflight.json")
+        folder_gone, _ = self.add_run("runs/" + "c" * 32 + "/preflight.json")
+        file_gone.unlink()
+        folder_gone.unlink()
+        folder_gone.parent.rmdir()
+        with patch.object(NativeProbe, "request", return_value=None), patch.object(
+            runtime.os, "walk", side_effect=AssertionError("recursive walk")
+        ):
+            self.assertEqual(active, runtime.resolve_runtime_evidence(self.project, self.session))
+            active.unlink()
+            self.assertIsNone(runtime.resolve_runtime_evidence(self.project, self.session))
+
+    def test_missing_canonical_file_with_another_path_key_still_walks(self):
+        moved, run = self.add_run("custom/preflight.json")
+        self.assertFalse((self.project / ".moru/runs" / run["run_id"]).exists())
+        with patch.object(runtime, "_runtime_evidence_candidates",
+                          wraps=runtime._runtime_evidence_candidates) as scan:
+            self.assertEqual(moved, runtime.resolve_runtime_evidence(self.project, self.session))
+        scan.assert_called_once()
+
+    def test_dangling_link_at_the_canonical_path_still_walks(self):
+        path, _ = self.add_run("runs/" + "a" * 32 + "/preflight.json")
+        path.unlink()
+        path.symlink_to(path.with_name("gone.json"))
+        with patch.object(runtime, "_runtime_evidence_candidates",
+                          wraps=runtime._runtime_evidence_candidates) as scan:
+            self.assertIsNone(runtime.resolve_runtime_evidence(self.project, self.session))
+        scan.assert_called_once()
+
     def test_custom_claim_and_canonical_decoy_use_legacy_discovery(self):
         self.add_run("runs/" + "a" * 32 + "/preflight.json",
                      {"runtime": "codex", "session_id": "peer"})

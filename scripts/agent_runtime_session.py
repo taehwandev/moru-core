@@ -979,13 +979,40 @@ def _parent_evidence_candidates(
     return _runtime_evidence_candidates(project, evidence_names)
 
 
+def _canonical_claim_is_absent(
+    project: Path, directory: Path, key: str, run: dict[str, Any]
+) -> bool:
+    """Prove that a claim's only possible file does not exist.
+
+    Only a definite "no such entry" counts. Links, unreadable directories, a
+    redirected state root and keys for any other path keep full discovery.
+    """
+    if not _safe_evidence_name(run):
+        return False
+    candidate = directory / str(run["evidence_name"])
+    try:
+        candidate.lstat()
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return False
+    else:
+        return False
+    if candidate.resolve() != candidate or not candidate.is_relative_to(project):
+        return False
+    return evidence_key_from_canonical_path(candidate.relative_to(project).as_posix()) == key
+
+
 def _registered_evidence_candidates(
     project: Path, bindings: dict[str, dict[str, Any]], *,
     completed_session: tuple[str, str] | None = None,
 ) -> tuple[Path, ...] | None:
-    """Skip discovery only when every claim has its exact canonical file.
+    """Skip discovery only when every claim is settled at its canonical path.
 
     Unknown files cannot add a match once every registry key is accounted for.
+    A key hashes one exact path, so a claim keyed to its canonical path whose
+    file is gone has no candidate anywhere else and is settled as absent. One
+    pruned record otherwise walked all of ``.moru`` on every gate call.
     Preserve the walk's exclusions and directory-read requirement; a readable
     known file inside an execute-only directory was not a discoverable claim.
     Custom, worker, migrated, missing or otherwise unresolved claims use the
@@ -1005,6 +1032,8 @@ def _registered_evidence_candidates(
             if len(run_id) != RUN_ID_LENGTH or any(c not in "0123456789abcdef" for c in run_id):
                 return None
             directory = runs / run_id
+            if _canonical_claim_is_absent(project, directory, key, run):
+                continue
             if directory.is_symlink() or _is_nested_checkout(directory):
                 return None
             with os.scandir(directory):
