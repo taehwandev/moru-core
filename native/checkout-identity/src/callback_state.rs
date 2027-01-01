@@ -6,6 +6,9 @@ use std::{
     path::Path,
 };
 
+mod local_lock;
+pub(crate) use local_lock::LocalLock;
+
 pub(crate) struct LocalState;
 
 impl LocalState {
@@ -41,7 +44,7 @@ impl LocalState {
         fs::read_dir(path).ok()?.next().is_none().then_some(())
     }
 
-    pub(crate) fn lock(path: &Path) -> Option<File> {
+    pub(crate) fn lock(path: &Path) -> Option<LocalLock> {
         let file = fs::OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -51,7 +54,7 @@ impl LocalState {
             return None;
         }
         (unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0)
-            .then_some(file)
+            .then(|| LocalLock(file))
     }
 
     pub(crate) fn read(path: &Path, limit: u64) -> Option<String> {

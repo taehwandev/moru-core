@@ -2,7 +2,10 @@
 //! forbidden imports: Python and network; callers/tests: gate_process, test_native_gate_lifecycle;
 //! verification: state tree parity, contention and failure after ledger replacement.
 use super::{binding::Binding, Request};
-use crate::{atomic_sibling::AtomicSibling as Atomic, callback_state::LocalState as State};
+use crate::{
+    atomic_sibling::AtomicSibling as Atomic,
+    callback_state::{LocalLock, LocalState as State},
+};
 use serde_json::{json, Value};
 use std::{
     ffi::CString,
@@ -17,7 +20,7 @@ pub(super) struct Transaction {
     base: File,
     dir: File,
     folder: PathBuf,
-    locks: Vec<File>,
+    locks: Vec<LocalLock>,
     project: PathBuf,
     root: PathBuf,
     original: String,
@@ -183,7 +186,7 @@ impl Transaction {
         Some(())
     }
 
-    fn claim(state: &Path) -> Option<Vec<File>> {
+    fn claim(state: &Path) -> Option<Vec<LocalLock>> {
         Some(vec![
             State::lock(&state.join(".state.lock.lock"))?,
             State::lock(&state.join(".run-registry.json.lock"))?,
@@ -206,9 +209,10 @@ impl Transaction {
     fn registry_snapshot(&mut self) -> io::Result<Value> {
         let state = self.project.join(".moru");
         self.locks
-            .push(Self::wait(&state.join(".state.lock.lock"))?);
-        self.locks
-            .push(Self::wait(&state.join(".run-registry.json.lock"))?);
+            .push(LocalLock(Self::wait(&state.join(".state.lock.lock"))?));
+        self.locks.push(LocalLock(Self::wait(
+            &state.join(".run-registry.json.lock"),
+        )?));
         if self.dir.metadata()?.ino() != fs::symlink_metadata(&self.folder)?.ino()
             || self.base.metadata()?.ino() != fs::symlink_metadata(&state)?.ino()
             || Binding::read(&self.folder.join("preflight.json")).as_ref() != Some(&self.preflight)
@@ -222,8 +226,9 @@ impl Transaction {
 
     fn ledger_claim(&mut self) -> io::Result<bool> {
         let registry = self.registry_snapshot()?;
-        self.locks
-            .push(Self::wait(&self.folder.join(".gate-evidence.json.lock"))?);
+        self.locks.push(LocalLock(Self::wait(
+            &self.folder.join(".gate-evidence.json.lock"),
+        )?));
         let rows = registry["runs"]
             .as_array()
             .ok_or(io::ErrorKind::InvalidData)?;
@@ -317,7 +322,9 @@ impl Transaction {
     }
 
     fn checkpoint(&mut self, req: &Request, writable: bool) -> io::Result<()> {
-        let _transaction = Self::wait(&self.folder.join(".checkpoint-transaction.lock"))?;
+        let _transaction = LocalLock(Self::wait(
+            &self.folder.join(".checkpoint-transaction.lock"),
+        )?);
         let generation = self.owner(None)?;
         self.locks.clear();
         if !self.folder.join("continuation.json").try_exists()? {

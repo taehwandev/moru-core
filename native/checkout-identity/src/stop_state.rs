@@ -1,12 +1,12 @@
 //! Prove quiet history under lock before any single-project turn boundary.
 mod active;
 mod checkouts;
-pub(crate) mod linked;
 mod foreign;
+pub(crate) mod linked;
 use checkouts::Checkouts;
 use foreign::RetainedPacket;
 
-use crate::callback_state::LocalState as State;
+use crate::callback_state::{LocalLock, LocalState as State};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
@@ -131,7 +131,7 @@ impl StopState {
         runtime: &str,
         session: &str,
         preliminary: Option<&Self>,
-    ) -> Option<(Vec<fs::File>, Value, Option<Claim>)> {
+    ) -> Option<(Vec<LocalLock>, Value, Option<Claim>)> {
         let peers = Checkouts::registered(root)?;
         let mut locks = Vec::new();
         for path in std::iter::once(root).chain(peers.iter().map(PathBuf::as_path)) {
@@ -159,7 +159,7 @@ impl StopState {
     }
 
     // Retain both locks while the adapter consumes the sole matching binding.
-    pub(crate) fn agy_delivery(root: &Path, sid: &str) -> Option<(Vec<fs::File>, PathBuf)> {
+    pub(crate) fn agy_delivery(root: &Path, sid: &str) -> Option<(Vec<LocalLock>, PathBuf)> {
         let (locks, _, true) =
             Self::submission_history(root, sid, false, Some("antigravity"), None)?
         else {
@@ -186,7 +186,7 @@ impl StopState {
         root: &Path,
         session: &str,
         followup: bool,
-    ) -> Option<Vec<fs::File>> {
+    ) -> Option<Vec<LocalLock>> {
         Self::submission_history(root, session, followup, None, None).map(|v| v.0)
     }
 
@@ -198,7 +198,7 @@ impl StopState {
         followup: bool,
         runtime: Option<&str>,
         sub_run: Option<&Path>,
-    ) -> Option<(Vec<fs::File>, bool, bool)> {
+    ) -> Option<(Vec<LocalLock>, bool, bool)> {
         let mut completed = false;
         let mut suppressed = false;
         let mut matched = sub_run.is_none();
@@ -488,7 +488,7 @@ fn generation(record: &Value) -> Option<u64> {
         .map_or(Some(0), Value::as_u64)
 }
 
-fn history_locks(root: &Path) -> Option<[fs::File; 2]> {
+fn history_locks(root: &Path) -> Option<[LocalLock; 2]> {
     let local = root.join(".moru");
     State::safe_path(root, &local.join(".state.lock"))?;
     State::safe_path(root, &local.join("run-registry.json"))?;
