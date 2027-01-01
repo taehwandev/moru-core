@@ -207,6 +207,35 @@ class TargetProtectionTests(unittest.TestCase):
                     for command in (*receipts, f"{prefix} land --run hqrun-test", f"{prefix} retire --run hqrun-test"):
                         self.assertEqual("deny", verdict(command))
 
+    def test_lead_command_allows_approved_main_integration_flag(self) -> None:
+        from claude_hq_lead_command import hq_lead_effect
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            target = _opt_in_project(base / "lead-main")
+            _require_linked_worktree(target)
+            hq = target / ".moru" / "hq"
+            hq.mkdir()
+            (hq / "owner.json").write_text(json.dumps(
+                {"schema": 1, "kind": "leader", "state": "running", "sessionId": "lead-1"}
+            ))
+            registry = base / "projects.json"
+            registry.write_text(json.dumps({"projects": [{"root": str(target)}]}))
+            cli = Path(gate.__file__).resolve().with_name("agent_sub_run.py")
+            prefix = shlex.join(["python3", str(cli), "--project", str(target)])
+            start_cmd = (
+                f"{prefix} start --for leadreq-1 --runtime codex "
+                "--requested-effect git_write --approved-effect git_write "
+                "--approved-main-integration --brief-file - <<'EOF'\nfix and land\nEOF"
+            )
+            followup_cmd = (
+                f"{prefix} followup --run hqrun-1 "
+                "--requested-effect git_write --approved-effect git_write "
+                "--approved-main-integration --brief-file - <<'EOF'\nland it\nEOF"
+            )
+            with patch.dict(os.environ, {"MORU_PROJECT_REGISTRY": str(registry), "MORU_SESSION_ID": "lead-1"}):
+                self.assertEqual(("hq_lead_control", target.resolve()), hq_lead_effect(start_cmd))
+                self.assertEqual(("hq_lead_control", target.resolve()), hq_lead_effect(followup_cmd))
+
     def test_a_leader_with_an_open_read_run_is_told_to_close_it(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)

@@ -48,13 +48,13 @@ _EFFECT_CHOICES = {"--requested-effect": _EFFECTS, "--approved-effect": _EFFECTS
 _CONTROL_ACTIONS: dict[str, tuple[frozenset[str], frozenset[str], str | None]] = {
     "intake": (frozenset(), frozenset({"--request-file", "--title"}), "--request-file"),
     "start": (
-        frozenset({"--terminal", "--madang-ticket", "--no-madang-ticket"}),
+        frozenset({"--terminal", "--madang-ticket", "--no-madang-ticket", "--approved-main-integration"}),
         frozenset({"--runtime", "--isolation", "--brief-file", "--budget", "--wait", "--for", "--command",
                    "--model", "--effort", "--target", "--task-kind", *_EFFECT_CHOICES}),
         "--brief-file",
     ),
     "followup": (
-        frozenset(),
+        frozenset({"--approved-main-integration"}),
         frozenset({"--run", "--run-id", "--runtime", "--brief-file", "--budget", "--wait", *_EFFECT_CHOICES}),
         "--brief-file",
     ),
