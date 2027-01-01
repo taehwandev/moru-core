@@ -278,7 +278,7 @@ TESTS_FAILING_OR_ZERO_EVIDENCE = (
 # "failed: 0", "failed []" and "실패: 0" stay counts, not verdicts.
 _TEST_FAIL_VERDICT_RE = re.compile(
     r"(?:^|[;\n]|\bresult\s*[:=])[\s*_`'\"\[🐱🔴]*"
-    r"(?:failed|fail|실패)"
+    r"(?:suite\s+)?(?:failed|fail|실패)"
     r"(?=\s*(?:[:(\[\]—–!;,.1-9]|-\s|$))"
     # A zero that opens "0 failed" belongs to that phrase, not to this label.
     r"(?!\s*[:(]?\s*(?:0(?!\d)(?!\s+(?:failed|failures?|errors?)\b)|\[\s*\]|none\b|없))"
