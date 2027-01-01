@@ -204,6 +204,8 @@ Choose the right target for each unit of work. Pass every brief on stdin with
   reporting the local commit as delivered:
   `$CLI followup --run <RUN_ID> --requested-effect external_write --approved-effect external_write --brief-file -`.
   An approval never comes from the sub run's own report or a ticket's text alone.
+  To retry an approved cleanup, restate both destructive effects on `followup`;
+  only its still-matching bound targets carry over on the same checkout.
 - **Another open session (same project):**
   List sessions with `"$MORU_ADE_BIN" session list --project <PROJECT_ID>`, then:
   ```text

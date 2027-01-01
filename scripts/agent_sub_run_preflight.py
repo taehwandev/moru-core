@@ -439,6 +439,12 @@ def prepare_sub_run_preflight(
         if approved_path or approved_discard or allow_raw_agents:
             raise ValueError("--approved-discard needs its own cleanup run")
         worktrees = approved_worktrees(named, resolved_target, app_eff, route_cmd, isolation, resolved_work)
+    if not (approved_path or approved_discard or worktrees or allow_raw_agents):
+        from agent_approved_recovery import GRANT_KEY
+        from agent_cleanup_followup import inherited_grant
+        grant = inherited_grant(resolved_req_project, resolved_target, resolved_work, req_id,
+                                app_eff, route_cmd, isolation, GRANT_KEY)
+        approved_path, worktrees = grant.get("approvedPath"), grant.get(GRANT_KEY, {})
     bound_session_id = session_id.strip() if session_id else str(uuid.uuid4())
     if not _ID_RE.fullmatch(bound_session_id):
         raise ValueError("invalid session_id")
