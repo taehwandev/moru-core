@@ -302,6 +302,23 @@ class CodexOperatorReviewTests(unittest.TestCase):
         OperatorReview._path(request_id).write_text('{"status":"approved"}')
         self.assertFalse(OperatorReview.request(self.payload, "reason", "unreadable_command_effect")[0])
 
+    def test_help_usage_wraps_the_same_on_every_python(self):
+        def usage(columns):
+            result = subprocess.run(
+                [sys.executable, "-B", str(ROOT / "scripts/codex_operator_review.py"), "--help"],
+                env=dict(os.environ, COLUMNS=columns), capture_output=True, text=True, check=True)
+            self.assertIn("Attest the user", result.stdout)
+            return result.stdout.split("\n\n")[0]
+
+        head = "usage: codex_operator_review.py [-h] --request-id REQUEST_ID"
+        choices = "{approve,always,reject,revoke}"
+        indent = "\n" + " " * 32
+        self.assertEqual(f"{head}{indent}--decision{indent}{choices}", usage("72"))
+        self.assertEqual(f"{head} --decision{indent}{choices}", usage("80"))
+        self.assertEqual(f"{head} --decision {choices}", usage("120"))
+        self.assertEqual("usage: codex_operator_review.py\n       [-h] --request-id\n       REQUEST_ID --decision\n"
+                         f"       {choices}", usage("30"))
+
 
 if __name__ == "__main__":
     unittest.main()

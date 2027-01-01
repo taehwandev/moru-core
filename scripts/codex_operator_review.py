@@ -12,6 +12,8 @@ import hashlib
 import json
 import os
 import re
+import shutil
+import textwrap
 import time
 import uuid
 from pathlib import Path
@@ -205,8 +207,21 @@ class OperatorReview:
             cls._write(path, record)
 
 
+def _usage(prog: str, width: int) -> str:
+    """Pin the wrapping the native CLI renders; 3.13+ argparse groups it differently."""
+    parts = "[-h] --request-id REQUEST_ID --decision {approve,always,reject,revoke}"
+    first = f"usage: {prog} "
+    # A long program name gets its own line, as in Python 3.9.
+    own_line = len(first + parts) > width and (len(first) - 1) * 4 > width * 3
+    indent = " " * len("usage: " if own_line else first)
+    lines = textwrap.fill(parts, width=max(width, 1), initial_indent=indent if own_line else first,
+                          subsequent_indent=indent, break_long_words=False, break_on_hyphens=False)
+    return f"{prog}\n{lines}" if own_line else lines[len("usage: "):]
+
+
 def _main() -> int:
     parser = argparse.ArgumentParser(description="Attest the user's explicit operator answer; never self-approve.")
+    parser.usage = _usage(parser.prog, shutil.get_terminal_size().columns - 2)
     parser.add_argument("--request-id", required=True)
     parser.add_argument("--decision", choices=("approve", "always", "reject", "revoke"), required=True)
     args = parser.parse_args()

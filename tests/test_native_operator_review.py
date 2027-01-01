@@ -150,6 +150,12 @@ class NativeOperatorReview(unittest.TestCase):
         OperatorReview.resolve(self.id, "always", "session")
         self.compare("revoke")
 
+    def test_usage_layout_matches_across_terminal_widths(self):
+        for columns in ("72", "80", "105", "120", "512"):
+            with self.subTest(columns=columns):
+                self.env["COLUMNS"] = columns
+                self.compare("approve", request_id="0" * 64)
+
     def test_python_standing_record_can_be_revoked_after_expiry(self):
         OperatorReview.resolve(self.id, "always", "session")
         OperatorReview._write(self.path, dict(self.record, status="always", expires_at=0))
