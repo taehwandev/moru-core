@@ -224,6 +224,26 @@ class DeviceMcpSetupTests(unittest.TestCase):
         probe.assert_called_once()
         health.assert_not_called()
 
+    def test_history_nesting_limit_is_the_same_on_every_python(self):
+        config = self._claude_config()
+        original = config.read_text()
+        quoted = json.dumps('\\"' + '[{' * 2000)
+
+        def load(history):
+            config.write_text('{"other":' + history + ',' + original[1:])
+            with patch.object(self.setup, '_healthy', return_value=True):
+                return self.setup.status()
+
+        def nested(arrays):
+            return '[' * arrays + '0' + ']' * arrays
+
+        # The host object is one level; quoted brackets are content, not depth.
+        self.assertEqual('ready', load(nested(500)))
+        self.assertEqual('ready', load(quoted))
+        for arrays in (1000, 100000):
+            with self.assertRaises((ValueError, RecursionError)):
+                load(nested(arrays))
+
     def test_unbound_or_stale_registration_reverts_to_host_file(self):
         config = self._claude_config()
         missing = {'name': self.setup.name, 'registration': 'missing_registration'}

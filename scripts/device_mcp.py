@@ -12,6 +12,23 @@ import subprocess
 from urllib.parse import urlsplit
 from support.global_state import global_state_dir
 
+# Python 3.12+ decodes JSON far past the recursion limit, so bound it explicitly.
+MAX_CONFIG_NESTING = 1000
+_JSON_NESTING = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"?|[\[\]{}]', re.S)
+
+
+def _bounded_json(text):
+    depth = 0
+    for match in _JSON_NESTING.finditer(text):
+        token = match.group()
+        if token in ('[', '{'):
+            depth += 1
+            if depth > MAX_CONFIG_NESTING:
+                raise ValueError('host configuration nesting exceeds the supported depth')
+        elif token in (']', '}'):
+            depth -= 1
+    return json.loads(text)
+
 
 class DeviceMcpSetup:
     """Own the local tool registry, bounded installation and host registration."""
@@ -178,7 +195,7 @@ def _host_registration(self, *, probe=False):
         config = Path(self.spec.get('claude_config', str(Path.home() / '.claude.json'))).expanduser()
         if probe and (registration := _probe_registration(self, config)) is not None:
             return registration
-        data = json.loads(config.read_text(encoding='utf-8')) if config.exists() else {}
+        data = _bounded_json(config.read_text(encoding='utf-8')) if config.exists() else {}
         record = data.get('mcpServers', {}).get(self.name)
         if record is None:
             return 'missing_registration'
