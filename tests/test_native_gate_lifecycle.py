@@ -168,6 +168,12 @@ class NativeGate(unittest.TestCase):
         self.test_publication_windows()
 
     def test_claude_identity(self):
+        # An outer agent's process would outrank the inherited IDs under test.
+        if not self.named_parent("detached", detached=True):
+            return
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import agent_run_owner
+        self.assertEqual(agent_run_owner.runtime_ancestor(), ("", ""))
         self.compare(GATE)
         self.declined(CLAUDE_CODE_SESSION_ID="foreign")
         self.declined(CODEX_THREAD_ID="foreign")
@@ -177,6 +183,22 @@ class NativeGate(unittest.TestCase):
         self.compare(BATCH)
         self.declined(MORU_AI_TOOL="codex")
         self.declined(MORU_WORKER_EVIDENCE=str(self.run_dir / "preflight.json"))
+
+    def test_claude_parent(self):
+        if not self.named_parent("claude"):
+            return
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import agent_run_owner
+        self.assertEqual(agent_run_owner.runtime_ancestor()[0], "claude")
+        self.declined(CLAUDE_CODE_SESSION_ID="foreign")
+        self.declined(MORU_AI_TOOL="codex", CODEX_THREAD_ID="foreign")
+        # The Claude process outranks IDs a child shell inherited from another runtime.
+        for key in ("CODEX_THREAD_ID", "ANTIGRAVITY_CONVERSATION_ID"):
+            with self.subTest(key=key):
+                self.restore()
+                self.env[key] = "foreign"
+                self.compare(GATE)
+                del self.env[key]
 
     def test_agy_identity(self):
         self.declined(ANTIGRAVITY_CONVERSATION_ID="foreign")
@@ -237,20 +259,41 @@ class NativeGate(unittest.TestCase):
         (self.run_dir / "sub-run-rebind.claim").write_text(json.dumps(dict(sessionId="foreign")))
         self.declined()
 
-    def named_parent(self, name):
+    def named_parent(self, name, detached=False):
         # Run the fixture under a real named process so both resolvers see the same birth token.
+        # Detached, that process is reparented to init and no outer runtime stays above it.
         if os.environ.get("GATE_PARENT_FIXTURE") != name:
             parent = self.project.parent / name
             stub = """#include <unistd.h>
 #include <sys/wait.h>
-int main(int argc, char **argv) {
+static int run(char **argv) {
     int status;
     pid_t child = fork();
     if (!child) { execv(argv[1], argv + 1); _exit(127); }
     return child < 0 || waitpid(child, &status, 0) != child || !WIFEXITED(status) || WEXITSTATUS(status);
 }
+int main(int argc, char **argv) {
+#ifdef DETACHED
+    int report[2];
+    char failed = 1;
+    if (pipe(report)) return 1;
+    pid_t middle = fork();
+    if (!middle) {
+        if (fork()) _exit(0);
+        close(report[0]);
+        while (getppid() != 1) usleep(1000);
+        failed = run(argv);
+        _exit(write(report[1], &failed, 1) != 1);
+    }
+    close(report[1]);
+    return middle < 0 || waitpid(middle, 0, 0) != middle || read(report[0], &failed, 1) != 1 || failed;
+#else
+    return run(argv);
+#endif
+}
 """
-            subprocess.run(["cc", "-x", "c", "-", "-o", parent], input=stub, text=True, check=True)
+            flags = ["-DDETACHED"] if detached else []
+            subprocess.run(["cc", *flags, "-x", "c", "-", "-o", parent], input=stub, text=True, check=True)
             subprocess.run([parent, sys.executable, __file__,
                             "NativeGate." + self._testMethodName], check=True,
                            env={**self.env, "GATE_PARENT_FIXTURE": name, "MORU_TEST_NATIVE_LAUNCHER": str(BIN)})
