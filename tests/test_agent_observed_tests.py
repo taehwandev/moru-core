@@ -71,6 +71,88 @@ with NativeProbe.python_only():
         self.assertIn("no test or check command execution was observed", done.stdout)
 
 
+class EmptyUnittestRunTests(unittest.TestCase):
+    """A run that executed nothing is not evidence, even when it exits 0."""
+
+    SKIPPED_MODULE = "import unittest\ndef setUpModule(): raise unittest.SkipTest('absent')\n"
+    PASSING = "import unittest\nclass Case(unittest.TestCase):\n    def test_value(self): pass\n"
+    FAILING = PASSING.replace("pass\n", "self.fail('private-assertion-detail')\n")
+    EMPTY_SUMMARY = "\n" + "-" * 70 + "\nRan 0 tests in 0.000s\n\nOK\n"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.project = Path(tmp.name).resolve()
+        _init_git_repo(self.project)
+        (self.project / ".gitignore").write_text(".moru/\n__pycache__/\n")
+        self.evidence = self.project / ".moru" / "runs" / "r1" / "preflight.json"
+        self.evidence.parent.mkdir(parents=True)
+
+    def hook(self, command, returncode, output):
+        record_claude_post_tool(
+            {"hook_event_name": "PostToolUse" if returncode == 0 else "PostToolUseFailure",
+             "tool_name": "Bash", "tool_input": {"command": command},
+             "tool_response": {"stdout": "", "stderr": output, "exit_code": returncode}},
+            root=self.project, evidence=self.evidence,
+        )
+
+    def observe(self, module, *flags):
+        target = self.project / "test_case.py"
+        target.unlink(missing_ok=True)
+        if module:
+            target.write_text(module)
+        argv = ["-B", "-m", "unittest", "discover", *flags]
+        run = subprocess.run([sys.executable, *argv], cwd=self.project, capture_output=True, text=True)
+        self.hook(" ".join(["python3", *argv]), run.returncode, run.stderr)
+        return run
+
+    def finish(self, claim=None):
+        gates, failures = ({"tests": claim} if claim else {}), []
+        enforce_observed_test_execution(
+            route={"gates": ["tests"]}, project=self.project, evidence_path=self.evidence,
+            gate_evidence=gates, gate_evidence_ledger={}, failures=failures,
+        )
+        return gates, failures
+
+    def test_real_runs_promote_only_when_a_test_executed(self):
+        # Every empty form exits 0 before 3.12 and 5 from 3.12 on.
+        for module, flags in ((None, ()), (None, ("-q",)), (self.PASSING, ("-p", "nomatch_*.py")),
+                              (self.SKIPPED_MODULE, ()), (self.SKIPPED_MODULE, ("-q",))):
+            with self.subTest(module=module, flags=flags):
+                observed_tests_path(self.evidence).unlink(missing_ok=True)
+                self.assertIn("Ran 0 tests", self.observe(module, *flags).stderr)
+                self.assertNotIn("tests", self.finish()[0])
+                self.assertTrue(self.finish("1 test passed")[1])
+        self.assertEqual(0, self.observe(self.PASSING, "-q").returncode)
+        self.assertIn("tests", self.finish()[0])
+        self.assertEqual(1, self.observe(self.FAILING, "-q").returncode)
+        self.assertNotIn("tests", self.finish()[0])
+        self.assertNotIn("private-assertion-detail", observed_tests_path(self.evidence).read_text())
+
+    def test_empty_run_neither_replaces_nor_hides_other_results(self):
+        unittest_command = "python3 -m unittest discover"
+        self.hook("pytest tests/", 0, "3 passed")
+        self.hook(unittest_command, 0, self.EMPTY_SUMMARY)
+        self.assertTrue(self.finish()[0]["tests"].startswith("pytest tests/"))
+        self.hook(unittest_command, 1, "Ran 1 test in 0.001s\n\nFAILED")
+        self.hook(unittest_command, 0, self.EMPTY_SUMMARY)
+        self.assertTrue(self.finish("1 test passed")[1])
+
+    def test_other_checks_and_unknown_output_keep_their_record(self):
+        real = "Ran 3 tests in 0.010s\n\nOK\n"
+        for command, output in (
+            ("git diff --check && python3 -m unittest discover", self.EMPTY_SUMMARY),
+            ("python3 -m unittest a && python3 -m unittest b", real + self.EMPTY_SUMMARY),
+            ("python3 -m unittest discover", real),
+            ("python3 -m unittest discover", ""),
+            ("pytest tests/", self.EMPTY_SUMMARY),
+        ):
+            with self.subTest(command=command, output=output):
+                observed_tests_path(self.evidence).unlink(missing_ok=True)
+                self.hook(command, 0, output)
+                self.assertIn("tests", self.finish()[0])
+
+
 class ShellObservationTests(unittest.TestCase):
     def setUp(self):
         from agent_run_registry import register_run
@@ -127,6 +209,27 @@ class ShellObservationTests(unittest.TestCase):
         self.assertEqual(0, wait_run(self.project, folder.name)[1])
         self.assertEqual(original, self.path.read_bytes())
         self.assertTrue(validate_observed_test_execution(self.evidence, self.project, "1 test passed"))
+
+    def test_supervisor_ignores_an_empty_run_in_logged_and_passthrough_modes(self):
+        argv = [sys.executable, "-B", str(SCRIPTS_DIR / "agent_shell_run.py"), "run", "--name", "unit"]
+        for stream in ([], ["--passthrough"]):
+            for body, executed in (("def setUpModule(): raise unittest.SkipTest('absent')\n", False),
+                                   ("class Case(unittest.TestCase):\n    def test_value(self): pass\n", True)):
+                with self.subTest(stream=stream, executed=executed):
+                    self.path.unlink(missing_ok=True)
+                    self.test.write_text("import unittest\n" + body)
+                    run = subprocess.run([*argv, *stream, "--", *self.command], cwd=self.project,
+                                         env=self.env, capture_output=True, text=True, timeout=30)
+                    # 3.12+ already exits 5 for the empty form and keeps it as a failed entry.
+                    empty_exit = 5 if sys.version_info >= (3, 12) else 0
+                    self.assertEqual(0 if executed else empty_exit, run.returncode, run.stderr)
+                    if stream:
+                        self.assertIn(f"Ran {int(executed)} test", run.stderr)
+                    record = json.loads(self.path.read_text())
+                    self.assertTrue(record["observer_active"])
+                    self.assertEqual(1 if executed or empty_exit else 0, len(record["entries"]))
+                    promoted = promote_observed_test_evidence(self.evidence, self.project)[0]
+                    self.assertEqual(executed, promoted is not None)
 
     def test_failure_uses_real_exit_and_forged_wait_receipt_cannot_promote(self):
         from agent_shell_run import wait_run

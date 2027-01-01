@@ -136,12 +136,15 @@ def _launch(args, path, log, env, observation):
         cwd = getattr(args, "cwd", None)
         if cwd:
             env["PWD"] = cwd
+        # unittest writes its summary to stderr; a passthrough run must relay it to see it.
+        relay = stream and observation is not None and observation.reads_summary
         child = subprocess.Popen(args.command, stdout=None if stream else log,
-                                 stderr=None if stream else subprocess.STDOUT,
+                                 stderr=subprocess.PIPE if relay else None if stream else subprocess.STDOUT,
                                  cwd=cwd, env=env, start_new_session=True)
     except OSError as error:
         print(f"[moru] launch failed (errno={error.errno})", file=log, flush=True)
         return "failed", 127 if isinstance(error, FileNotFoundError) else 126
+    collected = observation.forward_stderr(child.stderr) if relay else None
     try:
         pgid = os.getpgid(child.pid)
     except ProcessLookupError:
@@ -161,7 +164,8 @@ def _launch(args, path, log, env, observation):
                     return "quota_limited", code
                 exit_code = 128 - code if code < 0 else code
                 if observation:
-                    observation.complete(exit_code)
+                    observation.complete(
+                        exit_code, collected() if collected else _log_tail(path.with_name("output.log"), 65536))
                 return ("done" if code == 0 else "failed"), exit_code
             except subprocess.TimeoutExpired:
                 if deadline is not None and time.monotonic() >= deadline:
@@ -307,11 +311,11 @@ def _supervisor_gone(status):
     return False
 
 
-def _log_tail(path):
+def _log_tail(path, limit=WAIT_TAIL_BYTES):
     if path.is_symlink() or not path.is_file():
         return ""
     with path.open("rb") as log:
-        log.seek(max(0, path.stat().st_size - WAIT_TAIL_BYTES))
+        log.seek(max(0, path.stat().st_size - limit))
         return log.read().decode("utf-8", "replace").strip()
 
 

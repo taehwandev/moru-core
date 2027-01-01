@@ -58,6 +58,8 @@ _NPM_SCRIPT_RE = re.compile(r"^(?:test|lint|build|typecheck|check)[\w:-]*$", re.
 _GRADLE_TASK_RE = re.compile(r"(?:test|check|compile|assemble|lint)", re.IGNORECASE)
 _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*")
 _EXIT_CODE_ERR_RE = re.compile(r"exit\s+code\s+(\d+)", re.IGNORECASE)
+# Before 3.12, unittest exits 0 after running nothing; only its summary says so.
+_UNITTEST_SUMMARY_RE = re.compile(r"^Ran (\d+) tests? in \d+(?:\.\d+)?s\r?$", re.MULTILINE)
 _SKIP_PHRASES = ("skipped", "not run", "unable", "cannot run")
 _EXPLAINED_SKIP_PHRASES = (
     "because", "reason", "not applicable", "docs-only", "no useful test",
@@ -117,6 +119,12 @@ def _strip_wrappers(tokens: list[str]) -> list[str]:
     return tokens[idx:]
 
 
+def _python_args(args: list[str]) -> list[str]:
+    while args and args[0] in {"-B", "-I", "-E", "-s", "-u", "-O"}:
+        args = args[1:]
+    return args
+
+
 def _segment_is_test_command(tokens: list[str]) -> bool:
     if not tokens or tokens[0] == "!":
         return False
@@ -136,8 +144,7 @@ def _segment_is_test_command(tokens: list[str]) -> bool:
         if not re.fullmatch(r"python(?:[0-9]+(?:[.][0-9]+)?)?", exe):
             return False
         # A script or -c body can receive arbitrary test-looking arguments.
-        while args and args[0] in {"-B", "-I", "-E", "-s", "-u", "-O"}:
-            args = args[1:]
+        args = _python_args(args)
         if not args:
             return False
         if args[0] == "-m" and len(args) >= 2:
@@ -197,6 +204,24 @@ def is_test_or_check_command(command: str) -> bool:
     return saw_test
 
 
+def is_unittest_only_command(command: str) -> bool:
+    """True when every test/check segment of the command is `python -m unittest`."""
+    checks = [
+        _strip_wrappers(tokens) for tokens, _ in _split_shell_segments(command.strip()) or []
+        if _segment_is_test_command(tokens)
+    ]
+    return bool(checks) and all(
+        os.path.basename(core[0]).lower().startswith("python") and _python_args(core[1:])[:2] == ["-m", "unittest"]
+        for core in checks
+    )
+
+
+def _is_empty_unittest_run(command: str, exit_code: int, output: str) -> bool:
+    """A successful exit that executed nothing is not a test execution. Output is never stored."""
+    counts = _UNITTEST_SUMMARY_RE.findall(output) if exit_code == 0 else []
+    return bool(counts) and not any(int(count) for count in counts) and is_unittest_only_command(command)
+
+
 def worktree_fingerprint(project: Path) -> str:
     """Deterministic digest of tracked/untracked project files; empty string on failure."""
     digest = hashlib.sha256()
@@ -234,7 +259,8 @@ def worktree_fingerprint(project: Path) -> str:
 
 
 def record_observed_shell_result(
-    evidence_path: Path, command: str, exit_code: int, *, project: Path, source: str = "post_tool"
+    evidence_path: Path, command: str, exit_code: int, *, project: Path, source: str = "post_tool",
+    output: str = "",
 ) -> None:
     """Persist observed test command results without letting non-test calls evict them."""
     cmd = command.strip()
@@ -244,7 +270,7 @@ def record_observed_shell_result(
         evidence_path,
         command_truncated=cmd[:500],
         exit_code=int(exit_code),
-        is_test=is_test_or_check_command(cmd),
+        is_test=is_test_or_check_command(cmd) and not _is_empty_unittest_run(cmd, int(exit_code), output),
         project=project,
         source=source,
     )
@@ -276,9 +302,27 @@ def _claude_exit_code(payload: dict[str, Any]) -> int:
     return 0
 
 
-def record_child_exit(evidence: Path, argv: list[str], exit_code: int, *, project: Path, fingerprint: str) -> None:
+def _claude_output(payload: dict[str, Any]) -> str:
+    response = payload.get("tool_response")
+    if isinstance(response, str):
+        return response
+    if not isinstance(response, dict):
+        return ""
+    return "\n".join(text for key in ("stdout", "stderr", "output") if isinstance(text := response.get(key), str))
+
+
+def record_child_exit(
+    evidence: Path, argv: list[str], exit_code: int, *, project: Path, fingerprint: str, output: str = "",
+) -> None:
     """Record the supervisor's result only against the bytes present at launch."""
     if not is_direct_test_argv(argv):
+        return
+    if _is_empty_unittest_run(shlex.join(argv), exit_code, output):
+        # Still mark the observer active, so a claimed pass needs a real execution.
+        _persist_observed_entry(
+            evidence, command_truncated="", exit_code=exit_code, is_test=False,
+            project=project, source="agent_shell_run",
+        )
         return
     _persist_observed_entry(
         evidence, command_truncated=shlex.join(argv)[:500], exit_code=exit_code, is_test=True,
@@ -335,7 +379,9 @@ def record_claude_post_tool(payload: dict[str, Any], *, root: Path, evidence: Pa
                     evidence,
                     command_truncated=reply["command_truncated"],
                     exit_code=reply["exit_code"],
-                    is_test=reply["is_test_command"],
+                    is_test=reply["is_test_command"] and not _is_empty_unittest_run(
+                        str(reply["command"]), reply["exit_code"], _claude_output(payload)
+                    ),
                     project=root,
                     source="claude_post_tool",
                 )
@@ -346,7 +392,8 @@ def record_claude_post_tool(payload: dict[str, Any], *, root: Path, evidence: Pa
     command = tool_input.get("command") if isinstance(tool_input, dict) else None
     if isinstance(command, str) and command.strip():
         record_observed_shell_result(
-            evidence, command, _claude_exit_code(payload), project=root, source="claude_post_tool"
+            evidence, command, _claude_exit_code(payload), project=root, source="claude_post_tool",
+            output=_claude_output(payload),
         )
 
 

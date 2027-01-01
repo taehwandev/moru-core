@@ -1,21 +1,26 @@
 """Bind direct shell test exits to a single runtime and checkout.
 
 Owner: shell test observation. Allowed imports: stdlib, runtime and registry reads,
-observed tests. Forbidden imports: shell status, log parsing, gate mutation.
+observed tests. Forbidden imports: shell status, log storage, gate mutation.
 Callers/tests: agent_shell_run, test_agent_observed_tests.
 Verification: real child exits, stale checkout and foreign run rejection.
 """
 
 from __future__ import annotations
 
+import os
+import shlex
+import threading
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
-from typing import NamedTuple
+from typing import BinaryIO, Callable, NamedTuple
 
 from agent_observed_tests import (
-    is_direct_test_argv, observed_tests_path, record_child_exit, worktree_fingerprint,
+    is_direct_test_argv, is_unittest_only_command, observed_tests_path, record_child_exit, worktree_fingerprint,
 )
+
+_SUMMARY_TAIL_BYTES = 65536
 
 
 class _RunBinding(NamedTuple):
@@ -69,12 +74,37 @@ class ShellTestObservation:
                     return cls(project, binding, fingerprint, tuple(command))
         return None
 
-    def complete(self, exit_code: int) -> None:
+    @property
+    def reads_summary(self) -> bool:
+        return is_unittest_only_command(shlex.join(self.command))
+
+    def forward_stderr(self, pipe: BinaryIO) -> Callable[[], str]:
+        """Relay inherited-stream stderr, keeping only a bounded in-memory tail."""
+        tail = bytearray()
+
+        def relay() -> None:
+            with suppress(OSError, ValueError):
+                while chunk := os.read(pipe.fileno(), 4096):
+                    tail.extend(chunk)
+                    del tail[:-_SUMMARY_TAIL_BYTES]
+                    with suppress(OSError):
+                        os.write(2, chunk)
+
+        thread = threading.Thread(target=relay, daemon=True)
+        thread.start()
+
+        def collected() -> str:
+            thread.join(timeout=2)
+            return bytes(tail).decode("utf-8", "replace")
+
+        return collected
+
+    def complete(self, exit_code: int, output: str = "") -> None:
         # Only the supervisor owns waitpid. Deferred wait and mutable status
         # files have no path to refresh or replay evidence.
         with suppress(OSError, ValueError, RuntimeError):
             if Path.cwd() == self.project and _binding(self.project) == self.binding:
                 record_child_exit(
                     self.binding.evidence, list(self.command), exit_code,
-                    project=self.project, fingerprint=self.fingerprint,
+                    project=self.project, fingerprint=self.fingerprint, output=output,
                 )
