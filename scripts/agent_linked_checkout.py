@@ -81,6 +81,25 @@ def require_owned(root: Path, branch: str) -> None:
         raise ValueError("protected or unverified branch owner")
 
 
+def _pid_alive(pid: object) -> bool:
+    if type(pid) is not int or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except PermissionError:
+        return True
+    except ProcessLookupError:
+        return False
+
+
+def _shell_run_is_active(payload: dict) -> bool:
+    if payload.get("state") not in {"starting", "queued", "running", "waiting", "stopping"}:
+        return False
+    pids = [pid for pid in (payload.get("pid"), payload.get("ownerPid")) if type(pid) is int and pid > 0]
+    return not pids or any(_pid_alive(pid) for pid in pids)
+
+
 def require_quiet(work: Path) -> None:
     """A tracked build can be queued before it has a process or open file."""
     folder = work / ".moru/shell-runs"
@@ -91,8 +110,7 @@ def require_quiet(work: Path) -> None:
             status = child / "status.json"
             if child.is_symlink() or status.is_symlink():
                 raise ValueError("unsafe build state")
-            if status.is_file() and json.loads(status.read_text()).get("state") in {
-                    "starting", "queued", "running", "waiting", "stopping"}:
+            if status.is_file() and _shell_run_is_active(json.loads(status.read_text())):
                 raise ValueError("active build")
     if any(not row.startswith("H ") for row in _git(work, "ls-files", "-v", "-z").split("\0") if row):
         raise ValueError("hidden or unresolved index entries")

@@ -416,6 +416,22 @@ class RetirementTests(unittest.TestCase):
         self.assertFalse(self.git("branch", "-r", "--list", "origin/" + self.branch))
         self.assertIn(self.tip, self.git("ls-remote", "origin", "main"))
 
+    def test_stale_dead_shell_run_does_not_block_retirement_while_live_owner_blocks(self):
+        import os
+        run_dir = self.work / ".moru/shell-runs/dead-run"
+        run_dir.mkdir(parents=True)
+        # Live current PID blocks retirement.
+        (run_dir / "status.json").write_text(json.dumps({"state": "starting", "ownerPid": os.getpid()}))
+        with self.assertRaisesRegex(ValueError, "active build"):
+            self.cleanup(local_only=True)
+        self.assertTrue(self.work.exists())
+        # Dead PID does not block retirement.
+        (run_dir / "status.json").write_text(json.dumps({"state": "starting", "ownerPid": 99999999}))
+        self.git("merge", "--ff-only", self.tip)
+        self.cleanup(local_only=True)
+        self.assertFalse(self.work.exists())
+        self.assertFalse(self.git("branch", "--list", self.branch))
+
     def test_dirty_and_locked_preserve_everything(self):
         self.git("worktree", "lock", str(self.work))
         with self.assertRaises(ValueError):
