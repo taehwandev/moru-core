@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 import tempfile
 import unittest
@@ -16,8 +17,12 @@ from agent_finish_gate_doc_test_validators import (
     TESTS_FAILING_OR_ZERO_EVIDENCE,
     validate_tests,
 )
-from agent_finish_gate_policy import validate_gate_evidence
-from agent_gate_evidence import merge_gate_evidence_from_ledger, record_gate_evidence
+from agent_finish_gate_policy import validate_gate_evidence, validate_gate_records
+from agent_gate_evidence import (
+    merge_gate_evidence_from_ledger,
+    record_gate_evidence,
+    synthesize_gate_evidence,
+)
 from support.native_probe_transport import NativeProbe
 
 # The fields of run 7afa9fe2d2834f94bd48a60a3ffdc254, recorded there as SUCCESS.
@@ -27,39 +32,13 @@ RECORDED = {
               "failures in 13 runs; Python 3.14.5 fails observed_tests, device_mcp, "
               "native_operator_review",
 }
-# Each row is mirrored by the Rust matcher test in finish_test_gate_negation.rs.
-FAILING = (
-    "FAIL: 10170 tests 0 failed",
-    "test/check run: suite; result: FAIL: 0 failed elsewhere",
-    "pytest 12 tests; result=FAILED (see log), 0 errors",
-    "pytest ran 12 tests; FAIL: module b",
-    "unittest 3 tests\nfailed: module_a, module_b",
-    "result: 🐱🔴 FAIL",
-    "pytest result: FAIL 3 suites, 12 tests passed",
-    "result: 실패: 3.14 모듈, 나머지 10 tests 통과",
-    "test/check run: suite; executed=5; passed=5; failed=0; skipped=0; exit_code=0; result: FAIL",
-    "test/check run: suite; executed=5; passed=5; failed=0; skipped=0; exit_code=1; result: ok",
-    "pytest result: 12 tests passed, exit 1",
-    "test/check run: full suite; result: suite FAIL: module B; 12 tests 0 failed",
-    "unittest 12 tests 0 failed; suite FAILED (module B)",
+# Shared with the Rust matcher test in finish_test_gate_verdict.rs.
+ROWS = json.loads(
+    (Path(__file__).parent / "fixtures" / "finish_test_gate_fail_verdict.json")
+    .read_text(encoding="utf-8")
 )
-PASSING = (
-    "test/check run: pytest; result: 12 tests passed",
-    "pytest 12 tests; failed: 0",
-    "pytest 12 tests; failed []",
-    "pytest result: failed: 0, 12 passed",
-    "pytest result: 실패 0건, 12 tests 통과",
-    "pytest 12 tests; 실패: 0",
-    "pytest 12 tests; failures: none",
-    "test/check run: pytest tests/test_fail_closed.py; result: fail-closed cases 12 tests passed",
-    "test/check run: suite; executed=5; passed=5; failed=0; skipped=0; exit_code=0; result: ok",
-    "pytest result: suite failed: 0, 12 tests passed",
-    "pytest result: suite fail-closed cases 12 tests passed",
-    "pytest result: suite failures: none, 12 tests passed",
-    "pytest result: previous suite FAIL: module B; rerun 12 tests passed",
-    "pytest result: rejects 'suite FAIL: module B'; 12 tests passed",
-    "test/check run: pytest tests/test_suite_fail.py; result: 12 tests passed",
-)
+FAILING = tuple(ROWS["failing"])
+PASSING = tuple(ROWS["passing"])
 
 
 class FailingVerdictTest(unittest.TestCase):
@@ -78,6 +57,25 @@ class FailingVerdictTest(unittest.TestCase):
                              validate_gate_evidence({"tests": FAILING[0]}, ["tests"]))
         with patch.object(NativeProbe, "request", return_value={"failures": []}):
             self.assertEqual([TESTS_FAILING_OR_ZERO_EVIDENCE], validate_tests(FAILING[0]))
+
+    def test_inline_failure_contradicting_successful_fields_is_rejected(self):
+        fields = {"executed": 5, "passed": 5, "failed": 0, "skipped": 0, "exit_code": 0}
+        with patch.object(NativeProbe, "request", return_value=None):
+            for text in ("pytest; failed=1", "pytest; exit_code=1"):
+                self.assertEqual([TESTS_FAILING_OR_ZERO_EVIDENCE],
+                                 validate_tests(text, fields=fields), text)
+            self.assertEqual([], validate_tests("pytest 5 tests passed", fields=fields))
+
+    def test_gate_record_refuses_a_prefixed_verdict(self):
+        route = {"command": "feature", "gates": ["tests"]}
+        with patch.object(NativeProbe, "request", return_value=None):
+            for result in ("pytest FAILED: module B; 12 tests 0 failed",
+                           "12 tests 0 failed, suite FAIL"):
+                rendered, _ = synthesize_gate_evidence(
+                    "tests", "", {"check": "suite", "result": result})
+                failures, _, _ = validate_gate_records(
+                    {"tests": rendered}, route, SCRIPTS.parent, SCRIPTS.parent)
+                self.assertEqual([TESTS_FAILING_OR_ZERO_EVIDENCE], failures, result)
 
     def test_recorded_success_row_is_rejected_on_every_revalidation(self):
         route = {"command": "feature", "gates": ["tests"]}

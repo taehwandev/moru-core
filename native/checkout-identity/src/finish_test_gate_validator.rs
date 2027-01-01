@@ -8,6 +8,8 @@
 mod negation;
 #[path = "finish_test_gate_results.rs"]
 mod results;
+#[path = "finish_test_gate_verdict.rs"]
+mod verdict;
 
 use crate::python_text::PythonText;
 use negation::NegationMatcher as M;
@@ -35,7 +37,7 @@ pub(super) fn validate(payload: &Value) -> Option<Value> {
         return None;
     }
     let lowered: Vec<char> = evidence.to_lowercase().chars().collect();
-    if M::has_fail_verdict(&lowered) {
+    if verdict::declares_failure(&lowered) {
         return Some(json!({"failures": [FAILING_ZERO_MSG]}));
     }
     let fields = match obj.get("fields")? {

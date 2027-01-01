@@ -17,6 +17,7 @@ from agent_finish_gate_validators import (
     documentation_decision_has_any,
     has_any,
 )
+from agent_finish_gate_test_verdict import declares_failure
 from support.native_probe_transport import NativeProbe
 
 
@@ -273,24 +274,10 @@ TESTS_FAILING_OR_ZERO_EVIDENCE = (
     "tests evidence reports zero tests run, negated/skipped execution, a nonzero "
     "failure/error count, or a nonzero exit status and cannot satisfy a passing tests gate"
 )
-# A verdict written where the outcome belongs (start, new clause, or `result`)
-# decides the record; counts such as "0 failed" elsewhere cannot overturn it.
-# "failed: 0", "failed []" and "실패: 0" stay counts, not verdicts.
-_TEST_FAIL_VERDICT_RE = re.compile(
-    r"(?:^|[;\n]|\bresult\s*[:=])[\s*_`'\"\[🐱🔴]*"
-    r"(?:suite\s+)?(?:failed|fail|실패)"
-    r"(?=\s*(?:[:(\[\]—–!;,.1-9]|-\s|$))"
-    # A zero that opens "0 failed" belongs to that phrase, not to this label.
-    r"(?!\s*[:(]?\s*(?:0(?!\d)(?!\s+(?:failed|failures?|errors?)\b)|\[\s*\]|none\b|없))"
-)
-
-
 def failing_verdict_failures(evidence: str) -> list[str]:
     """Judged here, ahead of any native reply: an installed binary may predate it."""
 
-    if _TEST_FAIL_VERDICT_RE.search(evidence.lower()):
-        return [TESTS_FAILING_OR_ZERO_EVIDENCE]
-    return []
+    return [TESTS_FAILING_OR_ZERO_EVIDENCE] if declares_failure(evidence) else []
 
 
 def _ratio_verdict(text: str) -> tuple[bool, bool]:
