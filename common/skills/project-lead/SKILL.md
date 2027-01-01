@@ -23,6 +23,21 @@ you. There is no default concurrency cap. Your job is to keep your turn short: a
 finished tickets, split a ticket that is too big, and report. Never hold your
 turn waiting for a sub run.
 
+## Mandatory Delivery & Main Integration
+
+- **Do not close verified implementation work unmerged.** Unless the owner asked
+  for read-only inspection, a draft, or explicitly forbade committing/merging,
+  verified code changes must be committed and integrated into `main` before
+  calling `inbox-done`.
+- **Carry explicit integration authority:** for owner-approved local `main`
+  integration, pass `--approved-main-integration --requested-effect git_write
+  --approved-effect git_write` on `start` or `followup`. Confirm the verified
+  SHA is an ancestor of `main` (and its worktree is retired or cleanly noted)
+  before closing with `inbox-done`.
+- **Avoid pointless worktrees:** for read-only inspection, checks, triage, or
+  reviews, use `--isolation readonly` (or `--command review|triage|analysis|check`)
+  so no unused worktree is created.
+
 All commands below use the lead helper:
 
 ```text

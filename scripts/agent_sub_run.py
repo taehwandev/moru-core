@@ -248,7 +248,7 @@ def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[s
         raise ValueError("model must be a model id such as opus or gpt-6.2-sol")
     target_repo = _validate_target(target)
     inspection = not (command or requested_effect or approved_effect) and task_kind in ("explore", "review")
-    if inspection or requested_effect == "read" or approved_effect == "read" or command in ("review", "triage", "analysis"):
+    if inspection or requested_effect == "read" or approved_effect == "read" or command in ("review", "triage", "analysis", "check"):
         isolation = "readonly"
     elif (isolation != "readonly" and not (approved_path or approved_discard or approved_main_integration)
           and task_kind in (None, "ops") and requested_effect not in ("git_write", "external_write")):
@@ -291,17 +291,16 @@ def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[s
     }
     optional = {"moruProjectId": _id_or_none(environ.get("MORU_PROJECT_ID")),
                 "parentHqRunId": _id_or_none(environ.get("MORU_HQ_ATTEMPT_RUN_ID")),
-                "targetRepo": target_repo,
-                "requestedEffect": req_eff,
-                "approvedEffect": app_eff,
+                "targetRepo": target_repo, "requestedEffect": req_eff, "approvedEffect": app_eff,
                 "approvedMainIntegration": True if approved_main_integration else None,
-                "approvedPath": approved_path,
-                "approvedDiscard": approved_discard,
+                "approvedPath": approved_path, "approvedDiscard": approved_discard,
                 "moruCommand": _id_or_none(command),
                 "taskKind": task_kind, "ownerOverride": owner_override,
                 "model": model, "effort": effort,
                 "allowRawAgents": True if allow_raw_agents else None}
     request.update({key: value for key, value in optional.items() if value})
+    if "approvedMainIntegration" not in request and "git_write" in (req_eff, app_eff):
+        request["approvedMainIntegration"] = False
     if madang_ticket is not None:
         request["madangTicket"] = madang_ticket
     if not request["moruTaskId"]:
@@ -427,6 +426,8 @@ def request_followup(project: Path, run_id: str, prompt: str, *, environ: dict[s
         request["approvedEffect"] = app_eff
     if approved_main_integration:
         request["approvedMainIntegration"] = True
+    elif req_eff == "git_write" or app_eff == "git_write":
+        request["approvedMainIntegration"] = False
     folder = _safe_dir(_hq(project) / "sub-requests")
     from agent_inbox_completion import enqueue
     enqueue(project, folder, request)
@@ -2082,9 +2083,12 @@ def _inbox_deliveries(project, runs, *, accepted: str = ""):
         if approval is not None:
             row.update(_verified_main_delivery(project, approval, status, chain[-1], accepted=accepted))
         elif finished and requests[-1].get("isolation") != "readonly":
-            committed = any(_EFFECT_RANK.get(req.get("approvedEffect"), -1) >= _EFFECT_RANK["git_write"]
-                            for req in requests)
-            row["state"] = "commit-only" if committed else "uncommitted"
+            git_approved = any(_EFFECT_RANK.get(req.get("approvedEffect"), -1) >= _EFFECT_RANK["git_write"]
+                               for req in requests)
+            work_dir = status.get("workDir")
+            tip = status.get("verifiedTip")
+            has_tip = isinstance(tip, str) and bool(re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", tip))
+            row["state"] = "commit-only" if (git_approved and (has_tip or not work_dir)) else "uncommitted"
         else:
             continue
         deliveries.append(row)
