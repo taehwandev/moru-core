@@ -147,16 +147,32 @@ class ShellObservationTests(unittest.TestCase):
     def test_non_execution_foreign_cwd_and_changed_inputs_cannot_promote(self):
         self.shell("echo", "swift test", "exit 0")
         self.shell(sys.executable, "-c", "pass", "-m", "unittest")
-        self.shell(sys.executable, "-B", "-m", "unittest", options=["--project", str(self.project)],
-                   cwd=self.project.parent)
+        # Every run below executes a real test: an empty discovery exits 5 on 3.12+.
+        with tempfile.TemporaryDirectory() as foreign:
+            (Path(foreign) / "test_foreign.py").write_text(self.test.read_text())
+            self.shell(sys.executable, "-B", "-m", "unittest", options=["--project", str(self.project)],
+                       cwd=foreign)
         self.assertFalse(self.path.exists())
-        self.test.write_text("from pathlib import Path\nPath('app.py').write_text('changed')\n")
+        self.test.write_text(
+            "import unittest\nfrom pathlib import Path\nclass Case(unittest.TestCase):\n"
+            "    def test_value(self): Path('app.py').write_text('changed')\n"
+        )
         self.shell(*self.command)
         self.assertFalse(self.path.exists())
         self.payload["agent_run_id"] = "b" * 32
         self.evidence.write_text(json.dumps(self.payload))
         self.shell(*self.command)
         self.assertFalse(self.path.exists())
+
+    def test_empty_run_exit_code_cannot_certify_success(self):
+        from agent_observed_tests import record_child_exit
+
+        # unittest reports "no tests ran" as 5; inject it so 3.9 checks this too.
+        record_child_exit(self.evidence, self.command, 5, project=self.project,
+                          fingerprint=worktree_fingerprint(self.project))
+        self.assertEqual(5, json.loads(self.path.read_text())["entries"][-1]["exit_code"])
+        self.assertIsNone(promote_observed_test_evidence(self.evidence, self.project)[0])
+        self.assertTrue(validate_observed_test_execution(self.evidence, self.project, "1 test passed"))
 
     def test_detached_pending_and_stopped_receipts_never_certify_success(self):
         from agent_shell_run import stop_run, wait_run
@@ -172,8 +188,9 @@ class ShellObservationTests(unittest.TestCase):
 
     def test_run_replaced_before_exit_and_interrupted_child_are_not_success(self):
         self.test.write_text(
-            "import json, pathlib\np = pathlib.Path(" + repr(str(self.evidence)) + ")\n"
-            "p.write_text(json.dumps(dict(json.loads(p.read_text()), agent_run_id='b'*32)))\n"
+            "import json, pathlib, unittest\np = pathlib.Path(" + repr(str(self.evidence)) + ")\n"
+            "class Case(unittest.TestCase):\n    def test_value(self):\n"
+            "        p.write_text(json.dumps(dict(json.loads(p.read_text()), agent_run_id='b'*32)))\n"
         )
         self.shell(*self.command)
         self.assertFalse(self.path.exists())
