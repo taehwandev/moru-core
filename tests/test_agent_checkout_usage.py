@@ -61,6 +61,102 @@ class CheckoutUsageTests(unittest.TestCase):
         finally:
             os.close(fd)
 
+    def _stopped_rebase(self, backend="merge"):
+        """Temporary linked worktree stopped on a real rebase conflict."""
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_EDITOR="true",
+                   GIT_AUTHOR_NAME="f", GIT_AUTHOR_EMAIL="f@example.invalid",
+                   GIT_COMMITTER_NAME="f", GIT_COMMITTER_EMAIL="f@example.invalid")
+        repo = Path(tempfile.mkdtemp(dir=self.root))
+        work = repo / ".moru/worktrees/topic"
+
+        def git(*args, cwd=work, check=True):
+            return subprocess.run(["git", "-C", cwd, *args], env=env, check=check,
+                                  capture_output=True).stdout
+
+        def commit(cwd, text):
+            (cwd / "f").write_text(text)
+            git("add", "f", cwd=cwd)
+            git("commit", "-qm", text, cwd=cwd)
+
+        git("init", "-qb", "main", cwd=repo)
+        commit(repo, "base")
+        git("worktree", "add", "-qb", "topic", str(work), "main", cwd=repo)
+        commit(work, "topic")
+        commit(repo, "main")
+        git("rebase", "--" + backend, "main", check=False)
+        directory = Path(os.fsdecode(git("rev-parse", "--absolute-git-dir")).strip())
+        return work, directory, git
+
+    def _finish(self, work, git):
+        (work / "f").write_text("resolved")
+        git("add", "f")
+        git("rebase", "--continue")
+
+    def test_finished_rebase_residue_is_idle(self):
+        for backend in ("merge", "apply"):
+            with self.subTest(backend=backend):
+                work, directory, git = self._stopped_rebase(backend)
+                self.assertTrue((directory / f"rebase-{backend}").is_dir())
+                self.assertTrue(usage.checkout_busy(work))
+                self._finish(work, git)
+                if backend == "merge":
+                    self.assertTrue((directory / "REBASE_HEAD").is_file())
+                self.assertFalse(usage.checkout_busy(work))
+                git("commit", "-qm", "later (start): x", "--allow-empty")
+                self.assertFalse(usage.checkout_busy(work))
+                with (work / "f").open():
+                    self.assertTrue(usage.checkout_busy(work))
+
+    def test_residue_with_other_or_uncertain_state_stays_busy(self):
+        work, directory, git = self._stopped_rebase()
+        self._finish(work, git)
+        residue = directory / "REBASE_HEAD"
+        original = residue.read_bytes()
+        for name in ("index.lock", "HEAD.lock", "REBASE_HEAD.lock", "MERGE_HEAD", "CHERRY_PICK_HEAD",
+                     "REVERT_HEAD", "MERGE_AUTOSTASH", "BISECT_LOG", "sequencer", "rebase-merge",
+                     "rebase-apply"):
+            with self.subTest(name=name):
+                (directory / name).write_bytes(original)
+                self.assertTrue(usage.checkout_busy(work))
+                (directory / name).unlink()
+        for content in (b"", b"junk\n", b"0" * 40 + b"\n", original * 2):
+            with self.subTest(content=content):
+                residue.write_bytes(content)
+                self.assertTrue(usage.checkout_busy(work))
+        residue.write_bytes(original)
+        other = self.root / "other"
+        os.link(residue, other)
+        self.assertTrue(usage.checkout_busy(work))
+        other.unlink()
+        residue.rename(other)
+        residue.symlink_to(other)
+        self.assertTrue(usage.checkout_busy(work))
+        residue.unlink()
+        other.rename(residue)
+        self.assertFalse(usage.checkout_busy(work))
+        git("checkout", "-q", "--detach")
+        self.assertTrue(usage.checkout_busy(work))
+        git("checkout", "-q", "topic")
+        blob = git("rev-parse", "HEAD:f").decode().strip()
+        subprocess.run(["git", "-C", work, "update-index", "--index-info"], check=True,
+                       input=f"0 {'0' * 40}\tf\n100644 {blob} 2\tf\n".encode())
+        self.assertTrue(usage.checkout_busy(work))
+
+    def test_quit_rebase_residue_stays_busy(self):
+        work, directory, git = self._stopped_rebase()
+        self._finish(work, git)
+        git("reset", "-q", "--hard", "main~1")
+        (work / "f").write_text("again")
+        git("commit", "-qam", "again")
+        git("rebase", "main", check=False)
+        git("rebase", "--quit")
+        git("reset", "-q", "--hard")
+        git("checkout", "-q", "topic")
+        self.assertTrue((directory / "REBASE_HEAD").is_file())
+        self.assertFalse((directory / "rebase-merge").exists())
+        self.assertTrue(usage.checkout_busy(work))
+
     def test_only_explicit_read_only_dir_is_passive(self):
         probe = b"p17\nf9\nar\ntDIR\nn/checkout\n"
         watcher = b"p10849\nf42\nar\ntDIR\nn/checkout/src\n"

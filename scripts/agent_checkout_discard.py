@@ -11,6 +11,7 @@ from pathlib import Path
 
 from agent_checkout_archive import archive_discard, discard_snapshot, verify_discard
 from agent_checkout_judgment import default_integration_ref, protected_branch
+from agent_checkout_usage import git_operation_pending
 from agent_cleanup_path import _git, _idle, validate_path
 from agent_repository_checkouts import hq_checkout_removal_hazard
 from agent_worktree_fingerprint import worktree_fingerprint
@@ -103,8 +104,7 @@ def inspect_target(actor, work, owner):
     require(block in _git(root, "worktree", "list", "--porcelain", "-z").split("\0\0"))
     require(not hq_checkout_removal_hazard(work) and _idle(work))
     gitdir = Path(_git(work, "rev-parse", "--absolute-git-dir"))
-    require(not any((gitdir / name).exists() for name in (
-        "index.lock", "MERGE_HEAD", "REBASE_HEAD", "rebase-merge", "rebase-apply", "CHERRY_PICK_HEAD", "sequencer")))
+    require(not git_operation_pending(work, gitdir))
     require(not _git(work, "ls-files", "-u") and not (work / ".gitmodules").exists())
     require(all(line.startswith("H ") for line in _git(work, "ls-files", "-v", "-z").split("\0") if line))
     ownership(work, owner, head)
