@@ -373,6 +373,13 @@ def request_followup(project: Path, run_id: str, prompt: str, *, environ: dict[s
     if original is None:
         raise ValueError(f"run {run_id} was not started from a sub request in this project")
     selection = _followup_runtime(status, original, runtime, last)
+    gone = original.get("workDir")
+    if (_held_closeout(project, lineage) and isinstance(gone, str) and gone
+            and (status.get("checkoutRetirement") or {}).get("worktreeRemoved") is True and not os.path.lexists(gone)):
+        raise ValueError(f"run {last} is not verified and its worktree was already retired, so it cannot be "
+                         "continued; nothing was queued. Read `status --run-id`, then give only the remaining step to a "
+                         "new run (`start --for <id>`). The earlier run stays unverified until `inbox-revalidate` links "
+                         "a verified successor, and the new run needs its own approval")
     from agent_context_budget import BRIEF_BYTES, bounded_context_with_usage
     if warm_inbox is not None:
         if (runtime is not None or not _id_or_none(warm_inbox) or original.get("inboxId") != warm_inbox
@@ -1449,7 +1456,10 @@ def land_run(project: Path, run_id: str, *, remove: bool = True) -> dict[str, An
     removed = False
     if remove:
         try:
-            removed = _retire_landed_checkout(target_root, work_dir, branch, base, patch, owner=(project, landing["runId"]))
+            lineage, record = _checkout_receipt(project, landing["runId"])
+            if not _recovery_hold(project, lineage, (record or {}).get("inboxId")):
+                removed = _retire_landed_checkout(target_root, work_dir, branch, base, patch,
+                                                  owner=(project, landing["runId"]))
         except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired):
             # Transfer succeeded. A cleanup refusal must never prompt a second apply.
             removed = False
@@ -1688,6 +1698,9 @@ def retire_finished_checkout(project: Path, run_id: str, *, inspect_only: bool =
         from agent_repository_checkouts import hq_checkout_removal_hazard
         if reason := hq_checkout_removal_hazard(work_dir):
             return kept(reason)
+        inbox = record.get("inboxId") or status.get("inboxId")
+        if not inspect_only and (held := _recovery_hold(project, ordered_chain, inbox)):
+            return kept(held)
         if not inspect_only:
             from agent_run_registry import settle_checkout_runs
             attempts = {}
@@ -2001,6 +2014,49 @@ UNFINISHED_CLOSEOUTS = ("not_finished", "unverified")
 OPEN_RUN_STATES = ("starting", "running", "paused", "permission_needed", "decision_needed")
 
 
+def _unverified_closeout(status: dict) -> str | None:
+    """Why a run's record says it is not verified, as Moru Control reads it; any one signal outweighs a `finished`.
+
+    A record with neither signal (legacy) is not called unverified here.
+    """
+    if status.get("closeout") in UNFINISHED_CLOSEOUTS:
+        return status["closeout"]
+    finish = status.get("coreFinish")
+    finish = finish if isinstance(finish, dict) else {}
+    if finish.get("verified") is False:
+        return "core finish not verified"
+    if finish.get("finishStatus") not in (None, "", "completed"):
+        return f"core finish {str(finish['finishStatus'])[:40]}"
+    return None
+
+
+def _held_closeout(project: Path, chain: list[str]) -> str | None:
+    """The chain's unverified delivery that no later verified run resolved; a failed or stopped one resolves nothing.
+
+    Only a `finished` run whose Core finish is verified resolves it; a missing closeout or finish does not.
+    """
+    held = None
+    for run in chain:
+        status = _read(_history_path(project, f"runs/{run}/status.json")) or {}
+        if status.get("state") != "done":
+            continue
+        if _unverified_closeout(status):
+            held = run
+        elif status.get("closeout") == "finished" and (status.get("coreFinish") or {}).get("verified") is True:
+            held = None
+    return held
+
+
+def _recovery_hold(project: Path, chain: list[str], inbox: object) -> str | None:
+    """Why an unverified run's checkout must stay: its request is still open, so a follow-up needs it."""
+    if not isinstance(inbox, str) or not _id_or_none(inbox) or not (held := _held_closeout(project, chain)):
+        return None
+    folder = _hq(project) / "lead-inbox"
+    if not (folder / f"{inbox}.json").is_file() or os.path.lexists(folder / f"{inbox}.done.json"):
+        return None
+    return f"{held} is not verified and request {inbox} is still open; kept for a follow-up"
+
+
 def _require_main_delivery_approval(inbox_id, approved_effect):
     if not inbox_id or _EFFECT_RANK.get(approved_effect, -1) < _EFFECT_RANK["git_write"]:
         raise ValueError("--approved-main-integration requires a linked inbox request and explicit git_write approval")
@@ -2021,7 +2077,7 @@ def _inbox_deliveries(project, runs, *, accepted: str = ""):
             continue
         approval = next((row for row in reversed(requests) if row.get("approvedMainIntegration") is True), None)
         status = status or {}
-        finished = status.get("state") == "done" and status.get("closeout") not in UNFINISHED_CLOSEOUTS
+        finished = status.get("state") == "done" and not _unverified_closeout(status)
         row = {"runId": chain[-1]}
         if approval is not None:
             row.update(_verified_main_delivery(project, approval, status, chain[-1], accepted=accepted))
@@ -2052,7 +2108,7 @@ def _verified_main_delivery(project, approval, status, run_id, *, accepted: str 
     tip = status.get("verifiedTip")
     if (_EFFECT_RANK.get(approval.get("approvedEffect"), -1) >= _EFFECT_RANK["git_write"]
             and status.get("state") == "done" and status.get("closeout") == "finished"
-            and (status.get("coreFinish") or {}).get("verified") is True
+            and (status.get("coreFinish") or {}).get("verified") is True and not _unverified_closeout(status)
             and not status.get("readOnly") and status.get("targetRepo") == str(target)
             and isinstance(tip, str) and re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", tip)):
         resolved = _target_main_ref(target)
@@ -2071,7 +2127,7 @@ def _verified_main_delivery(project, approval, status, run_id, *, accepted: str 
                         "mainRef": ref, "mainSha": main}
     if (accepted and tip is None
             and status.get("state") == "done" and status.get("closeout") == "finished"
-            and not status.get("readOnly")):
+            and not _unverified_closeout(status) and not status.get("readOnly")):
         return {"state": "main-unverified-legacy", "targetRepo": str(target), "accepted": accepted}
     raise ValueError(f"sub run {run_id} has no verified reviewed SHA on target local main; "
                      "complete the approved integration and verify it before closing as done")
@@ -2098,13 +2154,17 @@ def _unfinished_runs(project: Path, runs: dict[str, tuple[list[str], dict[str, A
         if status is None:
             left.append(f"{chain[-1]} (status not published)")
             continue
-        state, closeout = status.get("state"), status.get("closeout")
+        state = status.get("state")
         readonly = next((isolation[link] for link in reversed(chain) if link in isolation), None) == "readonly"
         if state in OPEN_RUN_STATES:
             left.append(f"{chain[-1]} ({state})")
-        elif state == "done" and not readonly and chain != [revalidated]:
-            if closeout in UNFINISHED_CLOSEOUTS or (len(chain) > 1 and not closeout):
-                left.append(f"{chain[-1]} ({closeout or 'closeout not published'})")
+        elif readonly or chain == [revalidated]:
+            continue
+        elif state == "done" and (why := _unverified_closeout(status) or (
+                "closeout not published" if len(chain) > 1 and not status.get("closeout") else None)):
+            left.append(f"{chain[-1]} ({why})")
+        elif held := _held_closeout(project, chain):
+            left.append(f"{held} (not verified; follow-up {chain[-1]} {state})")
     return left
 
 
@@ -2269,6 +2329,8 @@ def _prepare_inbox_done(project: Path, item_id: str, *, summary: str = "", state
                          f"`wait --for {item_id}`, or close it with --state failed")
     from agent_live_verification import LiveVerification
     live_targets = set(LiveVerification.targets(item.get("request")))
+    if not live_targets and LiveVerification.install_requested(item.get("request")):
+        live_targets.add("runtime")
     unfinished = _unfinished_runs(project, runs, live_targets, revalidated=revalidated) if state == "done" else []
     if len(live_targets) > 1:
         live_targets.discard("runtime")

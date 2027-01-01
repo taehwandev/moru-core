@@ -51,6 +51,12 @@ is needed merely to name a persona.
    session with `followup --run <RUN_ID> --brief-file -`.
    A run that ended as `decision_needed` is answered with `followup` or closed
    with `stop`; either ends it as `stopped`, after which `retire` applies.
+   A run is unverified on any one of closeout `not_finished`/`unverified`,
+   `coreFinish.verified` false, or a `finishStatus` other than `completed`.
+   `retire` keeps its checkout while the request is open, and only a later
+   verified `finished` run of the chain resolves it. A request that orders an
+   install closes as done only with an observed live check
+   (`[live-check:runtime]`).
    A chain holds at most 20 runs; past that, start a fresh sub run.
    A run that HQ itself started may also start, follow up and discuss with
    `agy` and `grok` (both run with every tool auto-approved) and may pass

@@ -17,6 +17,10 @@ _REQUEST = re.compile(
 _EXCLUDE = re.compile(
     r"(?:없이|제외|생략|불필요|하지\s*(?:마|말|않)|하지마|금지|필요\s*없|안\s*해도|"
     r"\b(?:skip|without|no|do not|don't|not required)\b)", re.I)
+# A command to install, not a question about it or a mention of an installer.
+_INSTALL = re.compile(
+    r"설치\s*(?:해\s*(?:줘|주|라|달|$)|하세요)|(?:후|하고|[·,+])\s*(?:에\s*)?재설치(?=\s*(?:$|[\"'”’)]))|"
+    r"\b(?:re)?install the (?:app|apk|build)\b", re.I)
 _TARGETS = {"android": r"android|안드로이드|픽셀|pixel|galaxy|갤럭시",
             "ios": r"\bios\b|아이폰|iphone|ipad|아이패드", "desktop": r"macos|데스크[톱탑]|desktop"}
 _UNPROVEN = re.compile(r"(?:미확인|미검증|미완료|불가|실패|잠금|못\s*했|unverified|not verified|"
@@ -68,6 +72,12 @@ class LiveVerification:
                 targets.update({k for k, pattern in _TARGETS.items() if re.search(pattern, clause, re.I)}
                                or {"runtime"})
         return sorted(targets - {"runtime"} if len(targets) > 1 else targets)
+
+    @staticmethod
+    def install_requested(text) -> bool:
+        """An install is delivered only by running it, so closing one needs the observed result."""
+        return isinstance(text, str) and any(_INSTALL.search(clause) and not _EXCLUDE.search(clause)
+                                             for clause in re.split(r"[\n.;!?。]", text))
 
     @classmethod
     def carry(cls, prompt, prior=()):
@@ -154,7 +164,8 @@ class LiveVerification:
             if (len(rows) != 1 or rows[0]["result"] != "passed"
                     or not _observed(rows[0].get("detail", ""))):
                 raise ValueError(f"Live verification pending: require {name} on a verified worker, or --proof-file "
-                                 "with a matching screenshot label and passed check, detail 'action => observed result'.")
+                                 "with a matching screenshot label and passed check, detail 'action => observed result'. "
+                                 f"A worker records it when its brief carries [live-check:{target}].")
             if target in observed and observed[target].partition(":")[2] != rows[0]["detail"]:
                 raise ValueError(f"Live verification pending: {name} conflicts with the observed result")
             if target not in observed:
