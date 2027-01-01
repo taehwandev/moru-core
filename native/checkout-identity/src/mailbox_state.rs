@@ -1,6 +1,7 @@
 //! Read-only quiet-state proof under existing Python-compatible locks.
 use crate::{
-    callback_state::LocalState as State, discovery_fs::DiscoveryFs,
+    callback_state::{LocalLock, LocalState as State},
+    discovery_fs::DiscoveryFs,
     mailbox_status_state::MailboxStatusState,
 };
 use serde_json::Value;
@@ -18,7 +19,7 @@ mod groups;
 pub(crate) struct Mailboxes {
     project: PathBuf,
     reference: PathBuf,
-    locks: Vec<File>,
+    locks: Vec<LocalLock>,
 }
 
 enum Scan {
@@ -244,7 +245,7 @@ impl Mailboxes {
             // Python opens the lock with a+b. Do not turn an access failure
             // into a successful empty answer or create a missing lock here.
             let path = root.join(".mailbox.lock");
-            let held = locks.next()?.metadata().ok()?;
+            let held = locks.next()?.0.metadata().ok()?;
             let current = fs::symlink_metadata(&path).ok()?;
             if held.dev() != current.dev() || held.ino() != current.ino() {
                 return None;

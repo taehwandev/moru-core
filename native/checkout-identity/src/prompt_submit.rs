@@ -4,7 +4,9 @@
 //! callers/tests: MailboxProcess, test_native_prompt_submit;
 //! verification: isolated Python parity, failed interpreter and exact stdin replay.
 use crate::{
-    callback_state::LocalState as State, statusline::Renderer, stop_state::StopState,
+    callback_state::{LocalLock, LocalState as State},
+    statusline::Renderer,
+    stop_state::StopState,
     workflow_query_process::advisory::Advisory,
 };
 use serde_json::Value;
@@ -170,7 +172,7 @@ fn histories(
     session: &str,
     claude: bool,
     followup: bool,
-) -> Option<Vec<fs::File>> {
+) -> Option<Vec<LocalLock>> {
     let roots = prompt_index(state, session)?;
     let runtime = Some(if claude { "claude" } else { "codex" });
     let sub_run = env::var_os("MORU_SUB_RUN_EVIDENCE").map(PathBuf::from);

@@ -4,8 +4,12 @@
 //! callers/tests: agy_hook_process, test_native_adapter_callbacks, test_native_agy_invocation;
 //! verification: exact input epoch, registry replay and existing process mark refresh.
 use crate::{
-    callback_state::LocalState, doc_transcript::DocTranscript, python_json::Value,
-    python_text::PythonText, runtime_identity::RuntimeIdentity, stop_state::StopState,
+    callback_state::{LocalLock, LocalState},
+    doc_transcript::DocTranscript,
+    python_json::Value,
+    python_text::PythonText,
+    runtime_identity::RuntimeIdentity,
+    stop_state::StopState,
 };
 use sha2::{Digest, Sha256};
 use std::{
@@ -82,7 +86,7 @@ fn complete_in(
     Some(())
 }
 
-type Delivery = Option<(Vec<fs::File>, PathBuf)>;
+type Delivery = Option<(Vec<LocalLock>, PathBuf)>;
 
 fn harness_seen(state: &Path, sid: &str) -> Option<()> {
     let value = |key| env::var_os(key).unwrap_or_default().into_string().ok();
