@@ -192,6 +192,52 @@ impl NegationMatcher {
                         && (i == 2 || !Self::is_word(c[i - 3])))
             })
     }
+    /// A verdict at the start, after a new clause, or after `result` decides the
+    /// record. Mirrors `_TEST_FAIL_VERDICT_RE`.
+    pub(super) fn has_fail_verdict(c: &[char]) -> bool {
+        (0..c.len()).any(|i| {
+            ((i == 0 || matches!(c[i - 1], ';' | '\n')) && Self::verdict_at(c, i))
+                || Self::match_word(c, i, "result").is_some_and(|e| {
+                    let p = Self::skip_ws(c, e);
+                    matches!(c.get(p), Some(':' | '=')) && Self::verdict_at(c, p + 1)
+                })
+        })
+    }
+    fn verdict_at(c: &[char], mut p: usize) -> bool {
+        while c.get(p).is_some_and(|&ch| {
+            PythonText::whitespace(ch)
+                || matches!(ch, '*' | '_' | '`' | '\'' | '"' | '[' | '🐱' | '🔴')
+        }) {
+            p += 1;
+        }
+        let Some(end) = Self::match_any_pipe(c, p, "failed|fail|실패", false) else {
+            return false;
+        };
+        let q = Self::skip_ws(c, end);
+        let separated = match c.get(q) {
+            None => true,
+            Some('-') => c.get(q + 1).is_some_and(|&ch| PythonText::whitespace(ch)),
+            Some(&ch) => matches!(
+                ch,
+                ':' | '(' | '[' | ']' | '—' | '–' | '!' | ';' | ',' | '.' | '1'..='9'
+            ),
+        };
+        let mut n = q;
+        if matches!(c.get(n), Some(':' | '(')) {
+            n = Self::skip_ws(c, n + 1);
+        }
+        // A zero that opens "0 failed" belongs to that phrase, not to this label.
+        let after = Self::skip_ws(c, n + 1);
+        let zero = c.get(n) == Some(&'0')
+            && !c.get(n + 1).is_some_and(char::is_ascii_digit)
+            && !(after > n + 1
+                && Self::match_any_pipe(c, after, "failed|failures|failure|errors|error", true)
+                    .is_some());
+        let empty = c.get(n) == Some(&'[') && c.get(Self::skip_ws(c, n + 1)) == Some(&']');
+        let none = Self::match_lit(c, n, "none")
+            .is_some_and(|e| !c.get(e).is_some_and(|&ch| Self::is_word(ch)));
+        separated && !zero && !empty && !none && c.get(n) != Some(&'없')
+    }
     pub(super) fn has_failing_or_zero(c: &[char]) -> bool {
         (0..c.len()).any(|i| {
             Self::match_exit_val(c, i, false)
@@ -301,6 +347,35 @@ impl NegationMatcher {
 #[cfg(test)]
 mod tests {
     use super::NegationMatcher as M;
+
+    #[test]
+    fn declared_verdicts_outrank_zero_counts() {
+        let verdict = |text: &str| M::has_fail_verdict(&text.chars().collect::<Vec<_>>());
+        for line in [
+            "fail: 10170 tests 0 failed",
+            "check; result: fail: 0 failed elsewhere",
+            "result=failed (see log), 0 errors",
+            "12 tests; fail: module b",
+            "3 tests\nfailed: module_a",
+            "result: 🐱🔴 fail",
+            "result: fail 3 suites",
+            "result: 실패: 3.14",
+        ] {
+            assert!(verdict(line), "{line}");
+        }
+        for line in [
+            "result: 12 tests passed",
+            "12 tests; failed: 0",
+            "12 tests; failed []",
+            "result: failed=0",
+            "result: 실패 0건",
+            "12 tests; 실패: 0",
+            "12 tests; failures: none",
+            "result: fail-closed cases passed",
+        ] {
+            assert!(!verdict(line), "{line}");
+        }
+    }
 
     #[test]
     fn python_failure_boundaries() {

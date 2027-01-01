@@ -273,6 +273,24 @@ TESTS_FAILING_OR_ZERO_EVIDENCE = (
     "tests evidence reports zero tests run, negated/skipped execution, a nonzero "
     "failure/error count, or a nonzero exit status and cannot satisfy a passing tests gate"
 )
+# A verdict written where the outcome belongs (start, new clause, or `result`)
+# decides the record; counts such as "0 failed" elsewhere cannot overturn it.
+# "failed: 0", "failed []" and "실패: 0" stay counts, not verdicts.
+_TEST_FAIL_VERDICT_RE = re.compile(
+    r"(?:^|[;\n]|\bresult\s*[:=])[\s*_`'\"\[🐱🔴]*"
+    r"(?:failed|fail|실패)"
+    r"(?=\s*(?:[:(\[\]—–!;,.1-9]|-\s|$))"
+    # A zero that opens "0 failed" belongs to that phrase, not to this label.
+    r"(?!\s*[:(]?\s*(?:0(?!\d)(?!\s+(?:failed|failures?|errors?)\b)|\[\s*\]|none\b|없))"
+)
+
+
+def failing_verdict_failures(evidence: str) -> list[str]:
+    """Judged here, ahead of any native reply: an installed binary may predate it."""
+
+    if _TEST_FAIL_VERDICT_RE.search(evidence.lower()):
+        return [TESTS_FAILING_OR_ZERO_EVIDENCE]
+    return []
 
 
 def _ratio_verdict(text: str) -> tuple[bool, bool]:
@@ -379,6 +397,9 @@ def _native_test_fields(fields):
 
 
 def validate_tests(evidence: str, *, fields: dict[str, object] | None = None) -> list[str]:
+    verdict = failing_verdict_failures(evidence)
+    if verdict:
+        return verdict
     result = NativeProbe.request(
         "--completion-probe",
         "finish-test-gate-validate",

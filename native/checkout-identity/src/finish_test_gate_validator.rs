@@ -34,6 +34,10 @@ pub(super) fn validate(payload: &Value) -> Option<Value> {
     if !evidence.is_ascii() && evidence.chars().any(|c| c.to_lowercase().count() != 1) {
         return None;
     }
+    let lowered: Vec<char> = evidence.to_lowercase().chars().collect();
+    if M::has_fail_verdict(&lowered) {
+        return Some(json!({"failures": [FAILING_ZERO_MSG]}));
+    }
     let fields = match obj.get("fields")? {
         Value::Null => None,
         Value::Object(map) => {

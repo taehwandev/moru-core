@@ -22,7 +22,9 @@ from agent_finish_gate_core_validators import (
     validate_alignment_brief,
     validate_ambiguity,
 )
-from agent_finish_gate_doc_test_validators import _native_test_fields, validate_documentation, validate_tests
+from agent_finish_gate_doc_test_validators import (
+    _native_test_fields, failing_verdict_failures, validate_documentation, validate_tests,
+)
 from agent_finish_gate_cycle_validators import (
     validate_cycle_contract,
 )
@@ -358,11 +360,11 @@ def _validate(
         if REVIEW_READINESS_GATE in required:
             failures.extend(validate_review_readiness_evidence(gate_evidence.get(REVIEW_READINESS_GATE, "")))
     if TEST_GATE in required:
+        test_evidence = gate_evidence.get(TEST_GATE, "")
         failures.extend(
-            tests if tests is not None else validate_tests(
-                gate_evidence.get(TEST_GATE, ""),
-                fields=(gate_fields or {}).get(TEST_GATE),
-            )
+            failing_verdict_failures(test_evidence) or (tests if tests is not None else validate_tests(
+                test_evidence, fields=(gate_fields or {}).get(TEST_GATE),
+            ))
         )
     failures.extend(_remaining_gate_failures(gate_evidence, required, evidence_rows))
     return failures
