@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -255,6 +256,60 @@ class LandCommitTests(unittest.TestCase):
         self.git(self.project, "add", path.name)
         self.assert_refused("fast-forward")
         self.assertEqual(tip, self.git(self.work, "rev-parse", "HEAD").strip())
+
+    def run_recovery(self, tip, **overrides):
+        """Run the recovery helper as a process, with only the named Git overrides set."""
+        env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+        env.update(overrides)
+        script = Path(__file__).resolve().parents[1] / "scripts" / "agent_integrate_ff.py"
+        return subprocess.run([sys.executable, str(script), str(self.project), tip], cwd=self.work, env=env,
+                              capture_output=True, text=True, timeout=60)
+
+    def executable(self, path, body):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"#!/bin/sh\n{body}\n")
+        path.chmod(0o755)
+        return path
+
+    def test_an_inherited_git_editor_neither_blocks_recovery_nor_reaches_git(self):
+        _, _, tip = self.duplicate_first_commit()
+        marker, seen = self.project / ".moru" / "editor-ran", self.project / ".moru" / "hook-env"
+        editor = self.executable(self.project / ".moru" / "editor.sh", f"touch '{marker}'")
+        # Runs inside the ref transaction's Git and records what that process inherited.
+        self.executable(self.project / ".git/hooks/reference-transaction",
+                        f"echo \"${{GIT_EDITOR-absent}}\" >> '{seen}'")
+        done = self.run_recovery(tip, GIT_EDITOR=str(editor))
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertEqual((tip + "\n", ""), self.state())
+        self.assertFalse(marker.exists())
+        self.assertEqual({"absent"}, set(seen.read_text().splitlines()))
+
+    def test_other_git_overrides_still_refuse_recovery_and_change_nothing(self):
+        _, _, tip = self.duplicate_first_commit()
+        admin = self.project / ".git"
+        marker = self.project / ".moru" / "diff-ran"
+        differ = self.executable(self.project / ".moru" / "diff.sh", f"touch '{marker}'")
+        overrides = [{"GIT_DIR": str(admin)}, {"GIT_WORK_TREE": str(self.project)},
+                     {"GIT_INDEX_FILE": str(admin / "index")}, {"GIT_CONFIG_COUNT": "0"},
+                     {"GIT_EXTERNAL_DIFF": str(differ)}, {"GIT_OBJECT_DIRECTORY": str(admin / "objects")},
+                     {"GIT_ALTERNATE_OBJECT_DIRECTORIES": str(self.project / ".moru" / "elsewhere")},
+                     {"GIT_EDITOR": "true", "GIT_DIR": str(admin)}]
+
+        def snapshot():
+            files = {path.relative_to(self.project): (path.stat().st_mode, path.read_bytes())
+                     for path in self.project.rglob("*")
+                     if path.is_file() and not {".git", ".moru"} & set(path.relative_to(self.project).parts)}
+            return self.git(self.project, "rev-parse", "HEAD"), (admin / "index").read_bytes(), files
+
+        before = snapshot()
+        for extra in overrides:
+            with self.subTest(names=sorted(extra)):
+                done = self.run_recovery(tip, **extra)
+                self.assertEqual(1, done.returncode, done.stdout)
+                self.assertRegex(done.stderr, "Git (environment overrides|redirection variables)")
+                self.assertEqual(before, snapshot())
+        self.assertFalse(marker.exists())
+        self.assertEqual("", self.git(self.project, "for-each-ref", "refs/moru/integration-recovery"))
 
     def test_overlapping_pending_changes_cannot_be_committed_into_a_diverged_target(self):
         self.git(self.project, "commit", "--allow-empty", "-qm", "owner")

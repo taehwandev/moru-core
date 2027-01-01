@@ -22,6 +22,17 @@ from uuid import uuid4
 FULL_SHA = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 
 
+@contextmanager
+def without_git_editor():
+    """Recovery never edits text, so no child Git or hook inherits the caller's editor."""
+    editor = os.environ.pop("GIT_EDITOR", None)
+    try:
+        yield
+    finally:
+        if editor is not None:
+            os.environ["GIT_EDITOR"] = editor
+
+
 def git(root, *args, index=None, data=None):
     env = {**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_NO_REPLACE_OBJECTS": "1"}
     if index is not None:
@@ -151,6 +162,7 @@ def prepared_ref(root, before, tip):
                     process.kill()
 
 
+@without_git_editor()
 def integrate(root: Path, tip: str) -> str:
     """Compare a checkout to the first commit before applying its successors."""
     branch, before = destination(root)
@@ -270,6 +282,7 @@ def restore_known_files(root, first, original, final, algo, index):
         git(root, "read-tree", "--no-sparse-checkout", "-m", "-u", observed, first, index=index)
 
 
+@without_git_editor()
 def main():
     from agent_linked_checkout import registered_task, require_quiet
 
