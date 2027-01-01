@@ -1336,6 +1336,7 @@
     "scripts/agent_finish_gate_policy.py",
     "scripts/agent_finish_gate_skip_policy.py",
     "scripts/agent_finish_gate_surface_validators.py",
+    "scripts/agent_finish_gate_test_verdict.py",
     "scripts/agent_finish_gate_validators.py",
     "scripts/agent_finish_retrospective_default.py",
     "scripts/agent_gate_evidence.py",
