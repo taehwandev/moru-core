@@ -32,7 +32,13 @@ BUNDLES = {
     ),
     "agent-runtime-integration": (
         "docs/skills/agent-runtime-integration",
-        ("runtime-setup.md", "runtime-hook-install.md", "runtime-write-isolation.md"),
+        (
+            "current-guidance.md",
+            "runtime-notes.md",
+            "runtime-setup.md",
+            "runtime-hook-install.md",
+            "runtime-write-isolation.md",
+        ),
     ),
 }
 
@@ -89,6 +95,8 @@ class BundleContentPreservationTests(unittest.TestCase):
             "Resemblance is where this goes wrong, because two products configuring the same",
             "The gauge fills to what remains, so it empties as the budget does.",
             "For a repository that requires linked worktrees, isolation governs writes, not",
+            "Use one local execution capsule as the reusable parent-to-worker handoff for",
+            "Do not open binary assets",
         ),
     }
 
@@ -155,7 +163,7 @@ class GuardRemovalTests(unittest.TestCase):
         oversized = sorted(
             str(path.relative_to(ROOT))
             for path in ROOT.rglob("*/references/*.md")
-            if ".moru" not in path.parts
+            if ".moru" not in path.relative_to(ROOT).parts
             and path.stat().st_size > self.FORMER_GUARD_BYTES
         )
 

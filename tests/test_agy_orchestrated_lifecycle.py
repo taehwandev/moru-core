@@ -451,7 +451,7 @@ class AgyBinaryReadGuardAndGuidanceTests(unittest.TestCase):
     def test_agy_binary_read_rule_lives_in_docs_and_the_hook_not_the_bridge(self) -> None:
         # The PreToolUse guard enforces the rule; the always-loaded bridge stays within its budget.
         agy_block = runtime_bridge.runtime_bridge_block(ROOT, "Antigravity", "AGENTS.md")
-        docs = (ROOT / "docs/skills/agent-runtime-integration/references/current-guidance.md").read_text(
+        docs = (ROOT / "docs/skills/agent-runtime-integration/references/runtime-notes.md").read_text(
             encoding="utf-8"
         )
 

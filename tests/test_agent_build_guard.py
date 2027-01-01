@@ -173,9 +173,9 @@ class BuildGuardTests(unittest.TestCase):
         import agent_shell_run as runner
         from argparse import Namespace
         command = shlex.split(self.retry(INCIDENT))
-        args = Namespace(command=command[command.index("--") + 1:])
         with tempfile.TemporaryDirectory() as home, patch.object(runner, "admission") as queue, \
                 patch.object(runner, "_launch") as launch, patch.object(runner.memory, "limit_bytes") as limit:
+            args = Namespace(command=command[command.index("--") + 1:], project=Path(home))
             queue.return_value.__enter__.return_value = None
             runner.execute(args, Path(home, "status.json"), None)
             limit.assert_called_once_with(test=True)

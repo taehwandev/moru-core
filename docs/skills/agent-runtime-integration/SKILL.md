@@ -15,6 +15,8 @@ Use when routed to `docs/skills/agent-runtime-integration/SKILL.md` or when work
 ## Read
 
 - `references/current-guidance.md` for the execution contract a wired runtime follows.
+- `references/runtime-notes.md` for per-runtime behaviour, review reuse across
+  shared-library updates, and command effects and user authority.
 - `references/runtime-setup.md` for installing or wiring a runtime into a repository.
 - `references/runtime-hook-install.md` for what runtime setup installs per runtime:
   hooks, agent roles, permission profile, launcher, mailbox, status lines, and bridge blocks.
@@ -30,7 +32,9 @@ Use when routed to `docs/skills/agent-runtime-integration/SKILL.md` or when work
 2. Open `references/current-guidance.md` only when the task actually touches this area,
    and `references/runtime-setup.md` when it installs or wires a runtime; open
    `references/runtime-hook-install.md` or `references/runtime-write-isolation.md`
-   only when the task touches those installed surfaces.
+   only when the task touches those installed surfaces. Open
+   `references/runtime-notes.md` only for one runtime's behaviour, review reuse or
+   command classification.
 3. Follow the reference's decision rules, stop conditions, and verification requirements before editing, reviewing, or reporting completion.
 
 ## Do Not
@@ -42,7 +46,8 @@ Use when routed to `docs/skills/agent-runtime-integration/SKILL.md` or when work
 
 - If route wiring changes, confirm the route loads this `SKILL.md` entrypoint.
 - If detailed guidance changes, validate links and frontmatter for
-  `references/current-guidance.md`, `references/runtime-setup.md`,
+  `references/current-guidance.md`, `references/runtime-notes.md`,
+  `references/runtime-setup.md`,
   `references/runtime-hook-install.md`, `references/runtime-write-isolation.md`,
   and `references/organization-guides.md`.
 
