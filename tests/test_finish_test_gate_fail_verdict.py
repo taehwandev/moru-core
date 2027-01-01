@@ -40,6 +40,8 @@ FAILING = (
     "test/check run: suite; executed=5; passed=5; failed=0; skipped=0; exit_code=0; result: FAIL",
     "test/check run: suite; executed=5; passed=5; failed=0; skipped=0; exit_code=1; result: ok",
     "pytest result: 12 tests passed, exit 1",
+    "test/check run: full suite; result: suite FAIL: module B; 12 tests 0 failed",
+    "unittest 12 tests 0 failed; suite FAILED (module B)",
 )
 PASSING = (
     "test/check run: pytest; result: 12 tests passed",
@@ -51,6 +53,12 @@ PASSING = (
     "pytest 12 tests; failures: none",
     "test/check run: pytest tests/test_fail_closed.py; result: fail-closed cases 12 tests passed",
     "test/check run: suite; executed=5; passed=5; failed=0; skipped=0; exit_code=0; result: ok",
+    "pytest result: suite failed: 0, 12 tests passed",
+    "pytest result: suite fail-closed cases 12 tests passed",
+    "pytest result: suite failures: none, 12 tests passed",
+    "pytest result: previous suite FAIL: module B; rerun 12 tests passed",
+    "pytest result: rejects 'suite FAIL: module B'; 12 tests passed",
+    "test/check run: pytest tests/test_suite_fail.py; result: 12 tests passed",
 )
 
 

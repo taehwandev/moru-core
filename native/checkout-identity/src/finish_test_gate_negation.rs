@@ -210,6 +210,12 @@ impl NegationMatcher {
         }) {
             p += 1;
         }
+        // Only a bare "suite" subject: free words would admit "previous suite FAIL".
+        if let Some(e) = Self::match_lit(c, p, "suite") {
+            if c.get(e).is_some_and(|&ch| PythonText::whitespace(ch)) {
+                p = Self::skip_ws(c, e);
+            }
+        }
         let Some(end) = Self::match_any_pipe(c, p, "failed|fail|실패", false) else {
             return false;
         };
@@ -360,6 +366,8 @@ mod tests {
             "result: 🐱🔴 fail",
             "result: fail 3 suites",
             "result: 실패: 3.14",
+            "result: suite fail: module b; 12 tests 0 failed",
+            "12 tests 0 failed; suite failed (module b)",
         ] {
             assert!(verdict(line), "{line}");
         }
@@ -372,6 +380,12 @@ mod tests {
             "12 tests; 실패: 0",
             "12 tests; failures: none",
             "result: fail-closed cases passed",
+            "result: suite failed: 0",
+            "result: suite fail-closed cases passed",
+            "result: suite failures: none",
+            "result: previous suite fail: module b; rerun 12 tests passed",
+            "result: rejects 'suite fail: module b'; 12 tests passed",
+            "test/check run: tests/test_suite_fail.py; result: 12 tests passed",
         ] {
             assert!(!verdict(line), "{line}");
         }
