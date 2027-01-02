@@ -42,6 +42,8 @@ _QUOTED_LITERALS = re.compile(r"[~*?\[\]{}!()\r\n]")
 _RUNTIMES = frozenset({"claude", "codex", "agy", "grok"})
 _EFFECTS = frozenset({"read", "local_write", "git_write", "external_write", "destructive"})
 _EFFECT_CHOICES = {"--requested-effect": _EFFECTS, "--approved-effect": _EFFECTS}
+_REQ_META_OPTIONS = frozenset({"--requirement-order", "--label", "--depends-on"})
+_SECRET_LABEL = re.compile(r"(?:TOKEN|SECRET|API_KEY|PASSWORD|PRIVATE_KEY)\s*=", re.IGNORECASE)
 # action: (flags, valued options, the option that may read stdin). `--allow-raw-agents` is deliberately absent.
 # `start --target` only writes a request in the leader's own HQ folder: Moru Control decides whether the repository is in
 # scope, and the sub run gets its own worktree, preflight and effect approval there.
@@ -50,12 +52,13 @@ _CONTROL_ACTIONS: dict[str, tuple[frozenset[str], frozenset[str], str | None]] =
     "start": (
         frozenset({"--terminal", "--madang-ticket", "--no-madang-ticket", "--approved-main-integration"}),
         frozenset({"--runtime", "--isolation", "--brief-file", "--budget", "--wait", "--for", "--command",
-                   "--model", "--effort", "--target", "--task-kind", *_EFFECT_CHOICES}),
+                   "--model", "--effort", "--target", "--task-kind", *_REQ_META_OPTIONS, *_EFFECT_CHOICES}),
         "--brief-file",
     ),
     "followup": (
         frozenset({"--approved-main-integration"}),
-        frozenset({"--run", "--run-id", "--runtime", "--brief-file", "--budget", "--wait", *_EFFECT_CHOICES}),
+        frozenset({"--run", "--run-id", "--runtime", "--brief-file", "--budget", "--wait",
+                   *_REQ_META_OPTIONS, *_EFFECT_CHOICES}),
         "--brief-file",
     ),
     "delegate": (
@@ -126,6 +129,52 @@ def _cleanup_start(args: list[str]) -> bool:
     )
 
 
+def _valid_meta_value(option: str, value: str) -> bool:
+    if not value or value.startswith("-"):
+        return False
+    if option == "--requirement-order":
+        return re.fullmatch(r"[1-9][0-9]?", value) is not None
+    if option == "--depends-on":
+        return re.fullmatch(r"hqrun-[A-Za-z0-9-]{1,64}", value) is not None
+    if option == "--label":
+        cleaned = " ".join(value.split())
+        return "\x00" not in value and 1 <= len(cleaned) <= 100 and _SECRET_LABEL.search(cleaned) is None
+    return False
+
+
+def _valid_control_meta(action: str, checked: list[str], flags: frozenset[str]) -> bool:
+    if action not in {"start", "followup"}:
+        return True
+    seen: dict[str, str] = {}
+    inbox: str | None = None
+    run_target: str | None = None
+    index = 0
+    while index < len(checked):
+        token = checked[index]
+        index += 1
+        if token in flags:
+            continue
+        option, equals, value = token.partition("=")
+        if not equals:
+            if index >= len(checked):
+                return False
+            value = checked[index]
+            index += 1
+        if option == "--for":
+            inbox = value
+        elif option in {"--run", "--run-id"}:
+            run_target = value
+        elif option in _REQ_META_OPTIONS:
+            if option in seen or not _valid_meta_value(option, value):
+                return False
+            seen[option] = value
+    if action == "start" and seen and not (inbox and re.fullmatch(r"leadreq-[A-Za-z0-9-]{1,64}", inbox)):
+        return False
+    if action == "followup" and run_target and seen.get("--depends-on") == run_target:
+        return False
+    return True
+
+
 def _control_effect(action: str, args: list[str], *, fed: bool) -> str | None:
     if any(arg.partition("=")[0] in {"--approved-discard", "--approved-path"} for arg in args):
         return HQ_LEAD_CONTROL if action == "start" and fed and _cleanup_start(args) else None
@@ -152,7 +201,7 @@ def _control_effect(action: str, args: list[str], *, fed: bool) -> str | None:
     choices = {"--runtime": _RUNTIMES, "--isolation": frozenset({"worktree", "readonly", "shared"}),
                "--task-kind": frozenset({"ops", "explore", "review"}),
                "--effort": frozenset({"low", "medium", "high", "xhigh"}), **_EFFECT_CHOICES}
-    if allowlisted_cli_args(checked, flags=flags, valued=valued, choices=choices):
+    if allowlisted_cli_args(checked, flags=flags, valued=valued, choices=choices) and _valid_control_meta(action, checked, flags):
         return HQ_LEAD_CONTROL
     return None
 
@@ -237,8 +286,11 @@ def unproven_worktree_retirement(tokens: list[str]) -> str:
 
 
 def _goal_effect(action: str, args: list[str]) -> str | None:
-    item = mode = None
-    roots = set()
+    item = mode = current_root = None
+    roots: set[str] = set()
+    leading: dict[str, str] = {}
+    had_leading = False
+    per_root: dict[str, dict[str, str]] = {}
     tokens = iter(args)
     for token in tokens:
         if action == "inbox-goals" and token in ("--complete", "--more-planned") and not mode:
@@ -251,13 +303,29 @@ def _goal_effect(action: str, args: list[str]) -> str | None:
             item = value
         elif (action == "inbox-goals" and option == "--root" and value not in roots
               and re.fullmatch(r"hqrun-[A-Za-z0-9-]{1,64}", value)):
+            if had_leading and len(roots) >= 1:
+                return None
             roots.add(value)
+            current_root = value
+            per_root[value] = dict(leading) if len(roots) == 1 else {}
+            leading.clear()
+        elif action == "inbox-goals" and option in _REQ_META_OPTIONS and _valid_meta_value(option, value):
+            target = leading if current_root is None else per_root[current_root]
+            if option in target:
+                return None
+            target[option] = value
+            if current_root is None:
+                had_leading = True
         else:
             return None
     if not item:
         return None
     if action == "inbox-eligibility":
         return "read_only"
+    if had_leading and len(roots) != 1:
+        return None
+    if any(meta.get("--depends-on") == root for root, meta in per_root.items()):
+        return None
     return HQ_LEAD_CONTROL if mode == "--more-planned" or (mode == "--complete" and roots) else None
 
 

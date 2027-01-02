@@ -212,6 +212,26 @@ def _validate_request_effects(
     return requested_effect, approved_effect
 
 
+def _resolve_start_isolation(
+    isolation: str, command: str | None, requested_effect: str | None, approved_effect: str | None,
+    task_kind: str | None, approved_path: str | None, approved_discard: list[str] | None,
+    approved_main_integration: bool,
+) -> tuple[str, str | None]:
+    inspection = not (command or requested_effect or approved_effect) and task_kind in ("explore", "review")
+    if inspection or requested_effect == "read" or approved_effect == "read" or command in ("review", "triage", "analysis", "check"):
+        return "readonly", command
+    if (isolation != "readonly" and not (approved_path or approved_discard or approved_main_integration)
+            and task_kind in (None, "ops") and requested_effect not in ("git_write", "external_write")):
+        # Match preflight's implicit cleanup route. Effects describe authority, not source edits.
+        if not command and requested_effect == "destructive":
+            command = "cleanup"
+        elif not command and task_kind == "ops":
+            command = "test"
+        if command in ("cleanup", "test"):
+            return "shared", command
+    return isolation, command
+
+
 def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[str, str] | None = None,
                     wait_seconds: float = 10.0, poll: float = 0.2, isolation: str = "worktree",
                     inbox_id: str | None = None, terminal: bool = False,
@@ -221,7 +241,9 @@ def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[s
                     madang_ticket: bool | None = None, usage_budget: int | dict | None = None,
                     task_kind: str | None = None, owner_override: bool = False,
                     emit: Any = None, approved_main_integration: bool = False,
-                    approved_discard: list[str] | None = None, replaces: str | None = None) -> dict[str, Any]:
+                    approved_discard: list[str] | None = None, replaces: str | None = None,
+                    requirement_order: int | None = None, label: str | None = None,
+                    depends_on: str | None = None) -> dict[str, Any]:
     """Write one sub request and wait briefly for Moru Control to accept it. `emit` takes the checked request
     instead of writing it (a delegation that starts at once carries it).
 
@@ -247,18 +269,10 @@ def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[s
     if model is not None and not MODEL_ID.fullmatch(model):
         raise ValueError("model must be a model id such as opus or gpt-6.2-sol")
     target_repo = _validate_target(target)
-    inspection = not (command or requested_effect or approved_effect) and task_kind in ("explore", "review")
-    if inspection or requested_effect == "read" or approved_effect == "read" or command in ("review", "triage", "analysis", "check"):
-        isolation = "readonly"
-    elif (isolation != "readonly" and not (approved_path or approved_discard or approved_main_integration)
-          and task_kind in (None, "ops") and requested_effect not in ("git_write", "external_write")):
-        # Match preflight's implicit cleanup route. Effects describe authority, not source edits.
-        if not command and requested_effect == "destructive":
-            command = "cleanup"
-        elif not command and task_kind == "ops":
-            command = "test"
-        if command in ("cleanup", "test"):
-            isolation = "shared"
+    isolation, command = _resolve_start_isolation(
+        isolation, command, requested_effect, approved_effect, task_kind,
+        approved_path, approved_discard, approved_main_integration,
+    )
     req_eff, app_eff = _validate_request_effects(isolation, requested_effect, approved_effect)
     if approved_main_integration:
         _require_main_delivery_approval(inbox_id, app_eff)
@@ -309,6 +323,9 @@ def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[s
         if not _id_or_none(inbox_id):
             raise ValueError("invalid inbox id")
         request["inboxId"] = inbox_id
+    import agent_goal_requirements as reqs
+    reqs.attach_request_meta(request, inbox_id, requirement_order=requirement_order,
+                             label=label, depends_on=depends_on, emit=emit)
     if replaces is not None and (emit or owner_override):
         raise ValueError("--replaces requires a fresh start without owner override")
     if emit:
@@ -346,7 +363,8 @@ def request_followup(project: Path, run_id: str, prompt: str, *, environ: dict[s
                      wait_seconds: float = 10.0, poll: float = 0.2, requested_effect: str | None = None,
                      approved_effect: str | None = None, usage_budget: dict | None = None,
                      runtime: str | None = None, approved_main_integration: bool = False,
-                     warm_inbox: str | None = None) -> dict[str, Any]:
+                     warm_inbox: str | None = None, requirement_order: int | None = None,
+                     label: str | None = None, depends_on: str | None = None) -> dict[str, Any]:
     """Continue one chain. An explicit runtime requests a fresh worker in the same worktree."""
     environ = dict(os.environ) if environ is None else environ
     if not prompt or len(prompt) > MAX_PROMPT_CHARS or prompt.isspace():
@@ -367,8 +385,9 @@ def request_followup(project: Path, run_id: str, prompt: str, *, environ: dict[s
         raise ValueError(f"run {last}'s chain already has {MAX_CHAIN} runs; start a fresh sub run "
                          "(`start --for ...`) and say why")
     paths = _processed_requests(_hq(project) / "sub-requests")
-    records = [r for r in map(_read, paths) if r and r.get("runId") in lineage]
-    original = min(records, key=lambda r: lineage.index(r["runId"]), default=None)
+    records = sorted((r for r in map(_read, paths) if r and r.get("runId") in lineage),
+                     key=lambda r: lineage.index(r["runId"]))
+    original = records[0] if records else None
     if original is None:
         raise ValueError(f"run {run_id} was not started from a sub request in this project")
     selection = _followup_runtime(status, original, runtime, last)
@@ -420,6 +439,11 @@ def request_followup(project: Path, run_id: str, prompt: str, *, environ: dict[s
         request["targetRepo"] = original["targetRepo"]
     if _id_or_none(original.get("inboxId")):
         request["inboxId"] = original["inboxId"]
+    import agent_goal_requirements as reqs
+    explicit_meta = reqs.normalize_request_meta(request.get("inboxId"), requirement_order=requirement_order,
+                                                label=label, depends_on=depends_on)
+    request.update(explicit_meta)
+    reqs.merge_inherited_meta(request, records)
     if req_eff is not None:
         request["requestedEffect"] = req_eff
     if app_eff is not None:
@@ -430,7 +454,7 @@ def request_followup(project: Path, run_id: str, prompt: str, *, environ: dict[s
         request["approvedMainIntegration"] = False
     folder = _safe_dir(_hq(project) / "sub-requests")
     from agent_inbox_completion import enqueue
-    enqueue(project, folder, request)
+    enqueue(project, folder, request, current_root=lineage[0])
     deadline = time.monotonic() + wait_seconds
     while time.monotonic() < deadline:
         done = _read(folder / f"{req_id}.processed.json")
@@ -2272,6 +2296,16 @@ def mark_inbox_done(project: Path, item_id: str, *, summary: str = "", state: st
             **{k: record[k] for k in ("checkouts", "deliveries", "delegation", "direct") if k in record}}
 
 
+def _done_deliveries(project: Path, item_id: str, runs: dict[str, tuple[list[str], dict[str, Any] | None]],
+                     *, state: str, accepted: str) -> list[dict[str, Any]]:
+    if state != "done":
+        return []
+    deliveries = _inbox_deliveries(project, runs, accepted=accepted)
+    import agent_goal_requirements as reqs
+    reqs.verify_inbox_dependencies(project, item_id, runs, accepted=accepted)
+    return deliveries
+
+
 def _prepare_inbox_done(project: Path, item_id: str, *, summary: str = "", state: str = "done",
                     revalidated: str | None = None,
                     handed_to: tuple[str, ...] = (), direct: str | None = None,
@@ -2347,7 +2381,7 @@ def _prepare_inbox_done(project: Path, item_id: str, *, summary: str = "", state
                              "with --accept-unfinished")
         if accepted:
             summary = f"Final failure: {accepted}\n\n{summary}"
-    deliveries = _inbox_deliveries(project, runs, accepted=accepted) if state == "done" else []
+    deliveries = _done_deliveries(project, item_id, runs, state=state, accepted=accepted)
     if unfinished and not accepted:
         raise ValueError(f"sub runs of this request have not delivered yet: {', '.join(unfinished)}; send the remaining "
                          f"step with `followup --run <run>` (add --requested-effect/--approved-effect when the owner "
@@ -2488,6 +2522,12 @@ def _add_start_parser(sub, parse_usage_budget) -> None:
     start.add_argument("--wait", type=float, metavar="SECONDS",
                        help="acceptance timeout; with --terminal, an explicit timeout also covers completion")
     start.add_argument("--for", dest="inbox_id", help="the lead inbox request this sub run works on")
+    start.add_argument("--requirement-order", type=int, metavar="N",
+                       help="optional 1-based requirement number from the original request (with --for)")
+    start.add_argument("--label", metavar="TEXT",
+                       help="optional short human-readable title for this requirement goal (with --for)")
+    start.add_argument("--depends-on", metavar="RUN",
+                       help="optional same-leadreq predecessor run that must be verified done before queueing")
     start.add_argument("--madang-ticket", action=argparse.BooleanOptionalAction, default=None,
                        help="override automatic Madang ticket creation for the first run")
     start.add_argument("--target", type=Path, help="execution target repo path when distinct from --project")
@@ -2570,6 +2610,12 @@ def _build_parser() -> argparse.ArgumentParser:
     follow.add_argument("--approved-effect", choices=EFFECTS, help="explicitly approved effect for this follow-up only")
     follow.add_argument("--approved-main-integration", action="store_true",
                         help="record explicit owner approval and require a verified SHA on main at inbox-done")
+    follow.add_argument("--requirement-order", type=int, metavar="N",
+                        help="optional 1-based requirement number to record or update on this chain")
+    follow.add_argument("--label", metavar="TEXT",
+                        help="optional short human-readable title to record or update on this chain")
+    follow.add_argument("--depends-on", metavar="RUN",
+                        help="optional same-leadreq predecessor run that must be verified done before queueing")
     status = sub.add_parser("status", help="state of a sub run or request, including stalled queue reasons",
                             description="For a pending request, show its wait reason. System stalls default to "
                                         "3 minutes (MORU_HQ_SUB_RUN_STALL_MINUTES overrides the threshold).")
@@ -2774,7 +2820,9 @@ def main(argv: list[str] | None = None) -> int:
                                           approved_main_integration=args.approved_main_integration,
                                           command=args.moru_command, allow_raw_agents=args.allow_raw_agents,
                                           task_kind=args.task_kind, owner_override=args.owner_override,
-                                          model=args.model, effort=args.effort, madang_ticket=args.madang_ticket, usage_budget=args.budget)
+                                          model=args.model, effort=args.effort, madang_ticket=args.madang_ticket,
+                                          usage_budget=args.budget, requirement_order=args.requirement_order,
+                                          label=args.label, depends_on=args.depends_on)
             if args.terminal and args.wait is not None and result.get("runId"):
                 result.update(wait_run(project, result["runId"], timeout=deadline - time.monotonic(),
                                        pending_status=True))
@@ -2793,7 +2841,9 @@ def main(argv: list[str] | None = None) -> int:
             result = request_followup(project, args.run_id, brief, wait_seconds=max(0.0, args.wait),
                                       requested_effect=args.requested_effect, approved_effect=args.approved_effect,
                                       approved_main_integration=args.approved_main_integration,
-                                      usage_budget=args.budget, runtime=args.runtime, warm_inbox=args.warm_inbox)
+                                      usage_budget=args.budget, runtime=args.runtime, warm_inbox=args.warm_inbox,
+                                      requirement_order=args.requirement_order, label=args.label,
+                                      depends_on=args.depends_on)
         elif args.action == "unstick":
             from agent_sub_run_recovery import unstick_request, unstick_run
 

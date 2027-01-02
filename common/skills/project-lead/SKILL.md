@@ -232,9 +232,17 @@ collect evidence first, run split read-only analysis on different models, run a
 third-model cross-review, implement with disjoint file ownership, integrate and
 verify, then re-measure.
 
-- **Splitting a big ticket.** Start one more sub run per independent part with
-  `start --for <REQUEST_ID>`; they share the project's slots and wait in order.
-  A sub run never starts sub runs of its own.
+- **Splitting a big ticket & sequential requirements.** Start one more sub run
+  per independent part with `start --for <REQUEST_ID>`; they share the project's
+  slots and wait in order. A sub run never starts sub runs of its own.
+  For numbered or sequential requirements under the same `<REQUEST_ID>`, pass
+  optional `--requirement-order <N> --label '<short title>'` on `start --for`
+  (and `--depends-on <PREDECESSOR_RUN_ID>` for a step that requires an earlier
+  run of the same `<REQUEST_ID>`). `--depends-on` refuses to queue until that
+  same-request predecessor (or its verified retry/follow-up successor) is
+  verified done (including local `main` when main integration was approved).
+  Retries (`followup --run`, `start --replaces`) preserve those metadata fields
+  unless overridden and never copy approval or effect authority.
 
 ## 3. Do Not Hold Your Turn
 
@@ -351,7 +359,10 @@ its sub run sessions stay open until they have been idle for an extended period.
     Use `inbox-eligibility --id <REQUEST_ID>` for the blocker and candidate
     independent roots. Missing confirmation is a normal hold. Verify the scope
     yourself before `inbox-goals --id <REQUEST_ID> --root <RUN_ID> --complete`
-    (repeat `--root` for each original goal). Use `--more-planned` instead
+    (repeat `--root` for each original goal; optionally attach
+    `--requirement-order <N> --label '<short title>' --depends-on <RUN_ID>`
+    after each `--root` to record or update explicit `goals.items` mappings
+    without arbitrary matching). Use `--more-planned` instead
     of `--complete` while more work is expected. Never confirm from candidates alone.
     Only for a final failure despite pending work, include
     `--accept-unfinished "<why no further work will follow>"` with `--state failed`.

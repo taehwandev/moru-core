@@ -77,9 +77,11 @@ def _replacement(project, folder, request, prior):
         other = sub._read(path) or {}
         _require(prior not in (other.get("previousRunId"), other.get("replacesRunId"))
                  and (other.get("runId") != prior or path.parent.name == prior), "conflicting successor")
+    return chain, rows
 
 
-def enqueue(project, folder, request, *, replaces=None):
+def enqueue(project, folder, request, *, replaces=None, current_root=None):
+    import agent_goal_requirements as reqs
     prior = replaces
     previous = request.get("previousRunId")
     item = request.get("inboxId")
@@ -88,10 +90,13 @@ def enqueue(project, folder, request, *, replaces=None):
         request["replacesRunId"] = prior
     path = folder / (request["reqId"] + ".json")
     if not item or (previous and not os.path.lexists(folder.parent / "lead-inbox" / f"{item}.json")):
+        _require(not any(key in request for key in reqs.META_KEYS),
+                 "requirement metadata requires an existing leadreq inbox item")
         if previous:
             sub._close_decision(project, previous)
         return sub._write_atomic(path, request)
     with open_request(project, item):
+        exclude_root = current_root
         if prior or previous:
             parent = prior or previous
             _require(not os.path.lexists(folder / f".{parent}.successor"), "successor reserved")
@@ -102,11 +107,15 @@ def enqueue(project, folder, request, *, replaces=None):
                 _require(row.get("replacesRunId") != parent and (not prior or row.get("previousRunId") != parent),
                          "successor already requested")
             if prior:
-                _replacement(project, folder, request, prior)
+                chain, rows = _replacement(project, folder, request, prior)
                 latest = _status(project, prior)
                 _require(latest.get("state") in RETRY and latest.get("continuedBy") is None, "predecessor changed")
-            else:
-                sub._close_decision(project, previous)
+                reqs.merge_inherited_meta(request, [rows[r] for r in chain if r in rows])
+                exclude_root = chain[0]
+        if "dependsOnRunId" in request:
+            reqs.verify_predecessor(project, item, request["dependsOnRunId"], exclude_root=exclude_root)
+        if previous and not prior:
+            sub._close_decision(project, previous)
         sub._write_atomic(path, request)
 
 
@@ -190,8 +199,10 @@ def _finish(project, target, row, status, deliveries):
         receipt = sub._read(base / "finish.json") or {}
     _require(receipt.get("run_id") == core and receipt.get("hq_run_id") == status["runId"]
              and receipt.get("project", str(work)) == str(work) and not receipt.get("failures")
+             and not receipt.get("missed_gates")
              and receipt.get("verdict") == "passed" and receipt.get("closeout", "finished") == "finished",
              "finish receipt mismatch")
+    return receipt
 
 
 def _awaiting_permission(project, run):
@@ -304,6 +315,8 @@ def _prepare(project, item, plan, summary, digest=None):
         record["revalidation"] = dict(linkSha256=digest, originalRunId=original, successorRunId=link["runId"])
     deliveries.extend(record.get("deliveries", []))
     runs = _check_runs(project, item, roots, deliveries, revalidated=original, failed=failed)
+    import agent_goal_requirements as reqs
+    reqs.verify_goals_metadata(project, item, goals, runs, revalidated=original)
     folder = sub._hq(project) / "delegations"
     _require(not folder.is_symlink() and all(d["state"] == "done"
              and (sub._read(folder / (d["delId"] + ".done.json")) or {}).get("state") == "done"
@@ -329,7 +342,15 @@ def add_parsers(parsers):
         parser = parsers.add_parser(action, allow_abbrev=action == "inbox-goals")
         parser.add_argument("--id", required=True)
         if action == "inbox-goals":
-            parser.add_argument("--root", action="append", default=[], help="one independent original run, repeat for all")
+            from agent_goal_requirements import GoalSpecAction
+            parser.add_argument("--root", action=GoalSpecAction, default=[],
+                                help="one independent original run, repeat for all")
+            parser.add_argument("--requirement-order", action=GoalSpecAction, type=int, metavar="N",
+                                help="original 1-based requirement number for the preceding (or sole) --root")
+            parser.add_argument("--label", action=GoalSpecAction, metavar="TEXT",
+                                help="short human-readable label for the preceding (or sole) --root")
+            parser.add_argument("--depends-on", action=GoalSpecAction, metavar="RUN",
+                                help="same-leadreq predecessor run id for the preceding (or sole) --root")
             mode = parser.add_mutually_exclusive_group(required=True)
             mode.add_argument("--complete", action="store_true", help="lead confirms all goals and no further work planned")
             mode.add_argument("--more-planned", action="store_true")
@@ -350,10 +371,8 @@ def handle(project, args):
         if os.path.lexists(done):
             return _closed(done, result)
         if args.action == "inbox-goals":
-            _require(not args.complete or args.root, "name every independent root")
-            _require(len(set(args.root)) == len(args.root) and all(RUN.fullmatch(r) for r in args.root), "invalid roots")
-            goals = {"id": item, "rootRunIds": args.root, "complete": args.complete, "morePlanned": args.more_planned}
-            goals["inboxSha256"] = hashlib.sha256((plan.parent / f"{item}.json").read_bytes()).hexdigest()
+            import agent_goal_requirements as reqs
+            goals = reqs.build_goal_plan(project, item, plan, args)
             sub._write_atomic(plan, goals)
             return goals
         summary = getattr(args, "summary", "")
